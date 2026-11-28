@@ -12,12 +12,12 @@ Fixed in Vx:
 - [#4120](https://github.com/vx-lang/Vx/issues/4120), [#4131](https://github.com/vx-lang/Vx/issues/4131), [#4181](https://github.com/vx-lang/Vx/issues/4181): `std::net` had no name lookup, no Unix-domain socket, and no `TcpStream::fd`.
 - [#4132](https://github.com/vx-lang/Vx/issues/4132): `std::fs` could not remove a file or tell its kind.
 - [#4172](https://github.com/vx-lang/Vx/issues/4172): code generation panicked on `match f()?`.
+- [#4244](https://github.com/vx-lang/Vx/issues/4244): `std::fs` could not read or set the time of a file, or make a folder.
 
 Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
-- [#4244](https://github.com/vx-lang/Vx/issues/4244): `std::fs` cannot read or set the time of a file, or make a folder, for `-R`, `-z FILE` and `--create-dirs`. [PR #4251](https://github.com/vx-lang/Vx/pull/4251) adds them.
 - [PR #3613](https://github.com/vx-lang/Vx/pull/3613): no create that fails when the file is there, for `--no-clobber`.
 - [#4252](https://github.com/vx-lang/Vx/issues/4252): `std::net` has no local address of a connection and no bind before a connect, for `%{local_ip}`, `--haproxy-protocol` and `--interface`.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.

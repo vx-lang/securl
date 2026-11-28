@@ -601,7 +601,7 @@ forms : &Vec<FormPart>) -> bool {
   set_offt(src, "CURLOPT_MAX_RECV_SPEED_LARGE", cfg.limit_rate);
   set_offt(src, "CURLOPT_RESUME_FROM_LARGE", t.resume_from);
   set_flag(src, "CURLOPT_PATH_AS_IS", cfg.path_as_is);
-  set_flag(src, "CURLOPT_FILETIME", cfg.head);
+  set_flag(src, "CURLOPT_FILETIME", cfg.head || cfg.remote_time);
   if cfg.timecond == TIMECOND_IFMODSINCE {
     set_enum(src, "CURLOPT_TIMECONDITION", "CURL_TIMECOND_IFMODSINCE");
   } else if cfg.timecond == TIMECOND_IFUNMODSINCE {

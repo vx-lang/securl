@@ -130,25 +130,7 @@ pub fn open_error_text(files : &Files, name : &Vec<u8>) -> Vec<u8> {
           return Vec<u8>::new();
         },
         Result<File, FileError>::Err(e) => {
-          match e {
-            FileError::NotFound() => {
-              return lit("No such file or directory");
-            },
-            FileError::PermissionDenied() => {
-              return lit("Permission denied");
-            },
-            FileError::Os(code) => {
-              if code == 21 {
-                return lit("Is a directory");
-              }
-              let mut m = lit("Unknown error ");
-              push_i64(&mut m, code as i64);
-              return m;
-            },
-            _ => {
-              return lit("Invalid argument");
-            }
-          }
+          return error_text(e);
         }
       }
     },
@@ -156,6 +138,163 @@ pub fn open_error_text(files : &Files, name : &Vec<u8>) -> Vec<u8> {
       return lit("Invalid argument");
     }
   }
+}
+
+/// What the C library's `strerror` says for the error `e`.
+fn error_text(e : FileError) -> Vec<u8> {
+  match e {
+    FileError::NotFound() => {
+      return lit("No such file or directory");
+    },
+    FileError::PermissionDenied() => {
+      return lit("Permission denied");
+    },
+    FileError::AlreadyExists() => {
+      return lit("File exists");
+    },
+    FileError::Os(code) => {
+      if code == 1 {
+        return lit("Operation not permitted");
+      }
+      if code == 20 {
+        return lit("Not a directory");
+      }
+      if code == 21 {
+        return lit("Is a directory");
+      }
+      if code == 28 {
+        return lit("No space left on device");
+      }
+      if code == 30 {
+        return lit("Read-only file system");
+      }
+      if code == 36 {
+        return lit("File name too long");
+      }
+      if code == 122 {
+        return lit("Disk quota exceeded");
+      }
+      let mut m = lit("Unknown error ");
+      push_i64(&mut m, code as i64);
+      return m;
+    },
+    _ => {
+      return lit("Invalid argument");
+    }
+  }
+}
+
+/// The time when the file `name` last changed, in seconds since 1970, as curl's `getfiletime`,
+/// or what `strerror` says when it cannot be read.
+pub fn file_time(files : &Files, name : &Vec<u8>) -> Result<i64, Vec<u8>> {
+  match path_string(name) {
+    Option<String>::Some(path) => {
+      match modified_time(files, &path) {
+        Result<i64, FileError>::Ok(t) => {
+          return Result<i64, Vec<u8>>::Ok(t);
+        },
+        Result<i64, FileError>::Err(e) => {
+          return Result<i64, Vec<u8>>::Err(error_text(e));
+        }
+      }
+    },
+    Option<String>::None() => {
+      return Result<i64, Vec<u8>>::Err(lit("Invalid argument"));
+    }
+  }
+}
+
+/// Give the file `name` the time `seconds` since 1970, as curl's `setfiletime`. Empty, or the
+/// warning of curl when it cannot.
+pub fn set_file_time(files : &Files, name : &Vec<u8>, seconds : i64) -> Vec<u8> {
+  let mut reason = lit("Invalid argument");
+  match path_string(name) {
+    Option<String>::Some(path) => {
+      match set_modified_time(files, &path, seconds) {
+        Result<i32, FileError>::Ok(_n) => {
+          return Vec<u8>::new();
+        },
+        Result<i32, FileError>::Err(e) => {
+          reason = error_text(e);
+        }
+      }
+    },
+    Option<String>::None() => {}
+  }
+  let mut m = lit("Failed to set filetime ");
+  push_i64(&mut m, seconds);
+  push_lit(&mut m, " on '");
+  append(&mut m, name);
+  push_lit(&mut m, "': ");
+  append(&mut m, &reason);
+  return m;
+}
+
+/// `--create-dirs`: make each folder of the path `name` before its last part, as curl's
+/// `create_dir_hierarchy`, with the mode 0750 that it uses. A folder that is there, or one that
+/// the program may not make, is no error, so that a path can go through it. Else the message
+/// of curl's `show_dir_errno`.
+pub fn create_dirs_for(files : &Files, name : &Vec<u8>) -> Result<i32, Vec<u8>> {
+  let mut dir = Vec<u8>::new();
+  let mut i = 0;
+  while i < name.len() {
+    let start = i;
+    while i < name.len() && name.get(i) == 47u8 {
+      i = i + 1;
+    }
+    while i < name.len() && name.get(i) != 47u8 {
+      i = i + 1;
+    }
+    // The last part is the file.
+    if i >= name.len() {
+      break;
+    }
+    append_range(&mut dir, name, start, i);
+    let mut failed = false;
+    let mut code = 0;
+    match path_string(&dir) {
+      Option<String>::Some(path) => {
+        match create_folder(files, &path) {
+          Result<i32, FileError>::Ok(_n) => {},
+          Result<i32, FileError>::Err(e) => {
+            match e {
+              FileError::AlreadyExists() => {},
+              FileError::PermissionDenied() => {},
+              FileError::Os(c) => {
+                failed = true;
+                code = c;
+              },
+              _ => {
+                failed = true;
+              }
+            }
+          }
+        }
+      },
+      Option<String>::None() => {
+        failed = true;
+      }
+    }
+    if failed {
+      let mut m = Vec<u8>::new();
+      if code == 36 {
+        m = lit_then("The directory name ", &dir);
+        push_lit(&mut m, " is too long");
+      } else if code == 30 {
+        m = clone_bytes(&dir);
+        push_lit(&mut m, " resides on a read-only file system");
+      } else if code == 28 {
+        m = lit_then("No space left on the file system that would contain the directory ", &dir);
+      } else if code == 122 {
+        m = lit_then("Cannot create directory ", &dir);
+        push_lit(&mut m, " because you exceeded your quota");
+      } else {
+        m = lit_then("Error creating directory ", &dir);
+      }
+      return Result<i32, Vec<u8>>::Err(m);
+    }
+  }
+  return Result<i32, Vec<u8>>::Ok(0);
 }
 
 /// Make the file `name`, or make an existing one empty, for writing.

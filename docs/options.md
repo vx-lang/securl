@@ -21,8 +21,9 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
 `--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter` `--preproxy` `-Z`
-`--parallel-max` `--parallel-immediate` `--parallel-max-host`, and `--proxy-service-name`
-`--socks5-gssapi-service` `--service-name` (for GSS-API, which securl does not have).
+`--parallel-max` `--parallel-immediate` `--parallel-max-host` `-R` `--create-dirs`, and
+`--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
+does not have).
 
 ## Notes
 
@@ -41,8 +42,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
   another. So `--parallel-max` changes nothing, and `--fail-early` stops before the next one.
 - **`-#`:** curl's progress bar, byte for byte. curl hides it when the output goes to a
   terminal; securl cannot tell a terminal, so it shows it.
-- **`-z`:** takes a date. With a file name, securl drops the condition with a warning, because
-  Vx's `std::fs` cannot read the time of a file yet.
+- **`-z`:** a date, or the time of a file.
 - **`--oauth2-bearer`:** the token goes where `-u` may go, and stops the `.netrc` as `-u` does.
 - **`.netrc`:** the entry for each host of a transfer, also after a redirect, goes only to
   that host, as in curl.

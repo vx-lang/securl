@@ -177,24 +177,41 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
 }
 
 /// `-z` with a value that is no date: curl takes the time of the file of that name, and drops
-/// the condition with a warning when there is no such file. Vx's `std::fs` cannot read the
-/// time of a file yet, so securl drops the condition for a file too, and says so.
+/// the condition with a warning when it cannot read it (`parse_time_cond`, `getfiletime`).
 fn time_of_file(console : &mut Console, files : &Files, cfg : &mut Config) -> void {
-  if !cfg.silent {
-    if file_exists(files, &cfg.time_cond_file) {
-      console.to_stderr(&message_lines("Warning: ",
-        &lit_then("securl cannot read the time of a file yet. Disabling time condition: ",
-        &cfg.time_cond_file), cfg.columns));
-    } else {
-      // curl's `getfiletime` warns first, with the reason of its `stat`.
-      console.to_stderr(&message_lines("Warning: ",
-        &lit_then("Failed to get filetime: ", &open_error_text(files, &cfg.time_cond_file)),
-        cfg.columns));
-      console.to_stderr(&message_lines("Warning: ", &lit("Illegal date format for -z, --time-cond (and not a filename). Disabling time condition. See curl_getdate(3) for valid date syntax."), cfg.columns));
+  cfg.has_time_cond_file = false;
+  match file_time(files, &cfg.time_cond_file) {
+    Result<i64, Vec<u8>>::Ok(t) => {
+      cfg.condtime = t;
+      return;
+    },
+    Result<i64, Vec<u8>>::Err(reason) => {
+      if !cfg.silent {
+        console.to_stderr(&message_lines("Warning: ", &lit_then("Failed to get filetime: ",
+          &reason), cfg.columns));
+        console.to_stderr(&message_lines("Warning: ", &lit("Illegal date format for -z, --time-cond (and not a filename). Disabling time condition. See curl_getdate(3) for valid date syntax."), cfg.columns));
+      }
     }
   }
   cfg.timecond = TIMECOND_NONE;
-  cfg.has_time_cond_file = false;
+}
+
+/// `--create-dirs`: make the folders of the file `name`. False, after curl's messages, when
+/// one cannot be made: the run stops with exit 23.
+fn make_dirs(console : &mut Console, files : &Files, cfg : &Config, name : &Vec<u8>) -> bool {
+  match create_dirs_for(files, name) {
+    Result<i32, Vec<u8>>::Ok(_n) => {
+      return true;
+    },
+    Result<i32, Vec<u8>>::Err(m) => {
+      if !cfg.silent || cfg.show_error {
+        console.to_stderr(&message_lines("curl: ", &m, cfg.columns));
+      }
+      report(console, cfg, &fail_lit(WRITE_ERROR,
+        "Failed writing received data to disk/application"));
+      return false;
+    }
+  }
 }
 
 /// The `.netrc` of the group `cfg`: the file of `--netrc-file`, or else of `NETRC`, or else
@@ -1632,6 +1649,12 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     url_headers.push(etag_compare_header(console, files, cfg));
   }
   if cfg.has_etag_save && !eq_lit(&cfg.etag_save, "-") {
+    if cfg.create_dirs && !make_dirs(console, files, cfg, &cfg.etag_save) {
+      return UrlStep {
+        code : WRITE_ERROR,
+        stop : true
+      };
+    }
     match open_to_append(files, &cfg.etag_save) {
       Result<File, Failure>::Ok(_f) => {},
       Result<File, Failure>::Err(_e) => {
@@ -1647,6 +1670,13 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
         };
       }
     }
+  }
+  if cfg.create_dirs && cfg.has_dump_header && !eq_lit(&cfg.dump_header, "-")
+     && !eq_lit(&cfg.dump_header, "%") && !make_dirs(console, files, cfg, &cfg.dump_header) {
+    return UrlStep {
+      code : WRITE_ERROR,
+      stop : true
+    };
   }
   session.transfers = session.transfers + 1;
   // The output, from the URL before the upload name and the data of `-G` go into it, as curl's
@@ -1688,6 +1718,13 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       };
     }
   };
+  if cfg.create_dirs && !plan.to_stdout && !plan.null && !make_dirs(console, files, cfg,
+     &plan.path) {
+    return UrlStep {
+      code : WRITE_ERROR,
+      stop : true
+    };
+  }
   // `--libcurl`: the options of the transfer, which curl sets before it looks at
   // `--skip-existing` and opens the upload.
   let form_post = other_kind == REQ_POST && !uploads && forms.len() > 0;
@@ -1865,6 +1902,14 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   console.meter_done();
   info.num_retries = retries;
   state.created = created;
+  // `-R`: the file that the transfer wrote gets the time of the document, after it is closed.
+  if code == 0 && cfg.remote_time && state.asked && state.path.len() > 0
+     && info.filetime != -1i64 {
+    let warning = set_file_time(files, &state.path, info.filetime);
+    if warning.len() > 0 && !cfg.silent {
+      console.to_stderr(&message_lines("Warning: ", &warning, cfg.columns));
+    }
+  }
   if code != 0 {
     clean_failed_output(console, files, cfg, &state);
   }

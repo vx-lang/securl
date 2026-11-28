@@ -20,6 +20,7 @@
 - **`-#`:** curl's progress bar. A Content-Length of 2^63 - 1 is no longer refused.
 - **`--preproxy`:** a SOCKS proxy before the HTTP proxy, as in curl.
 - **`--parallel`:** curl's meter and exit code, with the transfers one after another.
+- **Files:** `-R`, `--create-dirs`, and `-z` with a file. These need Vx after v0.0.6.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

@@ -44,6 +44,9 @@ struct TransferInfo {
   // The bytes of the body of the last request.
   size_upload : i64,
   num_redirects : i32,
+  // `-R` and `-I`: the time of the Last-Modified of a 2xx response, as libcurl's
+  // CURLINFO_FILETIME, or -1.
+  filetime : i64,
   url_effective : Vec<u8>,
   content_type : Vec<u8>,
   has_redirect_url : bool,
@@ -107,6 +110,7 @@ pub fn new_info() -> TransferInfo {
     size_request : 0i64,
     size_upload : 0i64,
     num_redirects : 0,
+    filetime : -1i64,
     url_effective : Vec<u8>::new(),
     content_type : Vec<u8>::new(),
     has_redirect_url : false,
@@ -283,6 +287,26 @@ fn last_modified_of(headers : &Vec<Vec<u8>>) -> i64 {
     }
   }
   return t;
+}
+
+/// The time of the last Last-Modified header of `headers`, as libcurl's `Curl_getdate_capped`
+/// reads it: -1 for a date it cannot read. None when there is no such header.
+fn file_time_of(headers : &Vec<Vec<u8>>) -> Option<i64> {
+  let mut found = Option<i64>::None;
+  for line in headers.iter() {
+    let colon = find_byte(line, 58u8, 0);
+    if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Last-Modified") {
+      match parse_date(&trim_blanks(&rest_from(line, colon + 1))) {
+        Option<i64>::Some(v) => {
+          found = Option<i64>::Some(v);
+        },
+        Option<i64>::None() => {
+          found = Option<i64>::Some(-1i64);
+        }
+      }
+    }
+  }
+  return found;
 }
 
 /// Write `bytes` to standard error with `prefix` before each line, for `-v`.
@@ -1167,6 +1191,15 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // `-z`: as libcurl's `http_firstwrite`, the body of a final response whose Last-Modified
   // does not meet the condition does not come, and the response counts as a 304. Not when a
   // range is asked for, nor for a 204 or a 304, whose Last-Modified libcurl does not read.
+  // As libcurl, which reads the Last-Modified of a 2xx response for CURLOPT_FILETIME.
+  if (cfg.remote_time || cfg.head) && head.status >= 200 && head.status < 300 {
+    match file_time_of(&head.headers) {
+      Option<i64>::Some(t) => {
+        info.filetime = t;
+      },
+      Option<i64>::None() => {}
+    }
+  }
   let mut unmet = false;
   if cfg.timecond != TIMECOND_NONE && !again && !failed && !cfg.has_range && resume == 0i64
      && head.status != 204 && head.status != 304 {

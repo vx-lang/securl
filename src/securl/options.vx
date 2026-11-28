@@ -305,6 +305,10 @@ struct Config {
   proxy_service_name : Vec<u8>,
   has_service_name : bool,
   service_name : Vec<u8>,
+  // `-R`: the output file gets the time of the Last-Modified of the response.
+  remote_time : bool,
+  // `--create-dirs`: make the folders of the output file, of `-D` and of `--etag-save`.
+  create_dirs : bool,
 }
 
 /// The conditions of `-z`: none, `If-Modified-Since` (the default), `If-Unmodified-Since` (a
@@ -471,7 +475,9 @@ pub fn default_config() -> Config {
     has_proxy_service_name : false,
     proxy_service_name : Vec<u8>::new(),
     has_service_name : false,
-    service_name : Vec<u8>::new()
+    service_name : Vec<u8>::new(),
+    remote_time : false,
+    create_dirs : false
   };
 }
 
@@ -632,6 +638,8 @@ const OPT_PARALLEL : i32 = 148;
 const OPT_PARALLEL_IMMEDIATE : i32 = 149;
 const OPT_PARALLEL_MAX : i32 = 150;
 const OPT_PARALLEL_MAX_HOST : i32 = 151;
+const OPT_REMOTE_TIME : i32 = 145;
+const OPT_CREATE_DIRS : i32 = 146;
 // Options with a value that came after the booleans.
 const OPT_CACERT : i32 = 60;
 const OPT_CAPATH : i32 = 61;
@@ -786,6 +794,8 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "parallel-immediate") { return OPT_PARALLEL_IMMEDIATE; }
   if eq_lit(name, "parallel-max") { return OPT_PARALLEL_MAX; }
   if eq_lit(name, "parallel-max-host") { return OPT_PARALLEL_MAX_HOST; }
+  if eq_lit(name, "remote-time") { return OPT_REMOTE_TIME; }
+  if eq_lit(name, "create-dirs") { return OPT_CREATE_DIRS; }
   if eq_lit(name, "expect100-timeout") { return OPT_EXPECT100_TIMEOUT; }
   if eq_lit(name, "ignore-content-length") { return OPT_IGNORE_CONTENT_LENGTH; }
   if eq_lit(name, "proto-default") { return OPT_PROTO_DEFAULT; }
@@ -817,6 +827,7 @@ fn short_option(letter : u8) -> i32 {
   if letter == 85u8 { return OPT_PROXY_USER; }      // U
   if letter == 48u8 { return OPT_HTTP10; }          // 0
   if letter == 49u8 { return OPT_TLSV1; }           // 1
+  if letter == 82u8 { return OPT_REMOTE_TIME; }     // R
   if letter == 52u8 { return OPT_IPV4; }            // 4
   if letter == 54u8 { return OPT_IPV6; }            // 6
   if letter == 102u8 { return OPT_FAIL; }           // f
@@ -1931,6 +1942,14 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_SUPPRESS_CONNECT_HEADERS {
     cfg.suppress_connect_headers = enable;
+    return done();
+  }
+  if id == OPT_REMOTE_TIME {
+    cfg.remote_time = enable;
+    return done();
+  }
+  if id == OPT_CREATE_DIRS {
+    cfg.create_dirs = enable;
     return done();
   }
   if id == OPT_REMOVE_ON_ERROR {

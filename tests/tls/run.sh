@@ -913,5 +913,26 @@ check "--preproxy and a SOCKS -x" 5 "" -sS --preproxy "socks5://$s" -x "socks5:/
 stderr_has "  with curl's message" \
   "curl: (5) Having a SOCKS pre-proxy and proxy is not supported with 'socks5://$s'"
 check "a blank --preproxy" 2 "" --preproxy '' "https://localhost:$https/"
+# --create-dirs makes the folders of -o and -D, as curl, with mode 750.
+rm -rf "$work/made"
+check "--create-dirs for -o and -D" 0 "" -sS --create-dirs -o "$work/made/a/b/out" \
+  -D "$work/made/h/head" "http://127.0.0.1:$http/"
+if [ "$(cat "$work/made/a/b/out" 2>/dev/null)" = "hello over tls" ] && [ -f "$work/made/h/head" ] \
+   && [ "$(stat -c %a "$work/made/a/b")" = 750 ]; then
+  echo "ok     the files are there, in folders of mode 750"
+else
+  echo "FAIL   the files of --create-dirs"
+  fail=1
+fi
+echo x > "$work/made/plain"
+check "--create-dirs through a file" 23 "" -sS --create-dirs -o "$work/made/plain/sub/out" \
+  "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: Error creating directory"
+# -z with a file takes the time of the file.
+touch -d "2000-06-13 12:10:00 UTC" "$work/made/dated"
+check "-z FILE" 0 "hello over tls" -sS -v -z "$work/made/dated" "http://127.0.0.1:$http/"
+stderr_has "  sends the time of the file" "If-Modified-Since: Tue, 13 Jun 2000 12:10:00 GMT"
+check "-z with no such file" 0 "hello over tls" -z "$work/made/none" "http://127.0.0.1:$http/"
+stderr_has "  warns as curl" "Warning: Failed to get filetime: No such file or directory"
 
 exit $fail
