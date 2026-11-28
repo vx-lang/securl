@@ -1,0 +1,105 @@
+// Checks the encoders of `-F 'name=...;encoder=...'` against what curl 8.23 sends.
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::failure;
+import securl::form;
+
+fn field(arg : *const i8, content : &Vec<u8>) -> FormPart {
+  let mut warnings = Vec<u8>::new();
+  match parse_form(&lit(arg), false, &mut warnings) {
+    Result<FormPart, Failure>::Ok(p) => {
+      let mut part = p;
+      part.content = clone_bytes(content);
+      return part;
+    },
+    Result<FormPart, Failure>::Err(_f) => {
+      panic("a field that should parse did not");
+    }
+  }
+}
+
+fn one(part : FormPart) -> Vec<FormPart> {
+  let mut parts = Vec<FormPart>::new();
+  parts.push(part);
+  return parts;
+}
+
+/// The body of a form of the one field, from its head to the end.
+fn body_of(arg : *const i8, content : &Vec<u8>) -> Vec<u8> {
+  return multipart_body(&one(field(arg, content)), &lit("B"), true, false);
+}
+
+/// The bytes of the field between its head and the closing boundary.
+fn encoded(arg : *const i8, content : &Vec<u8>) -> Vec<u8> {
+  let body = body_of(arg, content);
+  let start = find_seq(&body, &lit("\r\n\r\n"), 0) + 4;
+  let end = find_seq(&body, &lit("\r\n--B--"), 0);
+  return range_of(&body, start, end);
+}
+
+fn repeat(b : u8, n : i32) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < n {
+    out.push(b);
+    i = i + 1;
+  }
+  return out;
+}
+
+fn main() -> i32 {
+  // Quoted-printable: a soft line break keeps each line to 76 characters.
+  let mut long_line = repeat(97u8, 75);
+  push_lit(&mut long_line, "=\r\naaaaa");
+  assert(same_bytes(&encoded("q=x;encoder=quoted-printable", &repeat(97u8, 80)), &long_line),
+    "a long line breaks after 75 characters");
+  // An escape does not fit at the end of a line.
+  let mut text = repeat(97u8, 75);
+  push_lit(&mut text, "=b");
+  let mut broken = repeat(97u8, 75);
+  push_lit(&mut broken, "=\r\n=3Db");
+  assert(same_bytes(&encoded("q=x;encoder=quoted-printable", &text), &broken),
+    "an escape goes to the next line");
+  // A space before CRLF, `=` and a byte above 127 are escaped; a CRLF stays.
+  let mut mixed = lit("x y \r\nz=");
+  mixed.push(255u8);
+  assert(eq_lit(&encoded("q=x;encoder=quoted-printable", &mixed), "x y=20\r\nz=3D=FF"),
+    "spaces, = and high bytes");
+  let mut lone = lit("a\nb\rc");
+  lone.push(127u8);
+  assert(eq_lit(&encoded("q=x;encoder=quoted-printable", &lone), "a=0Ab=0Dc=7F"),
+    "a lone LF or CR, and DEL, are escaped");
+
+  // Base64 in lines of 76 characters.
+  let mut b64 = lit("YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJi");
+  push_lit(&mut b64, "\r\nYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYg==");
+  assert(same_bytes(&encoded("q=x;encoder=base64", &repeat(98u8, 100)), &b64), "base64 lines");
+  assert(eq_lit(&encoded("q=x;encoder=base64", &repeat(98u8, 57)),
+    "YmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJi"),
+    "exactly one full line has no CRLF after it");
+
+  // The header names the encoder as libcurl does, whatever its case, and a `headers=` line of
+  // the same name replaces it.
+  let head = body_of("q=x;encoder=BASE64", &lit("x"));
+  assert(find_seq(&head, &lit("\r\nContent-Transfer-Encoding: base64\r\n"), 0) > 0,
+    "the encoder header");
+  let custom = body_of("q=x;encoder=binary;headers=Content-Transfer-Encoding: foo", &lit("x"));
+  assert(find_seq(&custom, &lit("Content-Transfer-Encoding: foo\r\n"), 0) > 0
+    && find_seq(&custom, &lit("binary"), 0) < 0, "a user header replaces it");
+  assert(eq_lit(&encoded("q=x;encoder=8bit", &lit("x\r\ny")), "x\r\ny"), "8bit sends the bytes");
+
+  // The checks of libcurl before and during the transfer.
+  assert(has_unknown_encoder(&one(field("q=x;encoder=foo", &lit("x")))), "an unknown encoder");
+  assert(!has_unknown_encoder(&one(field("q=x;encoder=7Bit", &lit("x")))), "a known encoder");
+  let mut high = lit("x");
+  high.push(195u8);
+  assert(has_bad_7bit(&one(field("q=x;encoder=7bit", &high))), "7bit and a high byte");
+  assert(!has_bad_7bit(&one(field("q=x;encoder=8bit", &high))), "8bit and a high byte");
+  assert(has_unknown_size(&one(field("q=x;encoder=quoted-printable", &lit("x")))),
+    "quoted-printable has no size before it is encoded");
+  assert(!has_unknown_size(&one(field("q=x;encoder=quoted-printable", &Vec<u8>::new()))),
+    "an empty field has the size 0");
+  return 0;
+}

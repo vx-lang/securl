@@ -19,7 +19,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--post303` `--request-target` `--url-query` `--fail-early` `--disallow-username-in-url`
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
-`--rate` `--trace-config` (which traces nothing more).
+`--rate` `--trace-config` (which traces nothing more) `--libcurl`.
 
 ## Notes
 
@@ -30,7 +30,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 - **`--url @FILE`, `-H @FILE`:** one URL or header on each line. Each URL goes as with `-O`.
 - **`-4` and `-6`:** securl looks the name up and connects to its first address of that family.
 - **`-F`:** text, files, `name=@a,b` for several files as multipart/mixed, `type=`,
-  `filename=` and `headers=`. Nested parts with `(` and `)` are not done yet.
+  `filename=`, `encoder=` and `headers=`. Nested parts with `(` and `)` are not done yet.
+- **`--libcurl`:** the C source that curl writes, with the options in curl's order.
 - **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
 - **`-z`:** takes a date. With a file name, securl drops the condition with a warning, because
@@ -43,4 +44,4 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 - **Proxies:** `-x`, the proxy variables of the environment, `--noproxy`, and SOCKS 4, 4a, 5
   and 5h, also over a Unix-domain socket.
 
-securl accepts 19 of the top 20 options of the 2025 curl user survey. It has no `--libcurl`.
+securl accepts all of the top 20 options of the 2025 curl user survey.

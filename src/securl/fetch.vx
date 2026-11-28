@@ -19,6 +19,7 @@ import securl::bytes;
 import securl::conn;
 import securl::cookie;
 import securl::date;
+import securl::easysrc;
 import securl::failure;
 import securl::h2;
 import securl::hsts;
@@ -174,6 +175,9 @@ struct Session {
   // When the last transfer that ran started, for `--rate`.
   ran_any : bool,
   last_start : Instant,
+  // `--libcurl`: the C source of the transfers so far.
+  writes_source : bool,
+  source : Source,
 }
 
 /// Where the bytes of one transfer go.
@@ -185,6 +189,9 @@ struct Sinks {
   resume_from : i64,
   // The upload of `-T` comes from standard input, so its length is not known before.
   upload_from_stdin : bool,
+  // The length of a form is not known before it goes: libcurl finds the length of a
+  // quoted-printable field only by encoding it.
+  post_size_unknown : bool,
   // `--etag-save`: take the ETag of each 2xx and 3xx response. To standard output it goes at
   // once; for a file, the tool writes the last one when the transfer ends.
   save_etag : bool,
@@ -893,7 +900,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // curl does not know, goes in chunks. A `-H Content-Length` changes neither.
   let custom_te = has_custom(headers, "Transfer-Encoding");
   let custom_chunked = custom_header_has(headers, "Transfer-Encoding", "chunked");
-  let unknown_length = req_kind == REQ_PUT && sinks.upload_from_stdin;
+  let unknown_length = (req_kind == REQ_PUT && sinks.upload_from_stdin)
+    || (req_kind == REQ_POST && sinks.post_size_unknown);
   if unknown_length && !custom_te && (info.received_http10 || cfg.http10) {
     // HTTP/1.0 has no chunks.
     return Result<Hop, Failure>::Err(fail_lit(UPLOAD_FAILED,

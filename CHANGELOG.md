@@ -13,7 +13,9 @@
   `--proto-default`, and the wait for `100 Continue` with `--expect100-timeout`.
 - **More options:** `-4`, `-6`, `-H @FILE`, `-D %`, `--out-null`, `--skip-existing`,
   `--clobber`, `--rate`, `--trace-config`, and `%{url}` in `-w`.
-- **Forms:** `name=@a,b` sends several files in one field, as multipart/mixed.
+- **Forms:** `name=@a,b` sends several files in one field, as multipart/mixed, and
+  `encoder=` sends a field as binary, 8bit, 7bit, base64 or quoted-printable.
+- **`--libcurl`:** writes the C source that curl writes, line for line.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

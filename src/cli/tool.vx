@@ -25,6 +25,7 @@ import securl::body;
 import securl::encode;
 import securl::bytes;
 import securl::cookie;
+import securl::easysrc;
 import securl::failure;
 import securl::form;
 import securl::glob;
@@ -1045,7 +1046,9 @@ groups : &Vec<Config>) -> i32 {
     pool : new_pool(),
     transfers : 0,
     ran_any : false,
-    last_start : Instant::now()
+    last_start : Instant::now(),
+    writes_source : first.has_libcurl,
+    source : new_source()
   };
   let mut code = 0;
   for cfg in groups.iter() {
@@ -1059,6 +1062,9 @@ groups : &Vec<Config>) -> i32 {
       break;
     }
   }
+  if first.has_libcurl {
+    write_source(console, files, first, &mut session.source);
+  }
   if session.transfers == 0 && code == 0 {
     if !first.silent || first.show_error {
       console.to_stderr(&lit("curl: no transfer performed\n"));
@@ -1066,6 +1072,29 @@ groups : &Vec<Config>) -> i32 {
     return READ_ERROR;
   }
   return code;
+}
+
+/// `--libcurl FILE`: write the C source of the transfers, to standard output for `-`. curl writes
+/// it after the last transfer, whatever happened.
+fn write_source(console : &mut Console, files : &Files, cfg : &Config, source : &mut Source)
+-> void {
+  let text = source_text(source);
+  if eq_lit(&cfg.libcurl, "-") {
+    let _w = console.to_stdout(&text);
+    return;
+  }
+  match append_to_file(files, &cfg.libcurl, false, &text) {
+    Result<i32, Failure>::Ok(_n) => {},
+    Result<i32, Failure>::Err(_f) => {
+      if !cfg.silent {
+        let mut m = lit("Failed to open ");
+        append(&mut m, &cfg.libcurl);
+        push_lit(&mut m, " to write libcurl code");
+        console.to_stderr(&message_lines("Warning: ", &m, cfg.columns));
+      }
+    }
+  }
+  return;
 }
 
 /// The content of each file that a part of `parts` names (`-d @FILE`, `--data-urlencode
@@ -1139,8 +1168,8 @@ cfg : &Config, session : &mut Session) -> i32 {
 
   // A form (`-F`): read the files of its fields, and make the multipart body.
   let mut form_boundary = Vec<u8>::new();
+  let mut parts = Vec<FormPart>::new();
   if cfg.forms.len() > 0 {
-    let mut parts = Vec<FormPart>::new();
     for arg in cfg.forms.iter() {
       let mut warnings = Vec<u8>::new();
       let parsed_form = parse_form(&arg.text, arg.literal, &mut warnings);
@@ -1267,7 +1296,7 @@ cfg : &Config, session : &mut Session) -> i32 {
             proxy : p
           };
           let code = run_all(network, files, stdin, console, &settings, cfg, &headers,
-            &request_body, &query, other_kind, &form_boundary, session, hsts_too_long);
+            &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);
           save_jar(console, files, cfg, &mut session.jar);
           save_hsts(files, cfg, &session.hsts);
           return code;
@@ -1367,7 +1396,8 @@ fn effective_url(text : &Vec<u8>, path_as_is : bool) -> Vec<u8> {
 /// Run the transfer of each URL, and give the exit code of the last one.
 fn run_all(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
 tls : &TlsSettings, cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>,
-query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, session : &mut Session, fail_first : bool) -> i32 {
+query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>,
+session : &mut Session, fail_first : bool) -> i32 {
   // As curl's `create_transfer`: for each URL node, each upload file of its `-T` glob, and for
   // each of those, each URL of its URL glob, the last glob changing fastest.
   let mut exit_code = 0;
@@ -1443,7 +1473,7 @@ query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, session : &mut Ses
         }
         url_round = url_round + 1;
         let step = run_url(network, files, stdin, console, tls, cfg, headers, request_body,
-          query, other_kind, form_boundary, session, first && fail_first, first, node,
+          query, other_kind, form_boundary, forms, session, first && fail_first, first, node,
           &url_text, uploads, &upload_name, &url_glob, &up_glob);
         first = false;
         exit_code = step.code;
@@ -1574,9 +1604,9 @@ struct UrlStep {
 /// the upload now, for the `#1` and `#<name>` of `-o`.
 fn run_url(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
 tls : &TlsSettings, cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>,
-query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, session : &mut Session, fail_first : bool,
-group_first : bool, node : &UrlNode, url : &Vec<u8>, uploads : bool, upload_name : &Vec<u8>,
-url_glob : &Glob, up_glob : &Glob) -> UrlStep {
+query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>,
+session : &mut Session, fail_first : bool, group_first : bool, node : &UrlNode, url : &Vec<u8>,
+uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> UrlStep {
   // As curl's `setup_etag_files`: the ETag of `--etag-compare` goes as an `If-None-Match`
   // header after the `-H` headers, and the file of `--etag-save` must open, or the transfer
   // and the rest of its group do not happen.
@@ -1641,6 +1671,31 @@ url_glob : &Glob, up_glob : &Glob) -> UrlStep {
       };
     }
   };
+  // `--libcurl`: the options of the transfer, which curl sets before it looks at
+  // `--skip-existing` and opens the upload.
+  let form_post = other_kind == REQ_POST && !uploads && forms.len() > 0;
+  if session.writes_source {
+    let t = SourceTransfer {
+      url : request_url(cfg, url, uploads, upload_name, request_body, query),
+      headers : clone_lines(&url_headers),
+      post : other_kind == REQ_POST && !uploads && forms.len() == 0,
+      body : clone_bytes(request_body),
+      mime : form_post,
+      upload : uploads,
+      upload_dot : uploads && eq_lit(upload_name, "."),
+      resume_from : source_resume(files, cfg, &plan, uploads)
+    };
+    let _set = add_transfer(&mut session.source, cfg, &t, forms);
+  }
+  // libcurl refuses an encoder that it does not know, before the transfer.
+  if form_post && has_unknown_encoder(forms) {
+    let f = fail_lit(BAD_FUNCTION_ARGUMENT, "A libcurl function was given a bad argument");
+    report(console, cfg, &f);
+    return UrlStep {
+      code : f.code,
+      stop : true
+    };
+  }
   if cfg.skip_existing && !plan.to_stdout && !plan.null && file_exists(files, &plan.path) {
     // As curl's `setup_outfile`: the transfer counts, but does not run.
     if (cfg.verbose || cfg.has_trace) && !cfg.silent {
@@ -1682,22 +1737,16 @@ url_glob : &Glob, up_glob : &Glob) -> UrlStep {
         };
       }
     }
-    url_text = upload_url(&url_text, upload_name);
   }
-  // The query of `-G`, or else of `--url-query`, as curl's `httpgetfields`.
-  let get_data = cfg.get_data && cfg.data.len() > 0;
-  if get_data || cfg.queries.len() > 0 {
-    if find_byte(&url_text, 63u8, 0) >= 0 {
-      url_text.push(38u8);
-    } else {
-      url_text.push(63u8);
-    }
-    if get_data {
-      append(&mut url_text, &upper_hex_escapes(request_body));
-    } else {
-      append(&mut url_text, &upper_hex_escapes(query));
-    }
+  url_text = request_url(cfg, &url_text, uploads, upload_name, request_body, query);
+  // The size of the upload, for `--libcurl`: curl knows it for a file.
+  let mut upload_size = -1i64;
+  if this_kind == REQ_PUT && !from_stdin && is_regular_file(files, upload_name) {
+    upload_size = upload_body.len() as i64;
   }
+  // A `7bit` field with a byte above 127 fails when libcurl reads it.
+  let bad_7bit = form_post && has_bad_7bit(forms);
+  let post_size_unknown = form_post && has_unknown_size(forms);
 
   method_notes(console, cfg, this_kind);
   rate_wait(console, cfg, session);
@@ -1723,18 +1772,25 @@ url_glob : &Glob, up_glob : &Glob) -> UrlStep {
     message = Vec<u8>::new();
     let mut refused = false;
     let mut result = Result<i32, Failure>::Ok(0);
+    if session.writes_source {
+      add_upload_size(&mut session.source, upload_size);
+      add_perform(&mut session.source);
+    }
     if fail_first {
       info.url_effective = effective_url(&url_text, cfg.path_as_is);
       result = Result<i32, Failure>::Err(fail_lit(TOO_LARGE,
         "A value or data field grew larger than allowed"));
+    } else if bad_7bit {
+      info.url_effective = effective_url(&url_text, cfg.path_as_is);
+      result = Result<i32, Failure>::Err(fail_lit(READ_ERROR, "read error getting mime data"));
     } else if this_kind == REQ_PUT {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        &upload_body, this_kind, form_boundary, session, &plan, from_stdin, &mut info,
+        &upload_body, this_kind, form_boundary, session, &plan, from_stdin, false, &mut info,
         &mut state);
     } else {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        request_body, this_kind, form_boundary, session, &plan, from_stdin, &mut info,
-        &mut state);
+        request_body, this_kind, form_boundary, session, &plan, from_stdin, post_size_unknown,
+        &mut info, &mut state);
     }
     created = created || state.created;
     match result {
@@ -1794,6 +1850,52 @@ url_glob : &Glob, up_glob : &Glob) -> UrlStep {
   };
 }
 
+/// The URL of a transfer as curl gives it to libcurl: with the name of the upload after it, and
+/// then the query of `-G`, or else of `--url-query`, as curl's `httpgetfields`.
+fn request_url(cfg : &Config, base : &Vec<u8>, uploads : bool, upload_name : &Vec<u8>,
+request_body : &Vec<u8>, query : &Vec<u8>) -> Vec<u8> {
+  let mut url_text = clone_bytes(base);
+  if uploads && !cfg.head {
+    url_text = upload_url(&url_text, upload_name);
+  }
+  let get_data = cfg.get_data && cfg.data.len() > 0;
+  if get_data || cfg.queries.len() > 0 {
+    if find_byte(&url_text, 63u8, 0) >= 0 {
+      url_text.push(38u8);
+    } else {
+      url_text.push(63u8);
+    }
+    if get_data {
+      append(&mut url_text, &upper_hex_escapes(request_body));
+    } else {
+      append(&mut url_text, &upper_hex_escapes(query));
+    }
+  }
+  return url_text;
+}
+
+/// Where `-C` goes on from, as curl gives it to libcurl: for `-C -`, the size of the output
+/// file, or -1 for an upload, which asks the server.
+fn source_resume(files : &Files, cfg : &Config, plan : &OutputPlan, uploads : bool) -> i64 {
+  if !cfg.use_resume {
+    return 0i64;
+  }
+  if !cfg.resume_current {
+    return cfg.resume_from;
+  }
+  if uploads {
+    return -1i64;
+  }
+  if plan.to_stdout || plan.null {
+    return 0i64;
+  }
+  let size = file_size(files, &plan.path);
+  if size > 0i64 {
+    return size;
+  }
+  return 0i64;
+}
+
 /// Write each piece of `-w` text where it goes. A `%output{file}` piece goes to a file, which
 /// only `main` can open. When the file cannot be opened, curl writes the piece where the text
 /// before it went.
@@ -1824,8 +1926,8 @@ fn transfer_one(network : &Network, files : &Files, console : &mut Console, tls 
 cfg : &Config,
 headers : &Vec<Vec<u8>>,
 url_text : &Vec<u8>, request_body : &Vec<u8>, kind : i32, form_boundary : &Vec<u8>,
-session : &mut Session, plan : &OutputPlan, upload_from_stdin : bool, info : &mut TransferInfo,
-state : &mut OutputState) -> Result<i32, Failure> {
+session : &mut Session, plan : &OutputPlan, upload_from_stdin : bool, post_size_unknown : bool,
+info : &mut TransferInfo, state : &mut OutputState) -> Result<i32, Failure> {
   // curl refuses to resume a POST of `-d` or `-F` before it starts.
   if kind == REQ_POST && cfg.use_resume && (cfg.resume_from != 0i64 || cfg.resume_current) {
     return Result<i32, Failure>::Err(fail_lit(BAD_FUNCTION_ARGUMENT, "HTTP upload cannot be resumed"));
@@ -1863,6 +1965,7 @@ state : &mut OutputState) -> Result<i32, Failure> {
     has_headers : cfg.has_dump_header,
     resume_from : state.resume,
     upload_from_stdin : upload_from_stdin,
+    post_size_unknown : post_size_unknown,
     save_etag : cfg.has_etag_save,
     etag_to_stdout : eq_lit(&cfg.etag_save, "-"),
     has_etag : false,

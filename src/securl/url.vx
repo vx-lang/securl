@@ -97,7 +97,7 @@ fn host_start(text : &Vec<u8>, scheme_len : i32) -> i32 {
 }
 
 /// The scheme that curl guesses for a URL with no scheme, from the start of the host name.
-fn guess_scheme(host_start : &Vec<u8>) -> Vec<u8> {
+pub fn guess_scheme(host_start : &Vec<u8>) -> Vec<u8> {
   if starts_lit_nocase(host_start, "ftp.") {
     return lit("ftp");
   }

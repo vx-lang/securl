@@ -1,0 +1,794 @@
+// `--libcurl FILE`: C source that does the transfers of the command line with libcurl, as the
+// curl tool writes it (`tool_easysrc.c` and `tool_setopt.c`). The options come in the order of
+// curl's `config2setopts`, each one only when curl would write it: a number that is not the
+// default of libcurl, a string that was given, a list that is not empty.
+//
+// curl turns the progress meter off when the output goes to a terminal, and writes
+// CURLOPT_NOPROGRESS for that. securl cannot tell a terminal, so only `-s` and
+// `--no-progress-meter` write it.
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::form;
+import securl::http;
+import securl::options;
+import securl::socks;
+import securl::url;
+
+/// The source so far, in the parts that curl's `dumpeasysrc` writes: the declarations, the data
+/// that the options use, the calls, the options that cannot be written as C (pointers), and the
+/// cleanup.
+struct Source {
+  decl : Vec<Vec<u8>>,
+  data : Vec<Vec<u8>>,
+  code : Vec<Vec<u8>>,
+  toohard : Vec<Vec<u8>>,
+  clean : Vec<Vec<u8>>,
+  // A transfer ran: the next call resets the handle first, and the TLS checks are written even
+  // when they are on.
+  performed : bool,
+  pending_reset : bool,
+  mime_count : i32,
+  slist_count : i32,
+}
+
+/// What one transfer sets besides its configuration.
+struct SourceTransfer {
+  // The URL, with the upload name and the query of `-G`.
+  url : Vec<u8>,
+  // The `-H` headers, with those of `--json` and `--etag-compare`.
+  headers : Vec<Vec<u8>>,
+  // `-d`: a simple POST of `body`.
+  post : bool,
+  body : Vec<u8>,
+  // `-F`: a MIME POST of the fields.
+  mime : bool,
+  // `-T`, and `-T .`, which reads standard input as it comes.
+  upload : bool,
+  upload_dot : bool,
+  // `-C`: the byte that the transfer goes on from.
+  resume_from : i64,
+}
+
+/// A source with no transfer yet (curl's `easysrc_init`).
+pub fn new_source() -> Source {
+  let mut src = Source {
+    decl : Vec<Vec<u8>>::new(),
+    data : Vec<Vec<u8>>::new(),
+    code : Vec<Vec<u8>>::new(),
+    toohard : Vec<Vec<u8>>::new(),
+    clean : Vec<Vec<u8>>::new(),
+    performed : false,
+    pending_reset : false,
+    mime_count : 0,
+    slist_count : 0
+  };
+  src.code.push(lit("curl = curl_easy_init();"));
+  return src;
+}
+
+/// Add a call. The first one after a transfer resets the handle, since the tool uses a new one
+/// for each transfer.
+fn add_code(src : &mut Source, line : Vec<u8>) -> void {
+  if src.pending_reset {
+    src.pending_reset = false;
+    src.code.push(lit("curl_easy_reset(curl);"));
+  }
+  src.code.push(line);
+}
+
+fn is_xdigit(b : u8) -> bool {
+  return is_digit(b) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8);
+}
+
+/// `s` as the text of a C string (curl's `c_escape`): `?` is escaped too, against trigraphs,
+/// and a byte that is not printable is an octal escape before a hex digit, and else a hex one.
+/// With `to_nul`, the string ends at its first NUL. More than 2000 bytes end in `...`.
+fn c_escape(s : &Vec<u8>, to_nul : bool) -> Vec<u8> {
+  let mut len = s.len();
+  if to_nul {
+    let z = find_byte(s, 0u8, 0);
+    if z >= 0 {
+      len = z;
+    }
+  }
+  let mut cutoff = false;
+  if len > 2000 {
+    len = 2000;
+    cutoff = true;
+  }
+  let hex = lit("0123456789abcdef");
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < len {
+    let b = s.get(i);
+    if b == 9u8 {
+      push_lit(&mut out, "\\t");
+    } else if b == 13u8 {
+      push_lit(&mut out, "\\r");
+    } else if b == 10u8 {
+      push_lit(&mut out, "\\n");
+    } else if b == 63u8 {
+      push_lit(&mut out, "\\?");
+    } else if b == 34u8 {
+      push_lit(&mut out, "\\\"");
+    } else if b == 92u8 {
+      push_lit(&mut out, "\\\\");
+    } else if b >= 32u8 && b <= 126u8 {
+      out.push(b);
+    } else if len - i > 1 && is_xdigit(s.get(i + 1)) {
+      out.push(92u8);
+      out.push(48u8 + b / 64u8);
+      out.push(48u8 + (b / 8u8) % 8u8);
+      out.push(48u8 + b % 8u8);
+    } else {
+      push_lit(&mut out, "\\x");
+      out.push(hex.get((b / 16u8) as i32));
+      out.push(hex.get((b % 16u8) as i32));
+    }
+    i = i + 1;
+  }
+  if cutoff {
+    push_lit(&mut out, "...");
+  }
+  return out;
+}
+
+fn quoted(s : &Vec<u8>, to_nul : bool) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  out.push(34u8);
+  append(&mut out, &c_escape(s, to_nul));
+  out.push(34u8);
+  return out;
+}
+
+fn setopt_start(name : *const i8) -> Vec<u8> {
+  let mut l = lit("curl_easy_setopt(curl, ");
+  push_lit(&mut l, name);
+  push_lit(&mut l, ", ");
+  return l;
+}
+
+fn numbered(prefix : *const i8, n : i32, suffix : *const i8) -> Vec<u8> {
+  let mut l = lit(prefix);
+  push_i64(&mut l, n as i64);
+  push_lit(&mut l, suffix);
+  return l;
+}
+
+/// A string option.
+fn set_str(src : &mut Source, name : *const i8, value : &Vec<u8>) -> void {
+  let mut l = setopt_start(name);
+  append(&mut l, &quoted(value, true));
+  push_lit(&mut l, ");");
+  add_code(src, l);
+}
+
+/// A number option, written when it is not `default`, the default of libcurl.
+fn set_long_default(src : &mut Source, name : *const i8, v : i64, default : i64) -> void {
+  if v == default {
+    return;
+  }
+  let mut l = setopt_start(name);
+  push_i64(&mut l, v);
+  push_lit(&mut l, "L);");
+  add_code(src, l);
+}
+
+fn set_long(src : &mut Source, name : *const i8, v : i64) -> void {
+  set_long_default(src, name, v, 0i64);
+}
+
+fn set_flag(src : &mut Source, name : *const i8, set : bool) -> void {
+  if set {
+    set_long(src, name, 1i64);
+  }
+}
+
+/// A number that the tool sets for every transfer (`tool_setopt_long_force`): written after a
+/// first transfer, so that one transfer does not keep the value of the one before it.
+fn set_long_force(src : &mut Source, name : *const i8, v : i64) -> void {
+  if src.performed || v == 0i64 {
+    let mut l = setopt_start(name);
+    push_i64(&mut l, v);
+    push_lit(&mut l, "L);");
+    add_code(src, l);
+  }
+}
+
+/// A curl_off_t option, written when it is not 0.
+fn set_offt(src : &mut Source, name : *const i8, v : i64) -> void {
+  if v == 0i64 {
+    return;
+  }
+  let mut l = setopt_start(name);
+  push_lit(&mut l, "(curl_off_t)");
+  push_i64(&mut l, v);
+  push_lit(&mut l, ");");
+  add_code(src, l);
+}
+
+/// An option whose value has a name in curl.h.
+fn set_enum(src : &mut Source, name : *const i8, value_name : *const i8) -> void {
+  let mut l = setopt_start(name);
+  push_lit(&mut l, "(long)");
+  push_lit(&mut l, value_name);
+  push_lit(&mut l, ");");
+  add_code(src, l);
+}
+
+/// A pointer, which the source can only name in its comment.
+fn set_ptr(src : &mut Source, name : *const i8, function : bool) -> void {
+  let mut l = lit(name);
+  if function {
+    push_lit(&mut l, " was set to a function pointer");
+  } else {
+    push_lit(&mut l, " was set to an object pointer");
+  }
+  src.toohard.push(l);
+}
+
+/// A `struct curl_slist` of `lines`, and its number (`libcurl_generate_slist`).
+fn gen_slist(src : &mut Source, lines : &Vec<Vec<u8>>) -> i32 {
+  src.slist_count = src.slist_count + 1;
+  let n = src.slist_count;
+  src.decl.push(numbered("struct curl_slist *slist", n, ";"));
+  src.data.push(numbered("slist", n, " = NULL;"));
+  src.clean.push(numbered("curl_slist_free_all(slist", n, ");"));
+  src.clean.push(numbered("slist", n, " = NULL;"));
+  for line in lines.iter() {
+    let mut l = numbered("slist", n, " = curl_slist_append(slist");
+    push_i64(&mut l, n as i64);
+    push_lit(&mut l, ", ");
+    append(&mut l, &quoted(line, true));
+    push_lit(&mut l, ");");
+    src.data.push(l);
+  }
+  return n;
+}
+
+fn set_slist(src : &mut Source, name : *const i8, lines : &Vec<Vec<u8>>) -> void {
+  if lines.len() == 0 {
+    return;
+  }
+  let n = gen_slist(src, lines);
+  let mut l = setopt_start(name);
+  append(&mut l, &numbered("slist", n, ");"));
+  add_code(src, l);
+}
+
+/// A `curl_mime` of `parts`, and its number (`libcurl_generate_mime`).
+fn gen_mime(src : &mut Source, parts : &Vec<FormPart>) -> i32 {
+  src.mime_count = src.mime_count + 1;
+  let n = src.mime_count;
+  src.decl.push(numbered("curl_mime *mime", n, ";"));
+  src.data.push(numbered("mime", n, " = NULL;"));
+  add_code(src, numbered("mime", n, " = curl_mime_init(curl);"));
+  src.clean.push(numbered("curl_mime_free(mime", n, ");"));
+  src.clean.push(numbered("mime", n, " = NULL;"));
+  if parts.len() > 0 {
+    src.decl.push(numbered("curl_mimepart *part", n, ";"));
+    for part in parts.iter() {
+      gen_part(src, part, n);
+    }
+  }
+  return n;
+}
+
+/// A call on part `n`: `curl_mime_<what>(partN, <rest>`.
+fn part_call(what : *const i8, n : i32) -> Vec<u8> {
+  let mut l = lit("curl_mime_");
+  push_lit(&mut l, what);
+  append(&mut l, &numbered("(part", n, ""));
+  return l;
+}
+
+fn part_str(src : &mut Source, what : *const i8, n : i32, value : &Vec<u8>) -> void {
+  let mut l = part_call(what, n);
+  push_lit(&mut l, ", ");
+  append(&mut l, &quoted(value, true));
+  push_lit(&mut l, ");");
+  add_code(src, l);
+}
+
+/// One field of a form (`libcurl_generate_mime_part`).
+fn gen_part(src : &mut Source, part : &FormPart, n : i32) -> void {
+  let mut add = numbered("part", n, " = curl_mime_addpart(mime");
+  append(&mut add, &numbered("", n, ");"));
+  add_code(src, add);
+  let from_stdin = reads_file(part) && eq_lit(&part.data, "-");
+  let mut has_filename = part.given_filename;
+  let mut filename = clone_bytes(&part.filename);
+  if is_group(part) {
+    let sub = gen_mime(src, &part.parts);
+    let mut l = part_call("subparts", n);
+    append(&mut l, &numbered(", mime", sub, ");"));
+    add_code(src, l);
+    add_code(src, numbered("mime", sub, " = NULL;"));
+  } else if from_stdin {
+    // `@-` goes with the file name `-`.
+    if part.kind == FORM_FILE && !has_filename {
+      has_filename = true;
+      filename = lit("-");
+    }
+    let mut l = part_call("data_cb", n);
+    push_lit(&mut l, ", -1, (curl_read_callback)fread, \\");
+    add_code(src, l);
+    add_code(src, lit("                  (curl_seek_callback)fseek, NULL, stdin);"));
+  } else if reads_file(part) {
+    part_str(src, "filedata", n, &part.data);
+    if part.kind == FORM_FILE_TEXT && !has_filename {
+      let mut l = part_call("filename", n);
+      push_lit(&mut l, ", NULL);");
+      add_code(src, l);
+    }
+  } else {
+    let mut l = part_call("data", n);
+    push_lit(&mut l, ", ");
+    append(&mut l, &quoted(&part.data, true));
+    push_lit(&mut l, ", CURL_ZERO_TERMINATED);");
+    add_code(src, l);
+  }
+  if part.has_encoder {
+    part_str(src, "encoder", n, &part.encoder);
+  }
+  if has_filename {
+    part_str(src, "filename", n, &filename);
+  }
+  if part.has_name {
+    part_str(src, "name", n, &part.name);
+  }
+  if part.has_type {
+    part_str(src, "type", n, &part.mime_type);
+  }
+  if part.headers.len() > 0 {
+    let s = gen_slist(src, &part.headers);
+    let mut l = part_call("headers", n);
+    append(&mut l, &numbered(", slist", s, ", 1);"));
+    add_code(src, l);
+    add_code(src, numbered("slist", s, " = NULL;"));
+  }
+}
+
+/// The value of curl's CURLAUTH bits for the AUTH_ bits of securl. Only `--anyauth` sets bit
+/// 30, and with it curl has all the bits above too.
+fn curl_auth_bits(bits : i32) -> u64 {
+  let mut v = bits as u64;
+  if (bits & 1073741824) != 0 {
+    v = v | 18446744072635809792u64;
+  }
+  return v;
+}
+
+/// A bit mask of CURLAUTH values, with one name for each line (`tool_setopt_bitmask`). Bits
+/// with no name go as a number.
+fn set_auth(src : &mut Source, name : *const i8, bits : u64) -> void {
+  if bits == 0u64 {
+    return;
+  }
+  let mut values = Vec<u64>::new();
+  let mut names = Vec<Vec<u8>>::new();
+  values.push(18446744073709551599u64);
+  names.push(lit("CURLAUTH_ANY"));
+  values.push(18446744073709551598u64);
+  names.push(lit("CURLAUTH_ANYSAFE"));
+  values.push(1u64);
+  names.push(lit("CURLAUTH_BASIC"));
+  values.push(2u64);
+  names.push(lit("CURLAUTH_DIGEST"));
+  values.push(4u64);
+  names.push(lit("CURLAUTH_GSSNEGOTIATE"));
+  values.push(8u64);
+  names.push(lit("CURLAUTH_NTLM"));
+  values.push(16u64);
+  names.push(lit("CURLAUTH_DIGEST_IE"));
+  values.push(2147483648u64);
+  names.push(lit("CURLAUTH_ONLY"));
+  values.push(0u64);
+  names.push(lit("CURLAUTH_NONE"));
+  let all = 18446744073709551615u64;
+  let start = setopt_start(name);
+  let mut lead = clone_bytes(&start);
+  let mut rest = bits;
+  let mut i = 0;
+  while i < values.len() {
+    let v = values.get(i);
+    if (v & (rest ^ all)) == 0u64 {
+      rest = rest & (v ^ all);
+      let mut l = clone_bytes(&lead);
+      push_lit(&mut l, "(long)");
+      append(&mut l, names.get_ref(i));
+      if rest != 0u64 {
+        push_lit(&mut l, " |");
+      } else {
+        push_lit(&mut l, ");");
+      }
+      add_code(src, l);
+      if rest == 0u64 {
+        return;
+      }
+      lead = Vec<u8>::new();
+      let mut k = 0;
+      while k < start.len() {
+        lead.push(32u8);
+        k = k + 1;
+      }
+    }
+    i = i + 1;
+  }
+  let mut l = lead;
+  push_u64(&mut l, rest);
+  push_lit(&mut l, "UL);");
+  add_code(src, l);
+}
+
+/// The scheme that curl takes for a URL, to decide whether the HTTP options apply: the one it
+/// has, or `--proto-default`, or the one curl guesses from the host.
+fn scheme_of(cfg : &Config, u : &Vec<u8>) -> Vec<u8> {
+  let n = scheme_length(u);
+  if n > 0 {
+    return to_lower(&range_of(u, 0, n));
+  }
+  if cfg.has_proto_default {
+    return to_lower(&cfg.proto_default);
+  }
+  return guess_scheme(u);
+}
+
+/// The options of one transfer (curl's `config2setopts`). False when a field of the form has an
+/// encoder that libcurl refuses: curl stops there, and the transfer does not run.
+pub fn add_transfer(src : &mut Source, cfg : &Config, t : &SourceTransfer,
+forms : &Vec<FormPart>) -> bool {
+  if cfg.verbose || cfg.has_trace {
+    set_ptr(src, "CURLOPT_DEBUGFUNCTION", true);
+    set_ptr(src, "CURLOPT_DEBUGDATA", false);
+    set_long(src, "CURLOPT_VERBOSE", 1i64);
+  }
+  // A small `--limit-rate` gets a small buffer, for better sleeps.
+  let mut buffer = 102400i64;
+  if cfg.limit_rate > 0i64 && cfg.limit_rate < 102400i64 {
+    buffer = cfg.limit_rate;
+  }
+  set_long(src, "CURLOPT_BUFFERSIZE", buffer);
+  set_str(src, "CURLOPT_URL", &t.url);
+  set_flag(src, "CURLOPT_NOPROGRESS", cfg.no_progress_meter || cfg.silent);
+
+  // The callbacks of the tool.
+  set_ptr(src, "CURLOPT_WRITEDATA", false);
+  set_ptr(src, "CURLOPT_INTERLEAVEDATA", false);
+  set_ptr(src, "CURLOPT_WRITEFUNCTION", true);
+  set_ptr(src, "CURLOPT_READDATA", false);
+  set_ptr(src, "CURLOPT_READFUNCTION", true);
+  set_ptr(src, "CURLOPT_SEEKDATA", false);
+  set_ptr(src, "CURLOPT_SEEKFUNCTION", true);
+  if (cfg.progress_bar && !cfg.no_progress_meter && !cfg.silent) || t.upload_dot {
+    set_ptr(src, "CURLOPT_XFERINFOFUNCTION", true);
+    set_ptr(src, "CURLOPT_XFERINFODATA", false);
+  }
+  set_ptr(src, "CURLOPT_HEADERFUNCTION", true);
+  set_ptr(src, "CURLOPT_HEADERDATA", false);
+
+  // The proxy.
+  let has_proxy = cfg.proxy_set;
+  if has_proxy {
+    set_str(src, "CURLOPT_PROXY", &cfg.proxy);
+    if cfg.proxy_kind == PROXY_HTTP && cfg.proxy10 {
+      set_enum(src, "CURLOPT_PROXYTYPE", "CURLPROXY_HTTP_1_0");
+    } else if cfg.proxy_kind == PROXY_SOCKS4 {
+      set_enum(src, "CURLOPT_PROXYTYPE", "CURLPROXY_SOCKS4");
+    } else if cfg.proxy_kind == PROXY_SOCKS4A {
+      set_enum(src, "CURLOPT_PROXYTYPE", "CURLPROXY_SOCKS4A");
+    } else if cfg.proxy_kind == PROXY_SOCKS5 {
+      set_enum(src, "CURLOPT_PROXYTYPE", "CURLPROXY_SOCKS5");
+    } else if cfg.proxy_kind == PROXY_SOCKS5H {
+      set_enum(src, "CURLOPT_PROXYTYPE", "CURLPROXY_SOCKS5_HOSTNAME");
+    }
+  }
+  if cfg.has_proxy_user {
+    set_str(src, "CURLOPT_PROXYUSERPWD", &cfg.proxy_user);
+  }
+  set_flag(src, "CURLOPT_HTTPPROXYTUNNEL", cfg.proxytunnel);
+  // curl takes one method for the proxy, the first of these that was given.
+  if (cfg.proxy_auth_type & 1073741824) != 0 {
+    set_auth(src, "CURLOPT_PROXYAUTH", curl_auth_bits(cfg.proxy_auth_type));
+  } else if (cfg.proxy_auth_type & 2) != 0 {
+    set_auth(src, "CURLOPT_PROXYAUTH", 2u64);
+  } else if (cfg.proxy_auth_type & 1) != 0 {
+    set_auth(src, "CURLOPT_PROXYAUTH", 1u64);
+  }
+  if cfg.has_noproxy {
+    set_str(src, "CURLOPT_NOPROXY", &cfg.noproxy);
+  }
+  set_flag(src, "CURLOPT_SUPPRESS_CONNECT_HEADERS", cfg.suppress_connect_headers);
+
+  // The credentials and the headers.
+  if cfg.has_bearer {
+    set_str(src, "CURLOPT_XOAUTH2_BEARER", &cfg.bearer);
+  }
+  if cfg.netrc_optional {
+    set_enum(src, "CURLOPT_NETRC", "CURL_NETRC_OPTIONAL");
+  } else if cfg.use_netrc || cfg.has_netrc_file {
+    set_enum(src, "CURLOPT_NETRC", "CURL_NETRC_REQUIRED");
+  }
+  if cfg.has_netrc_file {
+    set_str(src, "CURLOPT_NETRC_FILE", &cfg.netrc_file);
+  }
+  if cfg.has_user {
+    set_str(src, "CURLOPT_USERPWD", &cfg.user);
+  }
+  set_auth(src, "CURLOPT_HTTPAUTH", curl_auth_bits(cfg.auth_type));
+  set_slist(src, "CURLOPT_HTTPHEADER", &t.headers);
+  if cfg.has_referer {
+    set_str(src, "CURLOPT_REFERER", &cfg.referer);
+  }
+  if cfg.has_user_agent {
+    set_str(src, "CURLOPT_USERAGENT", &cfg.user_agent);
+  } else {
+    let mut ua = lit("curl/");
+    append(&mut ua, &securl_version());
+    set_str(src, "CURLOPT_USERAGENT", &ua);
+  }
+  if cfg.has_pass {
+    set_str(src, "CURLOPT_KEYPASSWD", &cfg.pass);
+  }
+
+  // The transfer.
+  set_flag(src, "CURLOPT_NOBODY", cfg.head);
+  set_flag(src, "CURLOPT_FAILONERROR", cfg.fail && !cfg.fail_with_body);
+  if cfg.has_request_target {
+    set_str(src, "CURLOPT_REQUEST_TARGET", &cfg.request_target);
+  }
+  set_flag(src, "CURLOPT_UPLOAD", t.upload);
+  if cfg.has_range {
+    set_str(src, "CURLOPT_RANGE", &cfg.range);
+  }
+  set_ptr(src, "CURLOPT_ERRORBUFFER", false);
+  set_long(src, "CURLOPT_TIMEOUT_MS", cfg.max_time_ms);
+  if t.post {
+    let mut l = setopt_start("CURLOPT_POSTFIELDS");
+    append(&mut l, &quoted(&t.body, false));
+    push_lit(&mut l, ");");
+    add_code(src, l);
+    set_offt(src, "CURLOPT_POSTFIELDSIZE_LARGE", t.body.len() as i64);
+  }
+  if t.mime {
+    if has_unknown_encoder(forms) {
+      return false;
+    }
+    let n = gen_mime(src, forms);
+    let mut l = setopt_start("CURLOPT_MIMEPOST");
+    append(&mut l, &numbered("mime", n, ");"));
+    add_code(src, l);
+  }
+  set_flag(src, "CURLOPT_MIME_OPTIONS", cfg.form_escape);
+  set_offt(src, "CURLOPT_MAX_SEND_SPEED_LARGE", cfg.limit_rate);
+  set_offt(src, "CURLOPT_MAX_RECV_SPEED_LARGE", cfg.limit_rate);
+  set_offt(src, "CURLOPT_RESUME_FROM_LARGE", t.resume_from);
+  set_flag(src, "CURLOPT_PATH_AS_IS", cfg.path_as_is);
+  set_flag(src, "CURLOPT_FILETIME", cfg.head);
+  if cfg.timecond == TIMECOND_IFMODSINCE {
+    set_enum(src, "CURLOPT_TIMECONDITION", "CURL_TIMECOND_IFMODSINCE");
+  } else if cfg.timecond == TIMECOND_IFUNMODSINCE {
+    set_enum(src, "CURLOPT_TIMECONDITION", "CURL_TIMECOND_IFUNMODSINCE");
+  } else if cfg.timecond == TIMECOND_LASTMOD {
+    set_enum(src, "CURLOPT_TIMECONDITION", "CURL_TIMECOND_LASTMOD");
+  }
+  set_offt(src, "CURLOPT_TIMEVALUE_LARGE", cfg.condtime);
+  if cfg.has_method {
+    set_str(src, "CURLOPT_CUSTOMREQUEST", &cfg.method);
+  }
+
+  // HTTP.
+  if cfg.has_hsts {
+    set_str(src, "CURLOPT_HSTS", &cfg.hsts);
+  }
+  let scheme = scheme_of(cfg, &t.url);
+  let https = eq_lit(&scheme, "https");
+  if eq_lit(&scheme, "http") || https {
+    if cfg.follow_obeycode {
+      set_long(src, "CURLOPT_FOLLOWLOCATION", 2i64);
+    } else {
+      set_flag(src, "CURLOPT_FOLLOWLOCATION", cfg.follow);
+    }
+    set_flag(src, "CURLOPT_UNRESTRICTED_AUTH", cfg.location_trusted);
+    set_flag(src, "CURLOPT_AUTOREFERER", cfg.auto_referer);
+    set_slist(src, "CURLOPT_PROXYHEADER", &cfg.proxy_headers);
+    set_long(src, "CURLOPT_MAXREDIRS", cfg.max_redirs);
+    if cfg.http_version == 1 {
+      set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_1_0");
+    } else if cfg.http_version == 2 {
+      set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_1_1");
+    } else if cfg.http_version == 3 {
+      set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_2_0");
+    } else if cfg.http_version != 0 {
+      // CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE has no name in curl's list.
+      set_long(src, "CURLOPT_HTTP_VERSION", cfg.http_version as i64);
+    }
+    let mut post_redir = 0i64;
+    if cfg.post301 {
+      post_redir = post_redir + 1i64;
+    }
+    if cfg.post302 {
+      post_redir = post_redir + 2i64;
+    }
+    if cfg.post303 {
+      post_redir = post_redir + 4i64;
+    }
+    set_long(src, "CURLOPT_POSTREDIR", post_redir);
+    if cfg.compressed {
+      set_str(src, "CURLOPT_ACCEPT_ENCODING", &Vec<u8>::new());
+    }
+    set_flag(src, "CURLOPT_TRANSFER_ENCODING", cfg.tr_encoding);
+    set_flag(src, "CURLOPT_HTTP09_ALLOWED", cfg.http09);
+    if cfg.expect100_given && cfg.expect100_ms > 0i64 {
+      set_long(src, "CURLOPT_EXPECT_100_TIMEOUT_MS", cfg.expect100_ms);
+    }
+    if cfg.has_cookie {
+      set_str(src, "CURLOPT_COOKIE", &cfg.cookie);
+    }
+    for name in cfg.cookie_files.iter() {
+      set_str(src, "CURLOPT_COOKIEFILE", name);
+    }
+    if cfg.has_cookie_jar {
+      set_str(src, "CURLOPT_COOKIEJAR", &cfg.cookie_jar);
+    }
+    set_flag(src, "CURLOPT_COOKIESESSION", cfg.junk_session_cookies);
+    // The `-H` headers do not go to the proxy in a CONNECT.
+    if (has_proxy || cfg.proxy_headers.len() > 0) && (https || cfg.proxytunnel) {
+      set_long(src, "CURLOPT_HEADEROPT", 1i64);
+    }
+  }
+
+  // TLS.
+  if cfg.cacert.len() > 0 {
+    set_str(src, "CURLOPT_CAINFO", &cfg.cacert);
+  }
+  if cfg.proxy_cacert.len() > 0 {
+    set_str(src, "CURLOPT_PROXY_CAINFO", &cfg.proxy_cacert);
+  }
+  if cfg.capath.len() > 0 {
+    set_str(src, "CURLOPT_CAPATH", &cfg.capath);
+  }
+  if cfg.proxy_capath.len() > 0 {
+    set_str(src, "CURLOPT_PROXY_CAPATH", &cfg.proxy_capath);
+  } else if cfg.capath.len() > 0 {
+    set_str(src, "CURLOPT_PROXY_CAPATH", &cfg.capath);
+  }
+  set_flag(src, "CURLOPT_CERTINFO", cfg.has_write_out);
+  if cfg.cert.len() > 0 {
+    set_str(src, "CURLOPT_SSLCERT", &cfg.cert);
+  }
+  if cfg.cert_type.len() > 0 {
+    set_str(src, "CURLOPT_SSLCERTTYPE", &cfg.cert_type);
+  }
+  if cfg.key.len() > 0 {
+    set_str(src, "CURLOPT_SSLKEY", &cfg.key);
+  }
+  if cfg.key_type.len() > 0 {
+    set_str(src, "CURLOPT_SSLKEYTYPE", &cfg.key_type);
+  }
+  let mut verify = 1i64;
+  if cfg.insecure {
+    verify = 0i64;
+  }
+  set_long_force(src, "CURLOPT_SSL_VERIFYPEER", verify);
+  set_long_force(src, "CURLOPT_SSL_VERIFYHOST", verify);
+  if cfg.proxy_insecure {
+    set_long_default(src, "CURLOPT_PROXY_SSL_VERIFYPEER", 0i64, 1i64);
+    set_long_default(src, "CURLOPT_PROXY_SSL_VERIFYHOST", 0i64, 1i64);
+  }
+  set_enum(src, "CURLOPT_SSLVERSION", "CURL_SSLVERSION_TLSv1_2");
+
+  // The network.
+  set_long(src, "CURLOPT_CONNECTTIMEOUT_MS", cfg.connect_timeout_ms);
+  set_offt(src, "CURLOPT_MAXFILESIZE_LARGE", cfg.max_filesize);
+  if cfg.ip_version == 4 {
+    set_long(src, "CURLOPT_IPRESOLVE", 1i64);
+  } else if cfg.ip_version == 6 {
+    set_long(src, "CURLOPT_IPRESOLVE", 2i64);
+  }
+  set_flag(src, "CURLOPT_IGNORE_CONTENT_LENGTH", cfg.ignore_content_length);
+  if !cfg.tcp_nodelay {
+    set_long_default(src, "CURLOPT_TCP_NODELAY", 0i64, 1i64);
+  }
+  if cfg.keepalive {
+    set_long(src, "CURLOPT_TCP_KEEPALIVE", 1i64);
+    set_long(src, "CURLOPT_TCP_KEEPIDLE", cfg.keepalive_time);
+    set_long(src, "CURLOPT_TCP_KEEPINTVL", cfg.keepalive_time);
+    set_long(src, "CURLOPT_TCP_KEEPCNT", cfg.keepalive_cnt);
+  }
+
+  set_ptr(src, "CURLOPT_STDERR", false);
+  set_slist(src, "CURLOPT_RESOLVE", &cfg.resolve);
+  set_slist(src, "CURLOPT_CONNECT_TO", &cfg.connect_to);
+  if cfg.has_unix_socket {
+    set_str(src, "CURLOPT_UNIX_SOCKET_PATH", &cfg.unix_socket);
+  }
+  if cfg.has_proto_default {
+    set_str(src, "CURLOPT_DEFAULT_PROTOCOL", &cfg.proto_default);
+  }
+  set_flag(src, "CURLOPT_DISALLOW_USERNAME_IN_URL", cfg.disallow_username);
+  return true;
+}
+
+/// The size of an upload, before a transfer runs (curl's `pre_transfer`): only for a file whose
+/// size it knows.
+pub fn add_upload_size(src : &mut Source, size : i64) -> void {
+  if size >= 0i64 {
+    set_offt(src, "CURLOPT_INFILESIZE_LARGE", size);
+  }
+}
+
+/// A transfer runs (curl's `easysrc_perform`): first the comment on the options that the source
+/// cannot hold.
+pub fn add_perform(src : &mut Source) -> void {
+  if src.toohard.len() > 0 {
+    add_code(src, Vec<u8>::new());
+    add_code(src, lit("/* Here is a list of options the curl code used that cannot get generated"));
+    add_code(src, lit("   as source easily. You may choose to either not use them or implement"));
+    add_code(src, lit("   them yourself."));
+    add_code(src, Vec<u8>::new());
+    let mut i = 0;
+    while i < src.toohard.len() {
+      let line = clone_bytes(src.toohard.get_ref(i));
+      add_code(src, line);
+      i = i + 1;
+    }
+    add_code(src, Vec<u8>::new());
+    add_code(src, lit("*/"));
+    src.toohard = Vec<Vec<u8>>::new();
+  }
+  add_code(src, Vec<u8>::new());
+  add_code(src, lit("result = curl_easy_perform(curl);"));
+  add_code(src, Vec<u8>::new());
+  src.performed = true;
+  src.pending_reset = true;
+}
+
+fn push_line(out : &mut Vec<u8>, indent : bool, line : &Vec<u8>) -> void {
+  if indent && line.len() > 0 {
+    push_lit(out, "  ");
+  }
+  append(out, line);
+  out.push(10u8);
+}
+
+/// The whole source, after the last transfer (curl's `easysrc_cleanup` and `dumpeasysrc`).
+pub fn source_text(src : &mut Source) -> Vec<u8> {
+  // Nothing follows, so no reset.
+  src.pending_reset = false;
+  add_code(src, lit("curl_easy_cleanup(curl);"));
+  add_code(src, lit("curl = NULL;"));
+  let mut out = Vec<u8>::new();
+  push_line(&mut out, false, &lit("/********* Sample code generated by the curl command line tool **********"));
+  push_line(&mut out, false, &lit(" * All curl_easy_setopt() options are documented at:"));
+  push_line(&mut out, false, &lit(" * https://curl.se/libcurl/c/curl_easy_setopt.html"));
+  push_line(&mut out, false, &lit(" ************************************************************************/"));
+  push_line(&mut out, false, &lit("#include <curl/curl.h>"));
+  push_line(&mut out, false, &Vec<u8>::new());
+  push_line(&mut out, false, &lit("int main(int argc, char *argv[])"));
+  push_line(&mut out, false, &lit("{"));
+  push_line(&mut out, false, &lit("  CURLcode result;"));
+  push_line(&mut out, false, &lit("  CURL *curl;"));
+  for line in src.decl.iter() {
+    push_line(&mut out, true, line);
+  }
+  if src.data.len() > 0 {
+    push_line(&mut out, false, &Vec<u8>::new());
+    for line in src.data.iter() {
+      push_line(&mut out, true, line);
+    }
+  }
+  push_line(&mut out, false, &Vec<u8>::new());
+  for line in src.code.iter() {
+    push_line(&mut out, true, line);
+  }
+  for line in src.clean.iter() {
+    push_line(&mut out, true, line);
+  }
+  push_line(&mut out, false, &Vec<u8>::new());
+  push_line(&mut out, false, &lit("  return (int)result;"));
+  push_line(&mut out, false, &lit("}"));
+  push_line(&mut out, false, &lit("/**** End of sample code ****/"));
+  return out;
+}

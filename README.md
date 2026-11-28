@@ -28,11 +28,11 @@ You also need a C compiler and Perl. For a vxc built from source, set `VXC`, `VX
 
 | Tests | Passed |
 |---|---|
-| curl's HTTP tests, from curl 2f5c657 (`make test`) | 727 of 762 |
-| The ones that use only options securl has (`make test-supported`) | 655 of 658 |
+| curl's HTTP tests, from curl 2f5c657 (`make test`) | 734 of 762 |
+| The ones that use only options securl has (`make test-supported`) | 662 of 665 |
 | TLS, proxy and limit tests (`make test-tls`) | 290 of 290 |
 | HTTP/2 tests (`make test-h2`) | 32 of 32 |
-| Unit tests (`make unit`) | 14 of 14 |
+| Unit tests (`make unit`) | 15 of 15 |
 | libFuzzer on 12 parsers (`make fuzz`) | no crash in 50 million inputs |
 
 [docs/testing.md](docs/testing.md) says how to run curl's test suite.

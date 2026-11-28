@@ -276,6 +276,18 @@ struct Config {
   // `--proto-default`: the scheme of a URL that has none, instead of the one curl guesses.
   has_proto_default : bool,
   proto_default : Vec<u8>,
+  // The HTTP version that `--http1.0`, `--http1.1`, `--http2` or `--http2-prior-knowledge`
+  // asked for last, as curl's CURL_HTTP_VERSION value, or 0. For `--libcurl`.
+  http_version : i32,
+  // `--expect100-timeout` was given. For `--libcurl`.
+  expect100_given : bool,
+  // `--no-progress-meter` and `-#`, global options. securl draws no progress meter, but
+  // `--libcurl` writes what curl sets for them.
+  no_progress_meter : bool,
+  progress_bar : bool,
+  // `--libcurl FILE`: write the C source of the transfers to FILE. A global option.
+  has_libcurl : bool,
+  libcurl : Vec<u8>,
 }
 
 /// The conditions of `-z`: none, `If-Modified-Since` (the default), `If-Unmodified-Since` (a
@@ -426,7 +438,13 @@ pub fn default_config() -> Config {
     expect100_ms : 1000i64,
     ignore_content_length : false,
     has_proto_default : false,
-    proto_default : Vec<u8>::new()
+    proto_default : Vec<u8>::new(),
+    http_version : 0,
+    expect100_given : false,
+    no_progress_meter : false,
+    progress_bar : false,
+    has_libcurl : false,
+    libcurl : Vec<u8>::new()
   };
 }
 
@@ -572,6 +590,7 @@ const OPT_SKIP_EXISTING : i32 = 131;
 const OPT_CLOBBER : i32 = 132;
 const OPT_RATE : i32 = 133;
 const OPT_TRACE_CONFIG : i32 = 134;
+const OPT_LIBCURL : i32 = 135;
 // Options with a value that came after the booleans.
 const OPT_CACERT : i32 = 60;
 const OPT_CAPATH : i32 = 61;
@@ -710,6 +729,7 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "clobber") { return OPT_CLOBBER; }
   if eq_lit(name, "rate") { return OPT_RATE; }
   if eq_lit(name, "trace-config") { return OPT_TRACE_CONFIG; }
+  if eq_lit(name, "libcurl") { return OPT_LIBCURL; }
   if eq_lit(name, "expect100-timeout") { return OPT_EXPECT100_TIMEOUT; }
   if eq_lit(name, "ignore-content-length") { return OPT_IGNORE_CONTENT_LENGTH; }
   if eq_lit(name, "proto-default") { return OPT_PROTO_DEFAULT; }
@@ -779,7 +799,7 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_ETAG_COMPARE || id == OPT_NETRC_FILE || id == OPT_VARIABLE
     || id == OPT_REQUEST_TARGET || id == OPT_URL_QUERY || id == OPT_OAUTH2_BEARER
     || id == OPT_PROXY_HEADER || id == OPT_PROXY10 || id == OPT_EXPECT100_TIMEOUT
-    || id == OPT_PROTO_DEFAULT || id == OPT_RATE || id == OPT_TRACE_CONFIG;
+    || id == OPT_PROTO_DEFAULT || id == OPT_RATE || id == OPT_TRACE_CONFIG || id == OPT_LIBCURL;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -1139,7 +1159,11 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
       return done();
     }
     if cfg.has_cookie {
-      push_lit(&mut cfg.cookie, "; ");
+      // As curl's `cookie_setopts`: no space after the `;` before a value that starts with one.
+      push_lit(&mut cfg.cookie, ";");
+      if value.len() == 0 || !is_blank(value.get(0)) {
+        push_lit(&mut cfg.cookie, " ");
+      }
       append(&mut cfg.cookie, value);
     } else {
       cfg.has_cookie = true;
@@ -1239,6 +1263,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     match seconds_to_ms(value) {
       Option<i64>::Some(ms) => {
         cfg.expect100_ms = ms;
+        cfg.expect100_given = true;
         return done();
       },
       Option<i64>::None() => {
@@ -1480,24 +1505,28 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     cfg.http10 = enable;
     cfg.no_h2 = enable;
     cfg.h2_prior_knowledge = false;
+    cfg.http_version = 1;
     return done();
   }
   if id == OPT_HTTP11 {
     cfg.http10 = false;
     cfg.no_h2 = true;
     cfg.h2_prior_knowledge = false;
+    cfg.http_version = 2;
     return done();
   }
   if id == OPT_HTTP2 {
     cfg.http10 = false;
     cfg.no_h2 = false;
     cfg.h2_prior_knowledge = false;
+    cfg.http_version = 3;
     return done();
   }
   if id == OPT_HTTP2_PRIOR_KNOWLEDGE {
     cfg.http10 = false;
     cfg.no_h2 = false;
     cfg.h2_prior_knowledge = true;
+    cfg.http_version = 5;
     return done();
   }
   if id >= OPT_CERT && id <= OPT_PASS {
@@ -1929,6 +1958,10 @@ struct Globals {
   fail_early : bool,
   // `--rate`: the least time between the starts of two transfers, or 0.
   rate_ms : i64,
+  no_progress_meter : bool,
+  progress_bar : bool,
+  has_libcurl : bool,
+  libcurl : Vec<u8>,
 }
 
 /// What an option asks of the caller besides the change to the configuration.
@@ -1984,7 +2017,11 @@ pub fn new_arg_parser() -> ArgParser {
       has_trace : false,
       trace : Vec<u8>::new(),
       fail_early : false,
-      rate_ms : 0i64
+      rate_ms : 0i64,
+      no_progress_meter : false,
+      progress_bar : false,
+      has_libcurl : false,
+      libcurl : Vec<u8>::new()
     },
     still_flags : true,
     show_help : false,
@@ -2163,6 +2200,21 @@ impl ArgParser {
     if id == OPT_RATE {
       self.globals.rate_ms = parse_rate(value, shown, self.errors_shown())?;
       return done();
+    }
+    if id == OPT_LIBCURL {
+      if value.len() == 0 {
+        return Result<i32, Failure>::Err(option_error(shown,
+          "blank argument where content is expected"));
+      }
+      self.globals.has_libcurl = true;
+      self.globals.libcurl = clone_bytes(value);
+      return done();
+    }
+    if id == OPT_PROGRESS_BAR {
+      self.globals.progress_bar = enable;
+    }
+    if id == OPT_NO_PROGRESS_METER {
+      self.globals.no_progress_meter = enable;
     }
     let _applied = apply(&mut self.current, id, value, enable, shown)?;
     if id == OPT_SILENT {
@@ -2464,6 +2516,10 @@ impl ArgParser {
       g.trace = clone_bytes(&self.globals.trace);
       g.fail_early = self.globals.fail_early;
       g.rate_ms = self.globals.rate_ms;
+      g.no_progress_meter = self.globals.no_progress_meter;
+      g.progress_bar = self.globals.progress_bar;
+      g.has_libcurl = self.globals.has_libcurl;
+      g.libcurl = clone_bytes(&self.globals.libcurl);
       g.show_help = self.show_help;
       g.show_version = self.show_version;
       g.show_manual = self.show_manual;

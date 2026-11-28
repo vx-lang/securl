@@ -3,14 +3,15 @@
 //
 // `parse_form` reads one `-F` value. A field is text (`name=value`), the bytes of a file that
 // goes as a file (`name=@path`), or the text of a file (`name=<path`). Parameters after a `;`
-// give its `type=`, `filename=` and `headers=`. `main` reads the files, because only it has the
-// file right, and puts their bytes in `content`. `name=@a,b` sends several files in one field, as
-// a multipart/mixed part. `multipart_body` then writes the body.
+// give its `type=`, `filename=`, `encoder=` and `headers=`. `main` reads the files, because only
+// it has the file right, and puts their bytes in `content`. `name=@a,b` sends several files in one
+// field, as a multipart/mixed part. `multipart_body` then writes the body.
 import core::option;
 import core::result;
 import std::vec;
 import sys::text;
 import securl::bytes;
+import securl::encode;
 import securl::failure;
 
 // The kinds of field.
@@ -33,6 +34,11 @@ struct FormPart {
   mime_type : Vec<u8>,
   has_filename : bool,
   filename : Vec<u8>,
+  // `filename=` was given. A file of `@path` goes with the name of its path too.
+  given_filename : bool,
+  // `encoder=`: the Content-Transfer-Encoding of the field, as it was given.
+  has_encoder : bool,
+  encoder : Vec<u8>,
   // `headers=`: more header lines for the field.
   headers : Vec<Vec<u8>>,
   // The bytes of the field: the text, or the content of the file.
@@ -52,6 +58,9 @@ fn empty_part() -> FormPart {
     mime_type : Vec<u8>::new(),
     has_filename : false,
     filename : Vec<u8>::new(),
+    given_filename : false,
+    has_encoder : false,
+    encoder : Vec<u8>::new(),
     headers : Vec<Vec<u8>>::new(),
     content : Vec<u8>::new(),
     parts : Vec<FormPart>::new(),
@@ -164,8 +173,10 @@ struct PartParams {
   mime_type : Vec<u8>,
   has_filename : bool,
   filename : Vec<u8>,
+  has_encoder : bool,
+  encoder : Vec<u8>,
   headers : Vec<Vec<u8>>,
-  // A `headers=@file` or an `encoder=`, which securl does not do yet.
+  // A `headers=@file`, which securl does not do yet.
   unsupported : bool,
   // The byte where the parse stopped: a `,`, or 0 at the end.
   sep : u8,
@@ -184,6 +195,8 @@ fn param_part(s : &Vec<u8>, at : i32, comma : bool, warnings : &mut Vec<u8>) -> 
     mime_type : Vec<u8>::new(),
     has_filename : false,
     filename : Vec<u8>::new(),
+    has_encoder : false,
+    encoder : Vec<u8>::new(),
     headers : Vec<Vec<u8>>::new(),
     unsupported : false,
     sep : 0u8,
@@ -217,6 +230,7 @@ fn param_part(s : &Vec<u8>, at : i32, comma : bool, warnings : &mut Vec<u8>) -> 
       }
       let is_filename = starts_lit_nocase(&rest, "filename=");
       let is_headers = starts_lit_nocase(&rest, "headers=");
+      let is_encoder = starts_lit_nocase(&rest, "encoder=");
       let mut j = i + 8;
       if is_filename {
         j = i + 9;
@@ -231,12 +245,13 @@ fn param_part(s : &Vec<u8>, at : i32, comma : bool, warnings : &mut Vec<u8>) -> 
       if is_filename {
         p.has_filename = true;
         p.filename = word_value(&v);
-      } else {
-        if is_headers && !p.unsupported {
-          p.headers.push(word_value(&v));
-        } else {
-          p.unsupported = true;
-        }
+      }
+      if is_encoder {
+        p.has_encoder = true;
+        p.encoder = word_value(&v);
+      }
+      if is_headers && !p.unsupported {
+        p.headers.push(word_value(&v));
       }
       i = v.next;
       handled = true;
@@ -312,7 +327,7 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
     while more {
       let p = param_part(input, at + 1, true, warnings);
       if p.unsupported {
-        warn_lit(warnings, "securl does not support headers=@file and encoder= in a form yet");
+        warn_lit(warnings, "securl does not support headers=@file in a form yet");
         return Result<FormPart, Failure>::Err(bad_form());
       }
       let mut file = empty_part();
@@ -320,6 +335,9 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
       file.has_type = p.has_type;
       file.mime_type = p.mime_type;
       file.headers = p.headers;
+      file.has_encoder = p.has_encoder;
+      file.encoder = p.encoder;
+      file.given_filename = p.has_filename;
       // A file goes with its name, and standard input with the name `-`.
       file.has_filename = true;
       if p.has_filename {
@@ -354,13 +372,15 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
   }
   let p = param_part(input, start, false, warnings);
   if p.unsupported {
-    warn_lit(warnings, "securl does not support headers=@file and encoder= in a form yet");
+    warn_lit(warnings, "securl does not support headers=@file in a form yet");
     return Result<FormPart, Failure>::Err(bad_form());
   }
   part.data = p.data;
   part.has_type = p.has_type;
   part.mime_type = p.mime_type;
   part.headers = p.headers;
+  part.has_encoder = p.has_encoder;
+  part.encoder = p.encoder;
   if part.kind == FORM_FILE_TEXT {
     if p.has_filename {
       push_lit(warnings, "Warning: Field filename not allowed here: ");
@@ -369,6 +389,7 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
     }
   } else {
     part.has_filename = p.has_filename;
+    part.given_filename = p.has_filename;
     part.filename = p.filename;
   }
   if part.kind == FORM_TEXT {
@@ -560,6 +581,12 @@ backslash : bool) -> Vec<u8> {
       },
       Option<Vec<u8>>::None() => {}
     }
+    let encoder = encoder_of(part);
+    if encoder.len() > 0 && user_header(&part.headers, "Content-Transfer-Encoding").is_none() {
+      push_lit(&mut out, "Content-Transfer-Encoding: ");
+      append(&mut out, &encoder);
+      push_lit(&mut out, "\r\n");
+    }
     // libcurl writes the Content-Type itself, so a user line for it does not go.
     for line in part.headers.iter() {
       let colon = find_byte(line, 58u8, 0);
@@ -574,13 +601,167 @@ backslash : bool) -> Vec<u8> {
     if part.kind == FORM_GROUP {
       append(&mut out, &multipart_body(&part.parts, &part.boundary, false, backslash));
     } else {
-      append(&mut out, &part.content);
+      if eq_lit(&encoder, "base64") {
+        append(&mut out, &base64_lines(&part.content));
+      } else if eq_lit(&encoder, "quoted-printable") {
+        append(&mut out, &quoted_printable(&part.content));
+      } else {
+        append(&mut out, &part.content);
+      }
     }
     push_lit(&mut out, "\r\n");
   }
   push_lit(&mut out, "--");
   append(&mut out, boundary);
   push_lit(&mut out, "--\r\n");
+  return out;
+}
+
+/// The encoder of libcurl that `name` names, in any case, or empty for none it knows.
+pub fn encoder_name(name : &Vec<u8>) -> Vec<u8> {
+  let mut known = Vec<Vec<u8>>::new();
+  known.push(lit("binary"));
+  known.push(lit("8bit"));
+  known.push(lit("7bit"));
+  known.push(lit("base64"));
+  known.push(lit("quoted-printable"));
+  for k in known.iter() {
+    if eq_nocase(name, k) {
+      return clone_bytes(k);
+    }
+  }
+  return Vec<u8>::new();
+}
+
+/// The encoder of a field, or empty for none.
+fn encoder_of(part : &FormPart) -> Vec<u8> {
+  if !part.has_encoder {
+    return Vec<u8>::new();
+  }
+  return encoder_name(&part.encoder);
+}
+
+/// Whether a field has an `encoder=` that libcurl does not know, which `curl_mime_encoder`
+/// refuses (exit 43).
+pub fn has_unknown_encoder(parts : &Vec<FormPart>) -> bool {
+  for part in parts.iter() {
+    if part.has_encoder && encoder_name(&part.encoder).len() == 0 {
+      return true;
+    }
+    if has_unknown_encoder(&part.parts) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether a `7bit` field has a byte above 127, which libcurl's encoder cannot read (exit 26).
+pub fn has_bad_7bit(parts : &Vec<FormPart>) -> bool {
+  for part in parts.iter() {
+    if eq_lit(&encoder_of(part), "7bit") {
+      for b in part.content.iter() {
+        if *b >= 128u8 {
+          return true;
+        }
+      }
+    }
+    if has_bad_7bit(&part.parts) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether libcurl cannot tell the size of the body before it sends it: it tells the size of a
+/// quoted-printable field only by encoding it, so the body goes in chunks.
+pub fn has_unknown_size(parts : &Vec<FormPart>) -> bool {
+  for part in parts.iter() {
+    if eq_lit(&encoder_of(part), "quoted-printable") && part.content.len() > 0 {
+      return true;
+    }
+    if has_unknown_size(&part.parts) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Base64 in lines of 76 characters, with CRLF between them (libcurl's `encoder_base64_read`).
+fn base64_lines(data : &Vec<u8>) -> Vec<u8> {
+  let text = base64(data);
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < text.len() {
+    if i > 0 && i % 76 == 0 {
+      push_lit(&mut out, "\r\n");
+    }
+    out.push(text.get(i));
+    i = i + 1;
+  }
+  return out;
+}
+
+/// Whether a CRLF, or the end of the data, is at `at` (libcurl's `qp_lookahead_eol`).
+fn qp_eol_at(data : &Vec<u8>, at : i32) -> bool {
+  if at >= data.len() {
+    return true;
+  }
+  if at + 2 > data.len() {
+    return false;
+  }
+  return data.get(at) == 13u8 && data.get(at + 1) == 10u8;
+}
+
+/// Quoted-printable, in lines of at most 76 characters (libcurl's `encoder_qp_read`). A CRLF
+/// stays, a space or tab before one is escaped, and so is a byte that is not printable ASCII,
+/// and `=`.
+fn quoted_printable(data : &Vec<u8>) -> Vec<u8> {
+  let hex = lit("0123456789ABCDEF");
+  let mut out = Vec<u8>::new();
+  let mut pos = 0;
+  let mut i = 0;
+  while i < data.len() {
+    let c = data.get(i);
+    let mut piece = Vec<u8>::new();
+    let mut consumed = 1;
+    let mut escape = false;
+    if c == 32u8 || c == 9u8 {
+      escape = qp_eol_at(data, i + 1);
+    } else if c == 13u8 {
+      if qp_eol_at(data, i) {
+        consumed = 2;
+      } else {
+        escape = true;
+      }
+    } else {
+      escape = c < 33u8 || c > 126u8 || c == 61u8;
+    }
+    if consumed == 2 {
+      push_lit(&mut piece, "\r\n");
+    } else if escape {
+      piece.push(61u8);
+      piece.push(hex.get((c / 16u8) as i32));
+      piece.push(hex.get((c % 16u8) as i32));
+    } else {
+      piece.push(c);
+    }
+    if consumed != 2 {
+      let mut soft = pos + piece.len() > 76;
+      if !soft && pos + piece.len() == 76 && !qp_eol_at(data, i + consumed) {
+        soft = true;
+      }
+      if soft {
+        piece = lit("=\r\n");
+        consumed = 0;
+      }
+    }
+    append(&mut out, &piece);
+    pos = pos + piece.len();
+    if piece.get(piece.len() - 1) == 10u8 {
+      pos = 0;
+    }
+    i = i + consumed;
+  }
   return out;
 }
 

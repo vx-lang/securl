@@ -32,7 +32,7 @@ retry-all-errors continue-at manual remote-header-name stderr unix-socket time-c
 etag-compare netrc netrc-optional netrc-file variable
 post301 post302 post303 follow request-target url-query fail-early disallow-username-in-url
 oauth2-bearer proxy-header proxy1.0 http0.9 expect100-timeout ignore-content-length proto-default
-ipv4 ipv6 out-null skip-existing clobber rate trace-config
+ipv4 ipv6 out-null skip-existing clobber rate trace-config libcurl
 """.split())
 SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn46")
 # The `--no-` forms of supported options that securl refuses: `--no-clobber` needs a create
