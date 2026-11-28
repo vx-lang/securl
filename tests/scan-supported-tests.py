@@ -33,8 +33,10 @@ etag-compare netrc netrc-optional netrc-file variable
 post301 post302 post303 follow request-target url-query fail-early disallow-username-in-url
 oauth2-bearer proxy-header proxy1.0 http0.9 expect100-timeout ignore-content-length proto-default
 ipv4 ipv6 out-null skip-existing clobber rate trace-config libcurl
+tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 tls-max proxy-tlsv1 proxy-service-name
+socks5-gssapi-service service-name
 """.split())
-SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn46")
+SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn461")
 # The `--no-` forms of supported options that securl refuses: `--no-clobber` needs a create
 # that fails when the file is there, which Vx's std::fs does not have yet.
 UNSUPPORTED_NEGATIONS = {"no-clobber"}

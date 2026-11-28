@@ -25,7 +25,7 @@ while [ ! -s "$work/ports" ] && [ $tries -lt 50 ]; do
   sleep 0.1
   tries=$((tries + 1))
 done
-read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 < "$work/ports"
+read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 < "$work/ports"
 
 fail=0
 # check NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...
@@ -867,4 +867,23 @@ timers "timers: HTTP" no "http://127.0.0.1:$http/"
 timers "timers: HTTPS" no -k "https://localhost:$https/"
 timers "timers: a redirect" yes -L "http://127.0.0.1:$http/to-host"
 timers "timers: an upload" no -d @"$here/run.sh" "http://127.0.0.1:$http/"
+# The versions of TLS: --tlsv1.x sets the lowest, --tls-max the highest.
+check "TLS 1.3 by default" 0 "TLSv1.3" \
+  -sS --cacert "$certs/ca.pem" "https://localhost:$https/tls-version"
+check "--tls-max 1.2" 0 "TLSv1.2" \
+  -sS --tls-max 1.2 --cacert "$certs/ca.pem" "https://localhost:$https/tls-version"
+check "--tlsv1.2 takes a TLS 1.2 server" 0 "TLSv1.2" \
+  -sS --tlsv1.2 --cacert "$certs/ca.pem" "https://localhost:$tls12/tls-version"
+check "--tlsv1.3 refuses a TLS 1.2 server" 35 "" \
+  -s --tlsv1.3 --cacert "$certs/ca.pem" "https://localhost:$tls12/tls-version"
+check "--tls-max below --tlsv1.3" 2 "" --tlsv1.3 --tls-max 1.2 "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: --tls-max set lower than minimum accepted version"
+check "--tlsv1.3 above --tls-max" 2 "" --tls-max 1.2 --tlsv1.3 "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: Minimum TLS version set higher than max"
+check "--tls-max takes no other value" 2 "" --tls-max 1.4 "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: option --tls-max: is badly used here"
+check "--proxy-tlsv1 still reaches an HTTPS proxy" 0 "hello over tls" \
+  -sS --proxy-tlsv1 --proxy-cacert "$certs/ca.pem" --cacert "$certs/ca.pem" \
+  -x "https://localhost:$tlsproxy" "https://localhost:$https/"
+
 exit $fail

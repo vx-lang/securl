@@ -19,7 +19,9 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--post303` `--request-target` `--url-query` `--fail-early` `--disallow-username-in-url`
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
-`--rate` `--trace-config` (which traces nothing more) `--libcurl`.
+`--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
+`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1`, and `--proxy-service-name`
+`--socks5-gssapi-service` `--service-name` (for GSS-API, which securl does not have).
 
 ## Notes
 

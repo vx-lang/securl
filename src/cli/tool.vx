@@ -1270,6 +1270,7 @@ cfg : &Config, session : &mut Session) -> i32 {
   match TlsConfig::new(files, cfg.insecure, &cfg.cacert, &cfg.capath) {
     Result<TlsConfig, TlsError>::Ok(t) => {
       let mut tls = t;
+      tls.set_versions(cfg.tls_min, cfg.tls_max);
       // The client certificate, read with the file right like the certificate authorities.
       if cfg.cert.len() > 0 {
         tls.use_client_cert(files, &ClientCert {
@@ -1291,9 +1292,14 @@ cfg : &Config, session : &mut Session) -> i32 {
       let skip_proxy_check = cfg.proxy_insecure || !may_use_https_proxy(cfg);
       match TlsConfig::new(files, skip_proxy_check, &cfg.proxy_cacert, &proxy_capath) {
         Result<TlsConfig, TlsError>::Ok(p) => {
+          let mut proxy_tls = p;
+          // `--proxy-tlsv1`: TLS 1.0 and up. libcurl's default for a proxy is TLS 1.2 and up.
+          if cfg.proxy_tlsv1 {
+            proxy_tls.set_versions(1, 0);
+          }
           let settings = TlsSettings {
             server : tls,
-            proxy : p
+            proxy : proxy_tls
           };
           let code = run_all(network, files, stdin, console, &settings, cfg, &headers,
             &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);

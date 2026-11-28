@@ -6,7 +6,7 @@ HTTP/2 and HTTPS. TLS comes from OpenSSL, a git submodule. Everything else is Vx
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 135 trusted items left, 129 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 136 trusted items left, 130 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -28,9 +28,9 @@ You also need a C compiler and Perl. For a vxc built from source, set `VXC`, `VX
 
 | Tests | Passed |
 |---|---|
-| curl's HTTP tests, from curl 2f5c657 (`make test`) | 734 of 762 |
-| The ones that use only options securl has (`make test-supported`) | 662 of 665 |
-| TLS, proxy and limit tests (`make test-tls`) | 290 of 290 |
+| curl's HTTP tests, from curl 2f5c657 (`make test`) | 735 of 762 |
+| The ones that use only options securl has (`make test-supported`) | 664 of 667 |
+| TLS, proxy and limit tests (`make test-tls`) | 301 of 301 |
 | HTTP/2 tests (`make test-h2`) | 32 of 32 |
 | Unit tests (`make unit`) | 15 of 15 |
 | libFuzzer on 12 parsers (`make fuzz`) | no crash in 50 million inputs |
