@@ -4,7 +4,8 @@
 // `parse_form` reads one `-F` value. A field is text (`name=value`), the bytes of a file that
 // goes as a file (`name=@path`), or the text of a file (`name=<path`). Parameters after a `;`
 // give its `type=`, `filename=` and `headers=`. `main` reads the files, because only it has the
-// file right, and puts their bytes in `content`. `multipart_body` then writes the body.
+// file right, and puts their bytes in `content`. `name=@a,b` sends several files in one field, as
+// a multipart/mixed part. `multipart_body` then writes the body.
 import core::option;
 import core::result;
 import std::vec;
@@ -18,6 +19,8 @@ const FORM_TEXT : i32 = 0;
 const FORM_FILE : i32 = 1;
 // `<path`: the text of a file, with no file name.
 const FORM_FILE_TEXT : i32 = 2;
+// `@a,b`: a group of files, which goes as a multipart/mixed part.
+const FORM_GROUP : i32 = 3;
 
 /// One field of a form.
 struct FormPart {
@@ -34,6 +37,26 @@ struct FormPart {
   headers : Vec<Vec<u8>>,
   // The bytes of the field: the text, or the content of the file.
   content : Vec<u8>,
+  // The files of a group, and the boundary between them, which `main` makes.
+  parts : Vec<FormPart>,
+  boundary : Vec<u8>,
+}
+
+fn empty_part() -> FormPart {
+  return FormPart {
+    has_name : false,
+    name : Vec<u8>::new(),
+    kind : FORM_TEXT,
+    data : Vec<u8>::new(),
+    has_type : false,
+    mime_type : Vec<u8>::new(),
+    has_filename : false,
+    filename : Vec<u8>::new(),
+    headers : Vec<Vec<u8>>::new(),
+    content : Vec<u8>::new(),
+    parts : Vec<FormPart>::new(),
+    boundary : Vec<u8>::new()
+  };
 }
 
 /// A word of a `-F` value, and where the text after it starts (a `;`, a `,` or the end).
@@ -267,18 +290,9 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
     warn_lit(warnings, "Illegally formatted input field");
     return Result<FormPart, Failure>::Err(bad_form());
   }
-  let mut part = FormPart {
-    has_name : eq > 0,
-    name : range_of(input, 0, eq),
-    kind : FORM_TEXT,
-    data : Vec<u8>::new(),
-    has_type : false,
-    mime_type : Vec<u8>::new(),
-    has_filename : false,
-    filename : Vec<u8>::new(),
-    headers : Vec<Vec<u8>>::new(),
-    content : Vec<u8>::new()
-  };
+  let mut part = empty_part();
+  part.has_name = eq > 0;
+  part.name = range_of(input, 0, eq);
   let first = byte_at(input, eq + 1);
   if literal {
     part.data = rest_from(input, eq + 1);
@@ -290,24 +304,57 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
     warn_lit(warnings, "securl does not support nested multipart forms yet");
     return Result<FormPart, Failure>::Err(bad_form());
   }
-  let mut start = eq + 1;
-  let mut comma = false;
   if first == 64u8 {
-    part.kind = FORM_FILE;
-    start = start + 1;
-    comma = true;
+    // One file, or several with a `,` between them, each with its own parameters.
+    let mut group = Vec<FormPart>::new();
+    let mut at = eq + 1;
+    let mut more = true;
+    while more {
+      let p = param_part(input, at + 1, true, warnings);
+      if p.unsupported {
+        warn_lit(warnings, "securl does not support headers=@file and encoder= in a form yet");
+        return Result<FormPart, Failure>::Err(bad_form());
+      }
+      let mut file = empty_part();
+      file.kind = FORM_FILE;
+      file.has_type = p.has_type;
+      file.mime_type = p.mime_type;
+      file.headers = p.headers;
+      // A file goes with its name, and standard input with the name `-`.
+      file.has_filename = true;
+      if p.has_filename {
+        file.filename = p.filename;
+      } else {
+        file.filename = base_name(&p.data);
+      }
+      file.data = p.data;
+      group.push(file);
+      more = p.sep == 44u8;
+      at = p.next;
+    }
+    if group.len() == 1 {
+      match group.pop() {
+        Option<FormPart>::Some(file) => {
+          let mut one = file;
+          one.has_name = part.has_name;
+          one.name = part.name;
+          return Result<FormPart, Failure>::Ok(one);
+        },
+        Option<FormPart>::None() => {}
+      }
+    }
+    part.kind = FORM_GROUP;
+    part.parts = group;
+    return Result<FormPart, Failure>::Ok(part);
   }
+  let mut start = eq + 1;
   if first == 60u8 {
     part.kind = FORM_FILE_TEXT;
     start = start + 1;
   }
-  let p = param_part(input, start, comma, warnings);
+  let p = param_part(input, start, false, warnings);
   if p.unsupported {
     warn_lit(warnings, "securl does not support headers=@file and encoder= in a form yet");
-    return Result<FormPart, Failure>::Err(bad_form());
-  }
-  if p.sep == 44u8 {
-    warn_lit(warnings, "securl does not support more than one file in a form field yet");
     return Result<FormPart, Failure>::Err(bad_form());
   }
   part.data = p.data;
@@ -324,15 +371,15 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
     part.has_filename = p.has_filename;
     part.filename = p.filename;
   }
-  if part.kind == FORM_FILE && !part.has_filename {
-    // A file goes with its name, and standard input with the name `-`.
-    part.has_filename = true;
-    part.filename = base_name(&part.data);
-  }
   if part.kind == FORM_TEXT {
     part.content = clone_bytes(&part.data);
   }
   return Result<FormPart, Failure>::Ok(part);
+}
+
+/// Whether the field is a group of files, whose `parts` read their files.
+pub fn is_group(part : &FormPart) -> bool {
+  return part.kind == FORM_GROUP;
 }
 
 /// Whether the field gets its bytes from a file (or from standard input).
@@ -403,6 +450,11 @@ pub fn type_is(ct : &Vec<u8>, target : *const i8) -> bool {
 
 /// The content type of a field (libcurl's `mime_prepare_headers` for a form).
 fn part_type(part : &FormPart) -> Option<Vec<u8>> {
+  if part.kind == FORM_GROUP {
+    let mut t = lit("multipart/mixed; boundary=");
+    append(&mut t, &part.boundary);
+    return Option<Vec<u8>>::Some(t);
+  }
   if part.has_type {
     return Option<Vec<u8>>::Some(clone_bytes(&part.mime_type));
   }
@@ -479,14 +531,9 @@ backslash : bool) -> Vec<u8> {
     push_lit(&mut out, "\r\n");
     let ct = part_type(part);
     let has_disposition = user_header(&part.headers, "Content-Disposition").is_some();
-    let mut wants_disposition = part.has_filename || part.has_name;
-    if !form_data && !part.has_filename && !part.has_name {
-      // An attachment with no name and no file name says nothing.
-      wants_disposition = false;
-    }
-    if form_data && ct.is_some() {
-      wants_disposition = true;
-    }
+    // Each field of a form is `form-data`, even with no name. An attachment with no name and no
+    // file name says nothing.
+    let wants_disposition = form_data || part.has_filename || part.has_name;
     if wants_disposition && !has_disposition {
       if form_data {
         push_lit(&mut out, "Content-Disposition: form-data");
@@ -524,7 +571,11 @@ backslash : bool) -> Vec<u8> {
       }
     }
     push_lit(&mut out, "\r\n");
-    append(&mut out, &part.content);
+    if part.kind == FORM_GROUP {
+      append(&mut out, &multipart_body(&part.parts, &part.boundary, false, backslash));
+    } else {
+      append(&mut out, &part.content);
+    }
     push_lit(&mut out, "\r\n");
   }
   push_lit(&mut out, "--");

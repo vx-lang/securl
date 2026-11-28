@@ -17,4 +17,7 @@ Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
+- [#4244](https://github.com/vx-lang/Vx/issues/4244): `std::fs` cannot read or set the time of a file, or make a folder, for `-R`, `-z FILE` and `--create-dirs`.
+- [PR #3613](https://github.com/vx-lang/Vx/pull/3613): no create that fails when the file is there, for `--no-clobber`.
+- `std::net` has no local address of a connection and no bind before a connect, for `%{local_ip}`, `--haproxy-protocol` and `--interface`.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.

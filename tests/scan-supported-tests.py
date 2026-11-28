@@ -32,8 +32,12 @@ retry-all-errors continue-at manual remote-header-name stderr unix-socket time-c
 etag-compare netrc netrc-optional netrc-file variable
 post301 post302 post303 follow request-target url-query fail-early disallow-username-in-url
 oauth2-bearer proxy-header proxy1.0 http0.9 expect100-timeout ignore-content-length proto-default
+ipv4 ipv6 out-null skip-existing clobber rate trace-config
 """.split())
-SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn")
+SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn46")
+# The `--no-` forms of supported options that securl refuses: `--no-clobber` needs a create
+# that fails when the file is there, which Vx's std::fs does not have yet.
+UNSUPPORTED_NEGATIONS = {"no-clobber"}
 # The short options that take a value: the rest of the word is that value.
 SHORT_WITH_VALUE = set("AbcdDeFHmorTuwXxUEKCz")
 
@@ -72,7 +76,8 @@ def missing_options(command):
             base = option[3:] if option.startswith("no-") else option
             if option.startswith("expand-"):
                 base = option[7:]
-            if option not in SUPPORTED_LONG and base not in SUPPORTED_LONG:
+            if option in UNSUPPORTED_NEGATIONS or (
+                    option not in SUPPORTED_LONG and base not in SUPPORTED_LONG):
                 missing.add(word)
         elif word.startswith("-") and len(word) > 1:
             for letter in word[1:]:

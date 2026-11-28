@@ -321,19 +321,6 @@ pub fn header_fits(h : &AuthHeader, to : &Url) -> bool {
   return h.present && same_origin(&h.origin, &origin_of(to));
 }
 
-/// The Proxy-Authorization header of a CONNECT to the proxy `proxy`. libcurl sends Basic there
-/// before the proxy asks for it.
-pub fn connect_auth(c : &Credential, proxy : &Url) -> AuthHeader {
-  if !may_send(c, proxy) || !has_user_or_password(c) {
-    return no_header(proxy);
-  }
-  return AuthHeader {
-    present : true,
-    origin : origin_of(proxy),
-    value : basic_value(c)
-  };
-}
-
 /// The user ID of a SOCKS4 request to the proxy `proxy`: the user name, or else empty.
 pub fn socks4_user_id(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Failure> {
   if !may_send(c, proxy) {

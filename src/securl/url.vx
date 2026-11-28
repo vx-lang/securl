@@ -68,20 +68,32 @@ fn is_scheme_byte(b : u8, first : bool) -> bool {
   return letter || is_digit(b) || b == 43u8 || b == 45u8 || b == 46u8;
 }
 
-/// The length of the scheme at the start of `text` when `://` follows it, else 0.
+/// The length of the scheme at the start of `text` when `:/` follows it, else 0. As libcurl's
+/// `Curl_is_absolute_url` when it guesses schemes, `host:80/` has no scheme.
 pub fn scheme_length(text : &Vec<u8>) -> i32 {
-  let sep = find_seq(text, &lit("://"), 0);
-  if sep <= 0 {
-    return 0;
-  }
   let mut i = 0;
-  while i < sep {
-    if !is_scheme_byte(text.get(i), i == 0) {
-      return 0;
-    }
+  while i < text.len() && is_scheme_byte(text.get(i), i == 0) {
     i = i + 1;
   }
-  return sep;
+  if i == 0 || i + 1 >= text.len() || text.get(i) != 58u8 || text.get(i + 1) != 47u8 {
+    return 0;
+  }
+  return i;
+}
+
+/// Where the host starts after the scheme of `text`, which is `scheme_len` bytes long. As
+/// libcurl's `parse_scheme`, one to three slashes may follow the `:`. Gives -1 for more.
+fn host_start(text : &Vec<u8>, scheme_len : i32) -> i32 {
+  let mut i = scheme_len + 1;
+  let mut slashes = 0;
+  while i < text.len() && text.get(i) == 47u8 && slashes < 4 {
+    i = i + 1;
+    slashes = slashes + 1;
+  }
+  if slashes > 3 {
+    return -1;
+  }
+  return i;
 }
 
 /// The scheme that curl guesses for a URL with no scheme, from the start of the host name.
@@ -197,7 +209,11 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   let mut scheme = Vec<u8>::new();
   if scheme_len > 0 {
     scheme = to_lower(&range_of(text, 0, scheme_len));
-    i = scheme_len + 3;
+    i = host_start(text, scheme_len);
+    if i < 0 {
+      return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT,
+        "URL rejected: Unsupported number of slashes following scheme"));
+    }
   } else {
     scheme = guess_scheme(text);
   }
@@ -214,7 +230,8 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   let mut has_password = false;
   let mut password = Vec<u8>::new();
   let mut host_port = clone_bytes(&authority);
-  let at = rfind_byte(&authority, 64u8);
+  // As libcurl's `parse_hostname_login`: the user and the password end at the first `@`.
+  let at = find_byte(&authority, 64u8, 0);
   if at >= 0 {
     let info = range_of(&authority, 0, at);
     host_port = rest_from(&authority, at + 1);
@@ -253,20 +270,23 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     ipv6 = true;
     if close + 1 < host_port.len() {
       if host_port.get(close + 1) != 58u8 {
-        return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT,
-          "URL rejected: Bad IPv6 address"));
+        return Result<Url, Failure>::Err(bad_port());
       }
       port_text = rest_from(&host_port, close + 2);
       has_port = true;
     }
   } else {
-    let colon = rfind_byte(&host_port, 58u8);
+    // As libcurl's `parse_port`: the port starts at the first `:`.
+    let colon = find_byte(&host_port, 58u8, 0);
     if colon >= 0 {
       host = range_of(&host_port, 0, colon);
       port_text = rest_from(&host_port, colon + 1);
       has_port = true;
     } else {
       host = clone_bytes(&host_port);
+    }
+    if host.len() > 0 && !valid_host_name(&percent_decode(&host)) {
+      return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad hostname"));
     }
   }
   if host.len() == 0 {
@@ -276,6 +296,11 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
 
   let mut port = default_port(&scheme);
   if has_port && port_text.len() > 0 {
+    for b in port_text.iter() {
+      if !is_digit(*b) {
+        return Result<Url, Failure>::Err(bad_port());
+      }
+    }
     match parse_u64(&port_text) {
       Option<u64>::Some(p) => {
         if p > 65535u64 {
@@ -313,6 +338,28 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     port_given : has_port && port_text.len() > 0,
     path : path
   });
+}
+
+fn bad_port() -> Failure {
+  return fail_lit(URL_MALFORMAT,
+    "URL rejected: Port number was not a decimal number between 0 and 65535");
+}
+
+/// Whether `host`, after percent decoding, is a host name that libcurl's `Curl_hostname_check`
+/// allows: none of the bytes ` \r\n\t/:#?!@{}[]\\$'"^`*<>=;,+&()%|`, no other control byte, and
+/// not `.` alone or with two dots at its end.
+fn valid_host_name(host : &Vec<u8>) -> bool {
+  let n = host.len();
+  if (n >= 2 && host.get(n - 1) == 46u8 && host.get(n - 2) == 46u8) || eq_lit(host, ".") {
+    return false;
+  }
+  let bad = lit("/:#?!@{}[]\\$'\"^`*<>=;,+&()%|");
+  for b in host.iter() {
+    if *b <= 32u8 || *b == 127u8 || find_byte(&bad, *b, 0) >= 0 {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// The host between the brackets of a URL.
@@ -371,23 +418,45 @@ fn bracket_host(inside : &Vec<u8>) -> Option<BracketHost> {
 /// The URL that a redirect to `location` leads to from `base`. `location` can be a whole URL,
 /// a URL with no scheme (`//host/path`), an absolute path, a query or a relative path.
 pub fn resolve_location(base : &Url, location : &Vec<u8>) -> Result<Url, Failure> {
-  // curl sends a space in a redirect URL as %20 in the path and as + in the query.
-  let mut loc = Vec<u8>::new();
+  // As libcurl's `urlencode_str`: after the host, a space becomes %20 in the path and + in the
+  // query, and a control byte or a byte from 127 up becomes %XX.
   let raw = trim_blanks(location);
-  let mut in_query = false;
-  for b in raw.iter() {
-    if *b == 63u8 {
-      in_query = true;
+  let raw_scheme = scheme_length(&raw);
+  let mut host_end = 0;
+  if raw_scheme > 0 || starts_lit(&raw, "//") {
+    host_end = 2;
+    if raw_scheme > 0 {
+      host_end = host_start(&raw, raw_scheme);
+      if host_end < 0 {
+        host_end = raw_scheme + 1;
+      }
     }
-    if *b == 32u8 {
+    while host_end < raw.len() && raw.get(host_end) != 47u8 && raw.get(host_end) != 63u8 {
+      host_end = host_end + 1;
+    }
+  }
+  let mut loc = range_of(&raw, 0, host_end);
+  let mut in_query = false;
+  let mut i = host_end;
+  while i < raw.len() {
+    let b = raw.get(i);
+    if b == 32u8 {
       if in_query {
         loc.push(43u8);
       } else {
         push_lit(&mut loc, "%20");
       }
+    } else if b < 32u8 || b >= 127u8 {
+      loc.push(37u8);
+      loc.push(hex_digit(b / 16u8));
+      loc.push(hex_digit(b % 16u8));
     } else {
-      loc.push(*b);
+      loc.push(b);
+      if b == 63u8 {
+        in_query = true;
+      }
     }
+    i = i + 1;
   }
   if scheme_length(&loc) > 0 {
     return parse_url(&loc, false);
@@ -478,6 +547,15 @@ pub fn url_text(u : &Url) -> Vec<u8> {
   }
   append(&mut out, &u.path);
   return out;
+}
+
+/// The text of `u` without its user name and password, as libcurl gives the URL of a redirect
+/// that it does not follow and the URL of `--referer ';auto'`.
+pub fn url_text_without_login(u : &Url) -> Vec<u8> {
+  let mut bare = clone_url(u);
+  bare.has_user = false;
+  bare.has_password = false;
+  return url_text(&bare);
 }
 
 /// The last segment of the path, without the query, for `-O`. It is empty when the path ends

@@ -18,7 +18,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--netrc-optional` `--netrc-file` `--variable` and `--expand-` before any option with a value, `--follow` `--post301` `--post302`
 `--post303` `--request-target` `--url-query` `--fail-early` `--disallow-username-in-url`
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
-`--ignore-content-length` `--proto-default`.
+`--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
+`--rate` `--trace-config` (which traces nothing more).
 
 ## Notes
 
@@ -26,7 +27,10 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
   and hands their lines to the parser, which cannot open a file.
 - **Globs:** `{a,b}` and `[1-10:2]` in a URL or a `-T` name, `#1` and `#<name>` in `-o`.
   Each URL takes the `-o`, `-O` and `-T` of its position, as in curl.
-- **`--url @FILE`:** reads one URL on each line, each as with `-O`.
+- **`--url @FILE`, `-H @FILE`:** one URL or header on each line. Each URL goes as with `-O`.
+- **`-4` and `-6`:** securl looks the name up and connects to its first address of that family.
+- **`-F`:** text, files, `name=@a,b` for several files as multipart/mixed, `type=`,
+  `filename=` and `headers=`. Nested parts with `(` and `)` are not done yet.
 - **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
 - **`-z`:** takes a date. With a file name, securl drops the condition with a warning, because

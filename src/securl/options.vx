@@ -54,6 +54,8 @@ struct UrlNode {
   out : Vec<u8>,
   // The file name comes from the URL: `-O`, or `--remote-name-all` before the node.
   remote : bool,
+  // `--out-null`: the output of this node goes nowhere.
+  out_null : bool,
   // `-T FILE` came for this node. `-T ""` uploads nothing.
   has_upload : bool,
   upload : Vec<u8>,
@@ -249,6 +251,9 @@ struct Config {
   queries : Vec<DataPart>,
   // `--fail-early`: the first transfer that fails ends the run. A global option.
   fail_early : bool,
+  // `--rate`: the least time in milliseconds between the starts of two transfers, or 0. A
+  // global option.
+  rate_ms : i64,
   // `--disallow-username-in-url`: a URL with a user name is an error.
   disallow_username : bool,
   // `--oauth2-bearer`: the token that goes as `Authorization: Bearer`.
@@ -260,6 +265,10 @@ struct Config {
   proxy10 : bool,
   // `--http0.9`: a response with no status line is an HTTP/0.9 body.
   http09 : bool,
+  // `-4` or `-6`: connect only to addresses of IPv4 or of IPv6, or 0 for both.
+  ip_version : i32,
+  // `--skip-existing`: no transfer for an output file that is there.
+  skip_existing : bool,
   // `--expect100-timeout`: how long a request with `Expect: 100-continue` waits, in ms.
   expect100_ms : i64,
   // `--ignore-content-length`: the body goes to the end of the connection.
@@ -405,12 +414,15 @@ pub fn default_config() -> Config {
     request_target : Vec<u8>::new(),
     queries : Vec<DataPart>::new(),
     fail_early : false,
+    rate_ms : 0i64,
     disallow_username : false,
     has_bearer : false,
     bearer : Vec<u8>::new(),
     proxy_headers : Vec<Vec<u8>>::new(),
     proxy10 : false,
     http09 : false,
+    ip_version : 0,
+    skip_existing : false,
     expect100_ms : 1000i64,
     ignore_content_length : false,
     has_proto_default : false,
@@ -431,6 +443,11 @@ const OPT_JSON : i32 = 8;
 const OPT_DUMP_HEADER : i32 = 9;
 const OPT_REFERER : i32 = 10;
 const OPT_HEADER : i32 = 11;
+
+// What the lines of the file of a `Step.has_line_file` are.
+const LINES_URLS : i32 = 0;
+const LINES_HEADERS : i32 = 1;
+const LINES_PROXY_HEADERS : i32 = 2;
 const OPT_MAX_TIME : i32 = 12;
 const OPT_CONNECT_TIMEOUT : i32 = 13;
 const OPT_OUTPUT : i32 = 14;
@@ -548,6 +565,13 @@ const OPT_HTTP09 : i32 = 124;
 const OPT_EXPECT100_TIMEOUT : i32 = 125;
 const OPT_IGNORE_CONTENT_LENGTH : i32 = 126;
 const OPT_PROTO_DEFAULT : i32 = 127;
+const OPT_IPV4 : i32 = 128;
+const OPT_IPV6 : i32 = 129;
+const OPT_OUT_NULL : i32 = 130;
+const OPT_SKIP_EXISTING : i32 = 131;
+const OPT_CLOBBER : i32 = 132;
+const OPT_RATE : i32 = 133;
+const OPT_TRACE_CONFIG : i32 = 134;
 // Options with a value that came after the booleans.
 const OPT_CACERT : i32 = 60;
 const OPT_CAPATH : i32 = 61;
@@ -679,6 +703,13 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "proxy-header") { return OPT_PROXY_HEADER; }
   if eq_lit(name, "proxy1.0") { return OPT_PROXY10; }
   if eq_lit(name, "http0.9") { return OPT_HTTP09; }
+  if eq_lit(name, "ipv4") { return OPT_IPV4; }
+  if eq_lit(name, "ipv6") { return OPT_IPV6; }
+  if eq_lit(name, "out-null") { return OPT_OUT_NULL; }
+  if eq_lit(name, "skip-existing") { return OPT_SKIP_EXISTING; }
+  if eq_lit(name, "clobber") { return OPT_CLOBBER; }
+  if eq_lit(name, "rate") { return OPT_RATE; }
+  if eq_lit(name, "trace-config") { return OPT_TRACE_CONFIG; }
   if eq_lit(name, "expect100-timeout") { return OPT_EXPECT100_TIMEOUT; }
   if eq_lit(name, "ignore-content-length") { return OPT_IGNORE_CONTENT_LENGTH; }
   if eq_lit(name, "proto-default") { return OPT_PROTO_DEFAULT; }
@@ -709,6 +740,8 @@ fn short_option(letter : u8) -> i32 {
   if letter == 120u8 { return OPT_PROXY; }          // x
   if letter == 85u8 { return OPT_PROXY_USER; }      // U
   if letter == 48u8 { return OPT_HTTP10; }          // 0
+  if letter == 52u8 { return OPT_IPV4; }            // 4
+  if letter == 54u8 { return OPT_IPV6; }            // 6
   if letter == 102u8 { return OPT_FAIL; }           // f
   if letter == 71u8 { return OPT_GET; }             // G
   if letter == 105u8 { return OPT_INCLUDE; }        // i
@@ -746,7 +779,7 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_ETAG_COMPARE || id == OPT_NETRC_FILE || id == OPT_VARIABLE
     || id == OPT_REQUEST_TARGET || id == OPT_URL_QUERY || id == OPT_OAUTH2_BEARER
     || id == OPT_PROXY_HEADER || id == OPT_PROXY10 || id == OPT_EXPECT100_TIMEOUT
-    || id == OPT_PROTO_DEFAULT;
+    || id == OPT_PROTO_DEFAULT || id == OPT_RATE || id == OPT_TRACE_CONFIG;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -874,6 +907,66 @@ fn number_at(s : &Vec<u8>, at : i32, out : &mut i64) -> i32 {
   }
   *out = n;
   return i;
+}
+
+/// The time between the starts of two transfers for `--rate`, in milliseconds, as curl's
+/// `set_rate`: `N` or `N/U` transfers in a unit `U` of `s`, `m`, `h` or `d`, which a number of
+/// units may come before, as in `5/2h`. With no unit, it is an hour. `show_line` says that
+/// curl's error line before the reason shows.
+fn parse_rate(value : &Vec<u8>, shown : &Vec<u8>, show_line : bool) -> Result<i64, Failure> {
+  let mut count = 0i64;
+  let mut at = number_at(value, 0, &mut count);
+  if at < 0 {
+    return Result<i64, Failure>::Err(option_error(shown, "expected a proper numerical parameter"));
+  }
+  if count < 1i64 {
+    return Result<i64, Failure>::Err(option_error(shown, "is badly used here"));
+  }
+  let mut per = 3600000i64;
+  if at < value.len() && value.get(at) == 47u8 {
+    let mut units = 1i64;
+    let after = number_at(value, at + 1, &mut units);
+    at = at + 1;
+    if after >= 0 {
+      at = after;
+    } else {
+      units = 1i64;
+    }
+    let mut unit = 0u8;
+    if at < value.len() {
+      unit = value.get(at);
+    }
+    if unit == 115u8 {
+      per = 1000i64;
+    } else if unit == 109u8 {
+      per = 60000i64;
+    } else if unit == 100u8 {
+      per = 86400000i64;
+    } else if unit != 104u8 {
+      return Result<i64, Failure>::Err(line_then(show_line, "unsupported --rate unit",
+        option_error(shown, "is badly used here")));
+    }
+    if I64_MAX / per < units {
+      return Result<i64, Failure>::Err(line_then(show_line, "too large --rate unit",
+        option_error(shown, "too large number")));
+    }
+    per = per * units;
+  }
+  if count > per {
+    return Result<i64, Failure>::Err(option_error(shown, "too large number"));
+  }
+  return Result<i64, Failure>::Ok(per / count);
+}
+
+/// `f` after curl's error line `line`, when `show` (not `-s` alone).
+fn line_then(show : bool, line : *const i8, f : Failure) -> Failure {
+  if !show {
+    return f;
+  }
+  let mut m = lit(line);
+  push_lit(&mut m, "\ncurl: ");
+  append(&mut m, &f.message);
+  return fail_with(f.code, m);
 }
 
 /// The multiplier of a size unit letter (K, M, G, T or P, in any case), and how many digits
@@ -1130,6 +1223,13 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     cfg.http09 = enable;
     return done();
   }
+  if id == OPT_IPV4 || id == OPT_IPV6 {
+    cfg.ip_version = 4;
+    if id == OPT_IPV6 {
+      cfg.ip_version = 6;
+    }
+    return done();
+  }
   if id == OPT_IGNORE_CONTENT_LENGTH {
     cfg.ignore_content_length = enable;
     return done();
@@ -1173,11 +1273,25 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     }
     return done();
   }
-  if id == OPT_OUTPUT {
+  if id == OPT_OUTPUT || id == OPT_OUT_NULL {
+    // As curl's `parse_output`: `--out-null` is a `-o` with no file.
     let at = out_slot(cfg);
     cfg.nodes[at].has_out = true;
     cfg.nodes[at].out = clone_bytes(value);
     cfg.nodes[at].remote = false;
+    cfg.nodes[at].out_null = id == OPT_OUT_NULL;
+    return done();
+  }
+  if id == OPT_SKIP_EXISTING {
+    cfg.skip_existing = enable;
+    return done();
+  }
+  if id == OPT_CLOBBER {
+    // Writing over a file is what securl does. `--no-clobber` needs a create that fails when
+    // the file is there, which Vx's std::fs does not have yet.
+    if !enable {
+      return Result<i32, Failure>::Err(option_error(shown, "is unknown"));
+    }
     return done();
   }
   if id == OPT_RANGE {
@@ -1587,6 +1701,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
       cfg.nodes[at].has_out = true;
       cfg.nodes[at].out = Vec<u8>::new();
       cfg.nodes[at].remote = enable;
+      cfg.nodes[at].out_null = false;
     }
     return done();
   }
@@ -1676,7 +1791,8 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   // OPT_DISABLE,
   // OPT_TRACE_TIME, OPT_PROGRESS_BAR, OPT_NO_PROGRESS_METER and OPT_NO_BUFFER change nothing
-  // that securl does.
+  // that securl does. OPT_TRACE_CONFIG names the parts of libcurl to trace, which securl
+  // does not have.
   return Result<i32, Failure>::Ok(0);
 }
 
@@ -1687,6 +1803,7 @@ fn new_node(remote : bool) -> UrlNode {
     has_out : false,
     out : Vec<u8>::new(),
     remote : remote,
+    out_null : false,
     has_upload : false,
     upload : Vec<u8>::new(),
     noglob : false,
@@ -1810,6 +1927,8 @@ struct Globals {
   has_trace : bool,
   trace : Vec<u8>,
   fail_early : bool,
+  // `--rate`: the least time between the starts of two transfers, or 0.
+  rate_ms : i64,
 }
 
 /// What an option asks of the caller besides the change to the configuration.
@@ -1824,10 +1943,11 @@ struct Step {
   // `--stderr FILE`: the caller sends standard error to FILE from here on.
   has_stderr : bool,
   stderr_file : Vec<u8>,
-  // `--url @FILE`: the caller reads the URLs of FILE, or of standard input for `-`, and gives
-  // each to `add_file_url`.
-  has_url_file : bool,
-  url_file : Vec<u8>,
+  // `--url @FILE`, `-H @FILE` and `--proxy-header @FILE`: the caller reads the lines of FILE,
+  // or of standard input for `-`, and gives each to `add_file_line` with `line_kind`.
+  has_line_file : bool,
+  line_file : Vec<u8>,
+  line_kind : i32,
   // `--variable ARG`: the caller reads what ARG names, and gives the variable to
   // `add_variable`.
   has_variable : bool,
@@ -1863,7 +1983,8 @@ pub fn new_arg_parser() -> ArgParser {
       verbose : false,
       has_trace : false,
       trace : Vec<u8>::new(),
-      fail_early : false
+      fail_early : false,
+      rate_ms : 0i64
     },
     still_flags : true,
     show_help : false,
@@ -1885,9 +2006,11 @@ struct WordsStop {
   // A `--stderr` option: where standard error goes from the next word on.
   has_stderr : bool,
   stderr_file : Vec<u8>,
-  // A `--url @FILE` option: the file of URLs to read before the next word.
-  has_url_file : bool,
-  url_file : Vec<u8>,
+  // A `--url @FILE`, `-H @FILE` or `--proxy-header @FILE` option: the file of lines to read
+  // before the next word, and what they are.
+  has_line_file : bool,
+  line_file : Vec<u8>,
+  line_kind : i32,
   // A `--variable` option: its argument, for the caller to read.
   has_variable : bool,
   variable : Vec<u8>,
@@ -1903,8 +2026,9 @@ fn no_step() -> Step {
     config_file : Vec<u8>::new(),
     has_stderr : false,
     stderr_file : Vec<u8>::new(),
-    has_url_file : false,
-    url_file : Vec<u8>::new(),
+    has_line_file : false,
+    line_file : Vec<u8>::new(),
+    line_kind : LINES_URLS,
     has_variable : false,
     variable : Vec<u8>::new(),
     stop : false
@@ -2010,8 +2134,19 @@ impl ArgParser {
     }
     if id == OPT_URL && value.len() > 0 && value.get(0) == 64u8 {
       // As curl: the URLs of a file, each as with `-O` and with no globbing.
-      step.has_url_file = true;
-      step.url_file = rest_from(value, 1);
+      step.has_line_file = true;
+      step.line_file = rest_from(value, 1);
+      step.line_kind = LINES_URLS;
+      return done();
+    }
+    if (id == OPT_HEADER || id == OPT_PROXY_HEADER) && value.len() > 0 && value.get(0) == 64u8 {
+      // As curl's `parse_header`: a header on each line of a file.
+      step.has_line_file = true;
+      step.line_file = rest_from(value, 1);
+      step.line_kind = LINES_HEADERS;
+      if id == OPT_PROXY_HEADER {
+        step.line_kind = LINES_PROXY_HEADERS;
+      }
       return done();
     }
     if (id == OPT_LOCATION || id == OPT_LOCATION_TRUSTED) && self.current.follow
@@ -2023,6 +2158,10 @@ impl ArgParser {
     }
     if id == OPT_FAIL_EARLY {
       self.globals.fail_early = enable;
+      return done();
+    }
+    if id == OPT_RATE {
+      self.globals.rate_ms = parse_rate(value, shown, self.errors_shown())?;
       return done();
     }
     let _applied = apply(&mut self.current, id, value, enable, shown)?;
@@ -2170,12 +2309,21 @@ impl ArgParser {
     return Result<Step, Failure>::Ok(step);
   }
 
-  /// Add a URL of the file of `--url @FILE`: as with `-O`, and with no globbing.
-  /// It counts the URL for the etag options, which check the count when they come later.
-  pub fn add_file_url(self : &mut ArgParser, url : &Vec<u8>) -> void {
+  /// Add a line of the file of `-H @FILE` or `--proxy-header @FILE` as a header, or a URL of
+  /// the file of `--url @FILE`: as with `-O`, and with no globbing. It counts the URL for the
+  /// etag options, which check the count when they come later.
+  pub fn add_file_line(self : &mut ArgParser, kind : i32, line : &Vec<u8>) -> void {
+    if kind == LINES_HEADERS {
+      self.current.headers.push(clone_bytes(line));
+      return;
+    }
+    if kind == LINES_PROXY_HEADERS {
+      self.current.proxy_headers.push(clone_bytes(line));
+      return;
+    }
     let at = url_slot(&mut self.current);
     self.current.nodes[at].has_url = true;
-    self.current.nodes[at].url = clone_bytes(url);
+    self.current.nodes[at].url = clone_bytes(line);
     self.current.nodes[at].remote = true;
     self.current.nodes[at].noglob = true;
     self.current.num_urls = self.current.num_urls + 1;
@@ -2245,10 +2393,11 @@ impl ArgParser {
           stop.stderr_file = step.stderr_file;
           return Result<WordsStop, Failure>::Ok(stop);
         }
-        if step.has_url_file {
+        if step.has_line_file {
           let mut stop = words_stop(i, false);
-          stop.has_url_file = true;
-          stop.url_file = step.url_file;
+          stop.has_line_file = true;
+          stop.line_file = step.line_file;
+          stop.line_kind = step.line_kind;
           stop.config_option = clone_bytes(word);
           return Result<WordsStop, Failure>::Ok(stop);
         }
@@ -2314,6 +2463,7 @@ impl ArgParser {
       g.has_trace = self.globals.has_trace;
       g.trace = clone_bytes(&self.globals.trace);
       g.fail_early = self.globals.fail_early;
+      g.rate_ms = self.globals.rate_ms;
       g.show_help = self.show_help;
       g.show_version = self.show_version;
       g.show_manual = self.show_manual;
@@ -2330,8 +2480,9 @@ fn words_stop(at : i32, finished : bool) -> WordsStop {
     config_option : Vec<u8>::new(),
     has_stderr : false,
     stderr_file : Vec<u8>::new(),
-    has_url_file : false,
-    url_file : Vec<u8>::new(),
+    has_line_file : false,
+    line_file : Vec<u8>::new(),
+    line_kind : LINES_URLS,
     has_variable : false,
     variable : Vec<u8>::new(),
     finished : finished

@@ -29,6 +29,8 @@ struct WriteOutContext {
   exit_code : i32,
   error : Vec<u8>,
   url_index : i32,
+  // `%{url}`: the URL of the transfer as the tool made it, before redirects.
+  url : Vec<u8>,
 }
 
 fn push_three_digits(out : &mut Vec<u8>, code : i32) -> void {
@@ -244,6 +246,10 @@ fn variable(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext, out :
   }
   if eq_lit(name, "errormsg") {
     append(out, &ctx.error);
+    return true;
+  }
+  if eq_lit(name, "url") {
+    append(out, &ctx.url);
     return true;
   }
   if eq_lit(name, "urlnum") {

@@ -186,6 +186,8 @@ struct RequestInfo {
   proxy_headers : Vec<Vec<u8>>,
   // After a 417, the request goes again without the `Expect: 100-continue` of curl.
   no_expect : bool,
+  // The body comes from standard input, so libcurl does not know its length.
+  unknown_length : bool,
   // `send_request` sets it: the response came before the body, which did not go.
   held_body : bool,
 }
@@ -212,7 +214,7 @@ fn add_line(out : &mut Vec<u8>, name : *const i8, value : &Vec<u8>) -> void {
 fn adds_expect(info : &RequestInfo) -> bool {
   return (info.kind == REQ_POST || info.kind == REQ_PUT) && !info.no_expect && !info.http10
     && !info.h2 && !has_custom(&info.headers, "Expect")
-    && (info.body_length > EXPECT_100_THRESHOLD || info.add_chunked_header);
+    && (info.body_length > EXPECT_100_THRESHOLD || info.unknown_length);
 }
 
 /// Whether the request waits for a `100 Continue` before its body, as libcurl's
@@ -642,6 +644,20 @@ pub fn parse_status_line(line : &Vec<u8>, head : &mut ResponseHead) -> bool {
   let t = trim_newline(line);
   if !starts_lit(&t, "HTTP/") || t.len() < 6 {
     return false;
+  }
+  let major = t.get(5);
+  if major == 50u8 || major == 51u8 {
+    // As libcurl: `HTTP/2 200 ` and `HTTP/3 200 ` are status lines, but this connection
+    // speaks HTTP/1, and the major version does not change on a connection.
+    if t.len() < 11 || !is_blank(t.get(6)) || !is_digit(t.get(7)) || !is_digit(t.get(8))
+        || !is_digit(t.get(9)) || !is_blank(t.get(10)) {
+      return false;
+    }
+    let mut m = lit("Version mismatch (from HTTP/1 to HTTP/");
+    m.push(major);
+    push_lit(&mut m, ")");
+    set_error(head, WEIRD_SERVER_REPLY, m);
+    return true;
   }
   if !starts_lit(&t, "HTTP/1.0 ") && !starts_lit(&t, "HTTP/1.1 ") {
     set_error(head, UNSUPPORTED_PROTOCOL, lit("Unsupported HTTP version in response"));

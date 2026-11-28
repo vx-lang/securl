@@ -68,6 +68,8 @@ impl Console {
 
 struct Output {
   to_stdout : bool,
+  // `-D %`: to standard error, or where `--stderr` sends it.
+  to_stderr : bool,
   file : Option<File>,
   // How many bytes went to this output.
   written : i64,
@@ -99,6 +101,7 @@ const DELIVER_PIECE : i32 = 16384;
 pub fn stdout_output() -> Output {
   return Output {
     to_stdout : true,
+    to_stderr : false,
     file : Option<File>::None(),
     written : 0i64,
     decoders : Vec<Decoder>::new(),
@@ -112,6 +115,13 @@ pub fn stdout_output() -> Output {
   };
 }
 
+/// An output to standard error, for `-D %`.
+pub fn stderr_output() -> Output {
+  let mut out = null_output();
+  out.to_stderr = true;
+  return out;
+}
+
 /// An output to a file that the tool opens later, through the opener that the transfer gets.
 pub fn pending_output() -> Output {
   let mut out = null_output();
@@ -123,6 +133,7 @@ pub fn pending_output() -> Output {
 pub fn file_output(file : File) -> Output {
   return Output {
     to_stdout : false,
+    to_stderr : false,
     file : Option<File>::Some(file),
     written : 0i64,
     decoders : Vec<Decoder>::new(),
@@ -140,6 +151,7 @@ pub fn file_output(file : File) -> Output {
 pub fn null_output() -> Output {
   return Output {
     to_stdout : false,
+    to_stderr : false,
     file : Option<File>::None(),
     written : 0i64,
     decoders : Vec<Decoder>::new(),
@@ -366,6 +378,10 @@ impl Output {
       if !console.to_stdout(bytes) {
         return Result<i32, Failure>::Err(write_error());
       }
+      return Result<i32, Failure>::Ok(0);
+    }
+    if self.to_stderr {
+      console.to_stderr(bytes);
       return Result<i32, Failure>::Ok(0);
     }
     if self.pending {

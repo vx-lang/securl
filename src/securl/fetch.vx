@@ -171,6 +171,9 @@ struct Session {
   // How many transfers the run started. `--etag-save` skips a transfer whose file it cannot
   // make, and curl's "no transfer performed" is for a run that started none.
   transfers : i32,
+  // When the last transfer that ran started, for `--rate`.
+  ran_any : bool,
+  last_start : Instant,
 }
 
 /// Where the bytes of one transfer go.
@@ -367,10 +370,60 @@ fn port_matches(field : &Vec<u8>, port : i32) -> bool {
 
 /// The address to connect to for `u`, after `--connect-to` and `--resolve`. A rule with a
 /// port that is not a number is an error, as in curl.
-fn connect_address(cfg : &Config, u : &Url) -> Result<Vec<u8>, Failure> {
+fn connect_address(network : &Network, cfg : &Config, u : &Url) -> Result<Vec<u8>, Failure> {
   let target = connect_target(cfg, u)?;
   let host = resolve_rule(cfg, &target.host, target.port)?;
-  return Result<Vec<u8>, Failure>::Ok(address_of(&host, target.port));
+  return Result<Vec<u8>, Failure>::Ok(address_of(&family_host(network, cfg, &host, false)?,
+    target.port));
+}
+
+/// The host to connect to with `-4` or `-6`: the first address of that family that the name
+/// `host` has, as libcurl's resolver gives it with CURLOPT_IPRESOLVE. An address stays as it
+/// is, and a `localhost` name is 127.0.0.1 or ::1 with no lookup, as in libcurl. Without `-4`
+/// and `-6`, the name stays for the connect of std::net to look up.
+fn family_host(network : &Network, cfg : &Config, host : &Vec<u8>, is_proxy : bool)
+-> Result<Vec<u8>, Failure> {
+  if cfg.ip_version == 0 || parse_ipv4(host).is_some() || parse_ipv6(host).is_some() {
+    return Result<Vec<u8>, Failure>::Ok(clone_bytes(host));
+  }
+  let mut found = Vec<Vec<u8>>::new();
+  if is_localhost_name(host) {
+    found = localhost_addresses();
+  } else {
+    match lookup_addresses(network, host) {
+      Option<Vec<Vec<u8>>>::Some(a) => {
+        found = a;
+      },
+      Option<Vec<Vec<u8>>>::None() => {}
+    }
+  }
+  let mut want = 16;
+  if cfg.ip_version == 4 {
+    want = 4;
+  }
+  for a in found.iter() {
+    if a.len() == want {
+      if want == 16 {
+        return Result<Vec<u8>, Failure>::Ok(ipv6_text(a));
+      }
+      let mut text = Vec<u8>::new();
+      let mut i = 0;
+      while i < 4 {
+        if i > 0 {
+          text.push(46u8);
+        }
+        push_u64(&mut text, a.get(i) as u64);
+        i = i + 1;
+      }
+      return Result<Vec<u8>, Failure>::Ok(text);
+    }
+  }
+  if is_proxy {
+    return Result<Vec<u8>, Failure>::Err(fail_with(COULDNT_RESOLVE_PROXY,
+      lit_then("Could not resolve proxy: ", host)));
+  }
+  return Result<Vec<u8>, Failure>::Err(fail_with(COULDNT_RESOLVE_HOST,
+    lit_then("Could not resolve host: ", host)));
 }
 
 /// The host and port of `u`, or the ones that `--connect-to` gives for them.
@@ -835,17 +888,21 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   let proxy = proxy_for(console, cfg, u)?;
   let sends_body = req_kind == REQ_POST || req_kind == REQ_PUT;
-  // A `-H "Transfer-Encoding: chunked"` header, or an upload from standard input, whose
-  // length curl does not know, sends the body in chunks.
+  // As libcurl's `http_req_set_TE`: a `-H Transfer-Encoding` header decides whether the body
+  // goes in chunks, even an empty one, and else an upload from standard input, whose length
+  // curl does not know, goes in chunks. A `-H Content-Length` changes neither.
+  let custom_te = has_custom(headers, "Transfer-Encoding");
   let custom_chunked = custom_header_has(headers, "Transfer-Encoding", "chunked");
-  let unknown_length = req_kind == REQ_PUT && sinks.upload_from_stdin
-    && !has_custom(headers, "Content-Length");
-  if unknown_length && info.received_http10 {
-    // The server speaks HTTP/1.0, which has no chunks.
+  let unknown_length = req_kind == REQ_PUT && sinks.upload_from_stdin;
+  if unknown_length && !custom_te && (info.received_http10 || cfg.http10) {
+    // HTTP/1.0 has no chunks.
     return Result<Hop, Failure>::Err(fail_lit(UPLOAD_FAILED,
       "Chunky upload is not supported by HTTP 1.0"));
   }
-  let chunked_upload = custom_chunked || (unknown_length && !cfg.http10);
+  let mut chunked_upload = unknown_length;
+  if custom_te {
+    chunked_upload = custom_chunked;
+  }
   // The credentials go only where their scope allows (`server_credential`).
   let allowed = may_send(creds, u);
   let auth_header = output_auth(&mut auth.host, &mut auth.digest, creds, u, &u.path,
@@ -913,6 +970,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     target : clone_bytes(&cfg.request_target),
     proxy_headers : clone_lines(&cfg.proxy_headers),
     no_expect : no_expect,
+    unknown_length : unknown_length && sends_body_now,
     held_body : false
   };
 
@@ -921,16 +979,16 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if proxy.used {
     // `--connect-to` is for the server, not for the proxy, as in curl.
     let proxy_host = resolve_rule(cfg, &proxy.url.host, proxy.url.port)?;
-    address = address_of(&proxy_host, proxy.url.port);
+    address = address_of(&family_host(network, cfg, &proxy_host, true)?, proxy.url.port);
   } else if !cfg.has_unix_socket {
-    address = connect_address(cfg, u)?;
+    address = connect_address(network, cfg, u)?;
   }
   let via = via_target(cfg, u)?;
   let key = conn_key(cfg, u, &proxy, tunnel, &via);
   info.hop_start_download = info.size_download;
   info.expected_size = -1i64;
   let mut c = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, &key,
-    deadline, session, info, console, sinks)?;
+    deadline, auth, session, info, console, sinks)?;
   let mut h2 = new_h2();
   let mut use_h2 = false;
   let request_size = info.size_request;
@@ -944,8 +1002,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       verbose_info(console, &lit("Connection died, retrying a fresh connect (retry count: 1)"));
     }
     info.size_request = request_size;
-    c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, deadline, session,
-      info, console, sinks)?;
+    c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, deadline, auth,
+      session, info, console, sinks)?;
     h2 = new_h2();
     first = send_request(&mut c, &mut h2, &mut use_h2, cfg, u, secure, via_proxy,
       &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
@@ -1050,7 +1108,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     match resolve_location(u, &head.location) {
       Result<Url, Failure>::Ok(target) => {
         info.has_redirect_url = true;
-        info.redirect_url = url_text(&target);
+        info.redirect_url = url_text_without_login(&target);
       },
       Result<Url, Failure>::Err(_e) => {}
     }
@@ -1440,8 +1498,34 @@ fn conn_names(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool) -> Result<
 /// Connect to `address`, then make the tunnel of a proxy and start TLS when `secure`. Each step
 /// gives up at `deadline`.
 fn connect_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
+address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, auth : &mut AuthContext,
+info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<Conn, Failure> {
+  let mut c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info, console)?;
+  if tunnel {
+    while !open_tunnel(&mut c, cfg, u, proxy, auth, info, console, sinks)? {
+      if cfg.verbose {
+        verbose_info(console, &lit("Connect me again please"));
+      }
+      c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info, console)?;
+    }
+  }
+  if secure {
+    // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no.
+    let _tls = c.start_tls(&tls.server, &u.host, host_is_address(&u.host, u.ipv6),
+      !cfg.no_h2 && !cfg.http10)?;
+    if cfg.verbose {
+      verbose_info(console, &lit("TLS handshake done"));
+    }
+    info.time_appconnect = info.time_appconnect + request_us(info);
+  }
+  return Result<Conn, Failure>::Ok(c);
+}
+
+/// Connect to `address`, then start TLS with an HTTPS proxy and ask a SOCKS proxy to connect to
+/// the server.
+fn proxy_leg(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
 address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, info : &mut TransferInfo,
-console : &mut Console, sinks : &mut Sinks) -> Result<Conn, Failure> {
+console : &mut Console) -> Result<Conn, Failure> {
   // The name lookup happens in the connect of std::net, so this is the time before the connect
   // starts, and `time_connect` holds the lookup.
   info.time_namelookup = info.time_namelookup + request_us(info);
@@ -1472,18 +1556,6 @@ console : &mut Console, sinks : &mut Sinks) -> Result<Conn, Failure> {
   if proxy.used && is_socks(proxy.kind) {
     let request = socks_request(network, cfg, u, proxy)?;
     let _socks = socks_connect(&mut c, &request)?;
-  }
-  if tunnel {
-    open_tunnel(&mut c, cfg, u, proxy, info, console, sinks)?;
-  }
-  if secure {
-    // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no.
-    let _tls = c.start_tls(&tls.server, &u.host, host_is_address(&u.host, u.ipv6),
-      !cfg.no_h2 && !cfg.http10)?;
-    if cfg.verbose {
-      verbose_info(console, &lit("TLS handshake done"));
-    }
-    info.time_appconnect = info.time_appconnect + request_us(info);
   }
   return Result<Conn, Failure>::Ok(c);
 }
@@ -1544,7 +1616,8 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
 /// A connection for a request with `key`: an open one from the pool, or else a new one.
 fn pooled_or_new(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
 address : &Vec<u8>, secure : bool, tunnel : bool, key : &ConnKey, deadline : Instant,
-session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks)
+auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo, console : &mut Console,
+sinks : &mut Sinks)
 -> Result<Conn, Failure> {
   loop {
     match session.pool.take(key) {
@@ -1567,8 +1640,8 @@ session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks 
         }
       },
       Option<Conn>::None() => {
-        return new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, session,
-          info, console, sinks);
+        return new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, auth,
+          session, info, console, sinks);
       }
     }
   }
@@ -1576,15 +1649,16 @@ session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks 
 
 /// Open a new connection for the request.
 fn new_conn(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
-address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, session : &mut Session,
-info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<Conn, Failure> {
+address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, auth : &mut AuthContext,
+session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks)
+-> Result<Conn, Failure> {
   // The connect, the CONNECT of a proxy and the TLS handshake end at the deadline of
   // `--connect-timeout`, or at the deadline of `-m` when it is earlier.
   let started = Instant::now();
   let connect_deadline = earliest(deadline,
     deadline_after(Duration::from_millis(connect_limit_ms(cfg) as u64)));
   let mut c = connected(connect_phase(network, tls, cfg, u, proxy, address, secure, tunnel,
-    connect_deadline, info, console, sinks), &started)?;
+    connect_deadline, auth, info, console, sinks), &started)?;
   c.id = session.pool.new_id();
   c.remote_address = clone_bytes(&info.remote_address);
   return Result<Conn, Failure>::Ok(c);
@@ -1634,6 +1708,11 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     req_info.add_chunked_header = false;
   }
   let request = build_request(u, req_info);
+  if request.len() >= MAX_REQUEST_HEAD {
+    // libcurl builds the head in a buffer of at most 1 MiB, with its terminating zero.
+    return Result<ResponseHead, Failure>::Err(fail_lit(TOO_LARGE,
+      "A value or data field grew larger than allowed"));
+  }
   let mut early = Option<ResponseHead>::None();
   if cfg.verbose {
     let shown = shown_request(&request, *use_h2);
@@ -1896,6 +1975,11 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
     // The URL parser takes only http and https.
     text = lit_then("http", &rest_from(&text, sep));
   } else {
+    // With no scheme, a `/` at the start ends the host before it starts.
+    if starts_lit(&text, "/") {
+      return Result<Proxy, Failure>::Err(proxy_syntax_failure(&given,
+        &fail_lit(URL_MALFORMAT, "URL rejected: No host present")));
+    }
     text = lit_then("http://", &text);
   }
   // A proxy that is not a URL is exit 5, as in curl, which names the proxy as it was given.
@@ -1958,11 +2042,33 @@ fn has_port_in(text : &Vec<u8>) -> bool {
   return find_byte(&host_port, 58u8, close + 1) >= 0;
 }
 
+// libcurl's DYN_HTTP_REQUEST: the size of the buffer of a request head.
+const MAX_REQUEST_HEAD : i32 = 1048576;
+
+/// Whether the proxy closes the connection after its reply to a CONNECT, as libcurl decides
+/// it: `Connection: close`, `Proxy-Connection: close`, or a Transfer-Encoding that is not
+/// chunked, so that the body ends with the connection.
+fn connect_closes(head : &ResponseHead) -> bool {
+  if head.proxy_close || (head.has_transfer_encoding && !head.chunked) {
+    return true;
+  }
+  for line in head.headers.iter() {
+    let colon = find_byte(line, 58u8, 0);
+    if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Connection")
+        && find_seq(&to_lower(&rest_from(line, colon + 1)), &lit("close"), 0) >= 0 {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// Ask the HTTP proxy for a tunnel to the host of `u` with CONNECT, for HTTPS through a proxy
-/// and for `-p`. The head of the reply goes to the output with `-i` and to the file of `-D`, as
-/// in curl, unless `--suppress-connect-headers`.
-fn open_tunnel(c : &mut Conn, cfg : &Config, u : &Url, proxy : &Proxy, info : &mut TransferInfo,
-console : &mut Console, sinks : &mut Sinks) -> Result<i32, Failure> {
+/// and for `-p`. The head of each reply goes to the output with `-i` and to the file of `-D`, as
+/// in curl, unless `--suppress-connect-headers`. After a 407, the CONNECT goes again with the
+/// method that the proxy asks for, as libcurl's `H1_CONNECT`. Gives false when the proxy closes
+/// the connection after its 407: the next CONNECT needs a new connection.
+fn open_tunnel(c : &mut Conn, cfg : &Config, u : &Url, proxy : &Proxy, auth : &mut AuthContext,
+info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<bool, Failure> {
   let mut target = host_text(u);
   push_lit(&mut target, ":");
   push_u64(&mut target, u.port as u64);
@@ -1972,55 +2078,99 @@ console : &mut Console, sinks : &mut Sinks) -> Result<i32, Failure> {
     },
     Option<Target>::None() => {}
   }
-  let request = build_connect_request(&target, &proxy.url,
-    &connect_auth(&proxy.credential, &proxy.url), cfg.has_user_agent, &cfg.user_agent,
-    cfg.proxy10 && proxy.kind == PROXY_HTTP, &cfg.proxy_headers);
-  if cfg.verbose {
-    verbose_lines(console, "> ", &request);
-  }
-  let _sent = c.send(&request)?;
-  // A reply that is no HTTP/1 status line is curl's "Invalid response header" (test 750).
-  let head = read_head(c, false, false, &mut info.size_header_total,
-    fail_lit(WEIRD_SERVER_REPLY, "Invalid response header"), false)?;
-  if cfg.verbose {
-    verbose_lines(console, "< ", &head.raw);
-  }
-  if head.error_code != 0 {
-    return Result<i32, Failure>::Err(fail_with(head.error_code, clone_bytes(&head.error)));
-  }
-  info.size_header = info.size_header + (head.raw.len() as i64);
-  info.http_connect = head.status;
-  if !cfg.suppress_connect_headers {
-    let _w = write_head(console, sinks, cfg.include, &head.raw, false)?;
-  }
-  if head.status == 407 {
-    // libcurl reads the body of a 407 before it gives up, so that the connection could take
-    // a retry with credentials. A body that it cannot read is a receive error.
-    let mut discard = null_output();
-    let mut scratch = new_info();
-    let mut trailers = Vec<u8>::new();
-    if head.chunked {
-      if cfg.verbose {
-        verbose_info(console, &lit("Ignore chunked response-body"));
+  let proxy_allowed = may_send(&proxy.credential, &proxy.url);
+  loop {
+    // Digest signs the method and the target of the CONNECT.
+    let header = output_auth(&mut auth.proxy, &mut auth.proxy_digest, &proxy.credential,
+      &proxy.url, &target, has_custom(&cfg.proxy_headers, "Proxy-Authorization"),
+      &lit("CONNECT"));
+    let request = build_connect_request(&target, &proxy.url, &header, cfg.has_user_agent,
+      &cfg.user_agent, cfg.proxy10 && proxy.kind == PROXY_HTTP, &cfg.proxy_headers);
+    if cfg.verbose {
+      verbose_lines(console, "> ", &request);
+    }
+    let _sent = c.send(&request)?;
+    // A reply that is no HTTP/1 status line is curl's "Invalid response header" (test 750). As
+    // libcurl's CONNECT, a Transfer-Encoding only says whether the body is chunked: the head is
+    // read as with `--raw`.
+    let head = read_head(c, true, false, &mut info.size_header_total,
+      fail_lit(WEIRD_SERVER_REPLY, "Invalid response header"), false)?;
+    if cfg.verbose {
+      verbose_lines(console, "< ", &head.raw);
+    }
+    if head.error_code != 0 {
+      return Result<bool, Failure>::Err(fail_with(head.error_code, clone_bytes(&head.error)));
+    }
+    if cfg.verbose && head.status >= 200 && head.status < 300 {
+      // A client must ignore the framing headers of a 2xx reply to CONNECT (RFC 9110).
+      for line in head.headers.iter() {
+        let colon = find_byte(line, 58u8, 0);
+        if colon > 0 {
+          let name = range_of(line, 0, colon);
+          if eq_lit_nocase(&name, "Content-Length") || eq_lit_nocase(&name, "Transfer-Encoding") {
+            let mut m = lit("Ignoring ");
+            if eq_lit_nocase(&name, "Content-Length") {
+              push_lit(&mut m, "Content-Length");
+            } else {
+              push_lit(&mut m, "Transfer-Encoding");
+            }
+            push_lit(&mut m, " in CONNECT ");
+            push_u64(&mut m, head.status as u64);
+            push_lit(&mut m, " response");
+            verbose_info(console, &m);
+          }
+        }
       }
-      let _b = read_chunked(c, &mut discard, console, &mut scratch, &mut trailers, false)?;
-    } else if head.content_length > 0i64 && !head.has_transfer_encoding {
-      if cfg.verbose {
-        let mut m = lit("Ignore ");
-        push_i64(&mut m, head.content_length);
-        push_lit(&mut m, " bytes of response-body");
-        verbose_info(console, &m);
+    }
+    info.size_header = info.size_header + (head.raw.len() as i64);
+    info.http_connect = head.status;
+    if !cfg.suppress_connect_headers {
+      let _w = write_head(console, sinks, cfg.include, &head.raw, false)?;
+    }
+    let close = connect_closes(&head);
+    if head.status == 407 {
+      for line in head.headers.iter() {
+        let colon = find_byte(line, 58u8, 0);
+        if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Proxy-Authenticate") {
+          take_challenge(&trim_blanks(&rest_from(line, colon + 1)), &mut auth.proxy,
+            &mut auth.proxy_digest, &proxy.url, &mut auth.problem);
+        }
       }
-      let _b = read_length(c, head.content_length, &mut discard, console, &mut scratch)?;
+    }
+    if head.status == 407 && !auth.problem && !close {
+      // libcurl reads the body of a 407 before the next CONNECT on the same connection. A body
+      // that it cannot read is a receive error.
+      let mut discard = null_output();
+      let mut scratch = new_info();
+      let mut trailers = Vec<u8>::new();
+      if head.chunked {
+        if cfg.verbose {
+          verbose_info(console, &lit("Ignore chunked response-body"));
+        }
+        let _b = read_chunked(c, &mut discard, console, &mut scratch, &mut trailers, false)?;
+      } else if head.content_length > 0i64 && !head.has_transfer_encoding {
+        if cfg.verbose {
+          let mut m = lit("Ignore ");
+          push_i64(&mut m, head.content_length);
+          push_lit(&mut m, " bytes of response-body");
+          verbose_info(console, &m);
+        }
+        let _b = read_length(c, head.content_length, &mut discard, console, &mut scratch)?;
+      }
+    }
+    if head.status / 100 == 2 {
+      // A 2xx reply to CONNECT has no body.
+      return Result<bool, Failure>::Ok(true);
+    }
+    if !auth_act(head.status, false, proxy_allowed, auth, false, false) {
+      let mut m = lit("CONNECT tunnel failed, response ");
+      push_u64(&mut m, head.status as u64);
+      return Result<bool, Failure>::Err(fail_with(COULDNT_CONNECT, m));
+    }
+    if close {
+      return Result<bool, Failure>::Ok(false);
     }
   }
-  if head.status / 100 != 2 {
-    let mut m = lit("CONNECT tunnel failed, response ");
-    push_u64(&mut m, head.status as u64);
-    return Result<i32, Failure>::Err(fail_with(COULDNT_CONNECT, m));
-  }
-  // A 2xx reply to CONNECT has no body.
-  return Result<i32, Failure>::Ok(0);
 }
 
 /// Run the transfer of `url_text`. `body` is the request body for a POST or a PUT. `kind` is
@@ -2133,6 +2283,17 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     // libcurl's TIMER_REDIRECT: when the transfer follows the redirect.
     info.time_redirect = since_start_us(info);
     if cfg.max_redirs >= 0i64 && (redirects as i64) > cfg.max_redirs {
+      // As libcurl, `%{redirect_url}` still gives the redirect that did not go, or the
+      // Location as it came when it is no URL.
+      info.has_redirect_url = true;
+      match resolve_location(&u, &hop.location) {
+        Result<Url, Failure>::Ok(target) => {
+          info.redirect_url = url_text_without_login(&target);
+        },
+        Result<Url, Failure>::Err(_e) => {
+          info.redirect_url = clone_bytes(&hop.location);
+        }
+      }
       let mut m = lit("Maximum (");
       push_i64(&mut m, cfg.max_redirs);
       push_lit(&mut m, ") redirects followed");
@@ -2174,8 +2335,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       }
     }
     if cfg.auto_referer {
+      // libcurl's `set_auto_referer`: the URL without its user name and password.
       has_referer = true;
-      referer = url_text(&u);
+      referer = url_text_without_login(&u);
     }
     u = hsts_upgrade(console, cfg, &mut session.hsts, next);
     info.num_redirects = redirects;

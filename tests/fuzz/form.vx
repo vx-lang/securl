@@ -1,0 +1,46 @@
+// libFuzzer target: the `-F` parser and the multipart body, securl::form. tools/build-fuzzers.sh
+// builds it, and `make fuzz` runs it. A panic, which stops the program, is a crash for libFuzzer.
+import core::option;
+import core::result;
+import std::vec;
+import sys::text;
+import securl::failure;
+import securl::form;
+
+/// The input of libFuzzer as bytes.
+fn input_of(data : *const u8, len : i64) -> Vec<u8> {
+  let mut bytes = Vec<u8>::new();
+  let mut i = 0i64;
+  while i < len {
+    bytes.push(unsafe { data[i] });
+    i = i + 1i64;
+  }
+  return bytes;
+}
+
+/// Parse `input` as `-F` (or `--form-string` when `literal`) and write the body of the field.
+fn one_form(input : &Vec<u8>, literal : bool) -> void {
+  let boundary = lit("------------------------abcdefghijklmnopqrstuv");
+  let mut warnings = Vec<u8>::new();
+  match parse_form(input, literal, &mut warnings) {
+    Result<FormPart, Failure>::Ok(part) => {
+      let mut one = part;
+      // The tool gives a group of files its own boundary.
+      if is_group(&one) {
+        one.boundary = lit("------------------------0123456789abcdefghij");
+      }
+      let mut parts = Vec<FormPart>::new();
+      parts.push(one);
+      let _a = multipart_body(&parts, &boundary, true, false);
+      let _b = multipart_body(&parts, &boundary, false, true);
+    },
+    Result<FormPart, Failure>::Err(_f) => {}
+  }
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  one_form(&input, false);
+  one_form(&input, true);
+  return 0;
+}

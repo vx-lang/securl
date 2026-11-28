@@ -40,6 +40,18 @@ fn resolved(base : *const i8, location : *const i8) -> Vec<u8> {
   }
 }
 
+fn resolved_bytes(base : *const i8, location : &Vec<u8>) -> Vec<u8> {
+  let b = parsed(base);
+  match resolve_location(&b, location) {
+    Result<Url, Failure>::Ok(u) => {
+      return url_text(&u);
+    },
+    Result<Url, Failure>::Err(_f) => {
+      panic("a Location that should resolve did not");
+    }
+  }
+}
+
 fn main() -> i32 {
   let a = parsed("http://user:p%40ss@Example.com:8080/a/b?x=1#frag");
   assert(eq_lit(&a.scheme, "http"), "scheme");
@@ -69,6 +81,19 @@ fn main() -> i32 {
   assert(error_code("http://:80/") == URL_MALFORMAT, "no host");
   assert(error_code("http://h:99999/") == URL_MALFORMAT, "port too large");
   assert(error_code("http://h:8x/") == URL_MALFORMAT, "port not a number");
+  // As libcurl: one to three slashes after the scheme, the user ends at the first `@`, the
+  // port starts at the first `:`, and some bytes may not be in a host name.
+  assert(eq_lit(&parsed("http:/h:81/a").host, "h"), "one slash");
+  assert(eq_lit(&url_text(&parsed("http:///h/a")), "http://h/a"), "three slashes");
+  assert(error_code("http:////h/a") == URL_MALFORMAT, "four slashes");
+  assert(error_code("http://u@h:80@other/") == URL_MALFORMAT, "the user ends at the first @");
+  assert(error_code("http://u@[::1]@other/") == URL_MALFORMAT, "an @ after the brackets");
+  assert(error_code("http://h:1:80/") == URL_MALFORMAT, "two ports");
+  assert(error_code("http://h :80/") == URL_MALFORMAT, "a space in the host");
+  assert(error_code("http://h%20x/") == URL_MALFORMAT, "a space after decoding");
+  assert(error_code("http://h../") == URL_MALFORMAT, "two dots at the end");
+  assert(eq_lit(&parsed("http://h./").host, "h."), "one dot at the end");
+  assert(eq_lit(&parsed("localhost:8080/a").host, "localhost"), "host:port is no scheme");
 
   assert(eq_lit(&remote_file_name(&parsed("http://h/dir/file.txt?x")), "file.txt"), "-O name");
   // As curl 8.23: the slashes at the end do not count, and no name at all is curl_response.
@@ -83,5 +108,13 @@ fn main() -> i32 {
   assert(eq_lit(&resolved("http://h/a", "/p?q=a b"), "http://h/p?q=a+b"), "space in query");
   assert(eq_lit(&resolved("http://h/a", "//other:82/p"), "http://other:82/p"), "no scheme");
   assert(eq_lit(&resolved("http://h/a", "https://s/"), "https://s/"), "whole URL");
+  assert(eq_lit(&resolved("http://h/a", "http:///s/x"), "http://s/x"), "three slashes");
+  // As libcurl's `urlencode_str`: control bytes and bytes from 127 up, in upper case.
+  let mut high = lit("/p?n=");
+  high.push(216u8);
+  high.push(162u8);
+  high.push(9u8);
+  high.push(120u8);
+  assert(eq_lit(&resolved_bytes("http://h/a", &high), "http://h/p?n=%D8%A2%09x"), "high bytes");
   return 0;
 }

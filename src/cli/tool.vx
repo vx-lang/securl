@@ -262,8 +262,8 @@ stdin : &mut Stdin, console : &mut Console, columns : i32) -> Result<i32, Failur
     if stop.has_stderr {
       redirect_stderr(console, parser, files, &stop.stderr_file, columns);
     }
-    if stop.has_url_file {
-      if !read_url_file(parser, &stop.url_file, files, stdin) {
+    if stop.has_line_file {
+      if !read_line_file(parser, stop.line_kind, &stop.line_file, files, stdin, console, columns) {
         let mut m = lit("option ");
         append(&mut m, &stop.config_option);
         push_lit(&mut m, ": error encountered when reading a file");
@@ -453,14 +453,18 @@ console : &mut Console, input : &Vec<u8>, columns : i32) -> Result<i32, Variable
   return Result<i32, VariableError>::Ok(0);
 }
 
-/// Read the URLs of the file `name` of `--url @name`, or of standard input for `-`, one on each
-/// line, as curl's `my_get_line`: it skips empty lines and the lines whose first byte that is
-/// not a blank is `#`. False when the file cannot be read.
-fn read_url_file(parser : &mut ArgParser, name : &Vec<u8>, files : &Files, stdin : &mut Stdin)
--> bool {
+/// Read the lines of the file `name` of `--url @name`, `-H @name` or `--proxy-header @name`, or
+/// of standard input for `-`, as curl's `my_get_line`: it skips empty lines and the lines whose
+/// first byte that is not a blank is `#`. `kind` says what the lines are. False when the file
+/// cannot be read.
+fn read_line_file(parser : &mut ArgParser, kind : i32, name : &Vec<u8>, files : &Files,
+stdin : &mut Stdin, console : &mut Console, columns : i32) -> bool {
   let text = match read_file(files, stdin, name) {
     Result<Vec<u8>, Failure>::Ok(bytes) => { bytes },
     Result<Vec<u8>, Failure>::Err(_f) => {
+      if kind != 0 {
+        error_line(console, parser, &lit_then("Failed to open ", name), columns);
+      }
       return false;
     }
   };
@@ -477,7 +481,7 @@ fn read_url_file(parser : &mut ArgParser, name : &Vec<u8>, files : &Files, stdin
       i = i + 1;
     }
     if i < line.len() && line.get(i) != 35u8 {
-      parser.add_file_url(&line);
+      parser.add_file_line(kind, &line);
     }
   }
   return true;
@@ -531,7 +535,8 @@ console : &mut Console, columns : i32, levels : i32) -> Result<i32, ConfigError>
             }
           }
         }
-        if step.has_url_file && !read_url_file(parser, &step.url_file, files, stdin) {
+        if step.has_line_file && !read_line_file(parser, step.line_kind, &step.line_file, files,
+            stdin, console, columns) {
           let reason = lit("error encountered when reading a file");
           let e = config_error(&shown, line.lineno, &line.option, &reason, &reason, READ_ERROR);
           error_line(console, parser, &e.text, columns);
@@ -674,12 +679,20 @@ struct OutputPlan {
   to_stdout : bool,
   path : Vec<u8>,
   remote : bool,
+  // `--out-null`: the output goes nowhere.
+  null : bool,
 }
 
 /// The output of a transfer of the URL node `node` for `url_text`: the `-o` file `name`, whose
 /// globs are filled in, a `-O` file, or standard output.
 fn plan_output(console : &mut Console, cfg : &Config, node : &UrlNode, name : &Vec<u8>,
 url_text : &Vec<u8>) -> Result<OutputPlan, Failure> {
+  if node.out_null {
+    let mut plan = stdout_plan();
+    plan.to_stdout = false;
+    plan.null = true;
+    return Result<OutputPlan, Failure>::Ok(plan);
+  }
   if node.has_out && !node.remote {
     // `-o -`, or `--no-remote-name` after `--remote-name-all`, which leaves no name.
     if eq_lit(name, "-") || name.len() == 0 {
@@ -688,7 +701,8 @@ url_text : &Vec<u8>) -> Result<OutputPlan, Failure> {
     return Result<OutputPlan, Failure>::Ok(OutputPlan {
       to_stdout : false,
       path : in_output_dir(cfg, name),
-      remote : false
+      remote : false,
+      null : false
     });
   }
   if node.remote {
@@ -701,7 +715,8 @@ url_text : &Vec<u8>) -> Result<OutputPlan, Failure> {
     return Result<OutputPlan, Failure>::Ok(OutputPlan {
       to_stdout : false,
       path : in_output_dir(cfg, &name),
-      remote : true
+      remote : true,
+      null : false
     });
   }
   return Result<OutputPlan, Failure>::Ok(stdout_plan());
@@ -711,7 +726,8 @@ fn stdout_plan() -> OutputPlan {
   return OutputPlan {
     to_stdout : true,
     path : Vec<u8>::new(),
-    remote : false
+    remote : false,
+    null : false
   };
 }
 
@@ -736,6 +752,9 @@ struct OutputState {
   // instead of making it empty. A try of `--retry` adds to the file of `-D` in any case.
   keep : bool,
   retrying : bool,
+  // Not the first transfer of its group: as curl, it adds to the file of `-D`, which the first
+  // one made empty.
+  later_in_group : bool,
   // `-C`: the offset that the transfer goes on from, and whether it is the size of the file.
   resume : i64,
   resume_current : bool,
@@ -753,6 +772,7 @@ fn empty_output_state() -> OutputState {
     bytes : 0i64,
     keep : false,
     retrying : false,
+    later_in_group : false,
     resume : 0i64,
     resume_current : false,
     warning : Vec<u8>::new(),
@@ -920,16 +940,20 @@ fn in_output_dir(cfg : &Config, name : &Vec<u8>) -> Vec<u8> {
   return out;
 }
 
-/// Open the output of `-D`, or an output that drops what it gets. A try of `--retry` adds to
+/// Open the output of `-D`, or an output that drops what it gets. `-` is standard output and
+/// `%` standard error. A try of `--retry`, and a transfer after the first of its group, add to
 /// the file.
-fn open_header_output(files : &Files, cfg : &Config, retrying : bool) -> Result<Output, Failure> {
+fn open_header_output(files : &Files, cfg : &Config, appending : bool) -> Result<Output, Failure> {
   if !cfg.has_dump_header {
     return Result<Output, Failure>::Ok(null_output());
   }
   if eq_lit(&cfg.dump_header, "-") {
     return Result<Output, Failure>::Ok(stdout_output());
   }
-  if retrying {
+  if eq_lit(&cfg.dump_header, "%") {
+    return Result<Output, Failure>::Ok(stderr_output());
+  }
+  if appending {
     let kept = open_to_append(files, &cfg.dump_header)?;
     return Result<Output, Failure>::Ok(file_output(kept));
   }
@@ -1019,7 +1043,9 @@ groups : &Vec<Config>) -> i32 {
     jar : new_jar(false),
     hsts : new_hsts(false),
     pool : new_pool(),
-    transfers : 0
+    transfers : 0,
+    ran_any : false,
+    last_start : Instant::now()
   };
   let mut code = 0;
   for cfg in groups.iter() {
@@ -1045,6 +1071,30 @@ groups : &Vec<Config>) -> i32 {
 /// The content of each file that a part of `parts` names (`-d @FILE`, `--data-urlencode
 /// NAME@FILE`), or empty for a part without one. curl warns about a file that it cannot read,
 /// and sends nothing for it.
+/// Read the file of a form field, or the files of a group, which also gets its boundary.
+fn read_form_files(files : &Files, stdin : &mut Stdin, part : &mut FormPart) -> bool {
+  if is_group(part) {
+    part.boundary = make_boundary(&random_bytes(22));
+    for file in part.parts.iter_mut() {
+      if !read_form_files(files, stdin, file) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if reads_file(part) {
+    match read_file(files, stdin, &part.data) {
+      Result<Vec<u8>, Failure>::Ok(bytes) => {
+        part.content = bytes;
+      },
+      Result<Vec<u8>, Failure>::Err(_e) => {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 fn read_data_files(files : &Files, stdin : &mut Stdin, console : &mut Console, cfg : &Config,
 parts : &Vec<DataPart>) -> Vec<Vec<u8>> {
   let mut contents = Vec<Vec<u8>>::new();
@@ -1098,18 +1148,10 @@ cfg : &Config, session : &mut Session) -> i32 {
       match parsed_form {
         Result<FormPart, Failure>::Ok(parsed) => {
           let mut part = parsed;
-          if reads_file(&part) {
-            match read_file(files, stdin, &part.data) {
-              Result<Vec<u8>, Failure>::Ok(bytes) => {
-                part.content = bytes;
-              },
-              Result<Vec<u8>, Failure>::Err(_e) => {
-                let f = fail_lit(READ_ERROR,
-                  "Failed to open/read local data from file/application");
-                report(console, cfg, &f);
-                return f.code;
-              }
-            }
+          if !read_form_files(files, stdin, &mut part) {
+            let f = fail_lit(READ_ERROR, "Failed to open/read local data from file/application");
+            report(console, cfg, &f);
+            return f.code;
           }
           parts.push(part);
         },
@@ -1401,8 +1443,8 @@ query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, session : &mut Ses
         }
         url_round = url_round + 1;
         let step = run_url(network, files, stdin, console, tls, cfg, headers, request_body,
-          query, other_kind, form_boundary, session, first && fail_first, node, &url_text,
-          uploads, &upload_name, &url_glob, &up_glob);
+          query, other_kind, form_boundary, session, first && fail_first, first, node,
+          &url_text, uploads, &upload_name, &url_glob, &up_glob);
         first = false;
         exit_code = step.code;
         // `--fail-early`: the first transfer that fails ends the run.
@@ -1413,6 +1455,58 @@ query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, session : &mut Ses
     }
   }
   return exit_code;
+}
+
+/// `--rate`: wait until the time of the rate has gone since the start of the last transfer, as
+/// curl's `serial_transfers` does, with its note for `-v` or a trace.
+fn rate_wait(console : &mut Console, cfg : &Config, session : &mut Session) -> void {
+  if cfg.rate_ms > 0i64 && session.ran_any {
+    let took = session.last_start.elapsed().as_millis() as i64;
+    if took < cfg.rate_ms {
+      if (cfg.verbose || cfg.has_trace) && !cfg.silent {
+        let mut m = lit("Transfer took ");
+        push_i64(&mut m, took);
+        push_lit(&mut m, " ms, waits ");
+        push_i64(&mut m, cfg.rate_ms - took);
+        push_lit(&mut m, "ms as set by --rate");
+        console.to_stderr(&message_lines("Note: ", &m, cfg.columns));
+      }
+      let _slept = sleep(Duration::from_millis((cfg.rate_ms - took) as u64));
+    }
+  }
+  session.ran_any = true;
+  session.last_start = Instant::now();
+}
+
+/// curl's `customrequest_helper`, for each transfer: a note with `-v` or a trace when `-X` names
+/// the method that the transfer has anyway, and a warning for `-X HEAD`.
+fn method_notes(console : &mut Console, cfg : &Config, kind : i32) -> void {
+  if !cfg.has_method || cfg.silent {
+    return;
+  }
+  let mut inferred = lit("GET");
+  if kind == REQ_HEAD {
+    inferred = lit("HEAD");
+  }
+  if kind == REQ_POST {
+    inferred = lit("POST");
+  }
+  if kind == REQ_PUT {
+    inferred = lit("PUT");
+  }
+  if eq_nocase(&cfg.method, &inferred) {
+    if cfg.verbose || cfg.has_trace {
+      let mut m = lit("Unnecessary use of -X or --request, ");
+      append(&mut m, &inferred);
+      push_lit(&mut m, " is already inferred.");
+      console.to_stderr(&message_lines("Note: ", &m, cfg.columns));
+    }
+    return;
+  }
+  if eq_lit_nocase(&cfg.method, "head") {
+    console.to_stderr(&message_lines("Warning: ", &lit("Setting custom HTTP method to HEAD with -X/--request may not work the way you want. Consider using -I/--head instead."), cfg.columns));
+  }
+  return;
 }
 
 /// The `If-None-Match` header of `--etag-compare`: the ETag in its file without the line ends,
@@ -1481,8 +1575,8 @@ struct UrlStep {
 fn run_url(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
 tls : &TlsSettings, cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>,
 query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, session : &mut Session, fail_first : bool,
-node : &UrlNode, url : &Vec<u8>, uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob,
-up_glob : &Glob) -> UrlStep {
+group_first : bool, node : &UrlNode, url : &Vec<u8>, uploads : bool, upload_name : &Vec<u8>,
+url_glob : &Glob, up_glob : &Glob) -> UrlStep {
   // As curl's `setup_etag_files`: the ETag of `--etag-compare` goes as an `If-None-Match`
   // header after the `-H` headers, and the file of `--etag-save` must open, or the transfer
   // and the rest of its group do not happen.
@@ -1547,6 +1641,19 @@ up_glob : &Glob) -> UrlStep {
       };
     }
   };
+  if cfg.skip_existing && !plan.to_stdout && !plan.null && file_exists(files, &plan.path) {
+    // As curl's `setup_outfile`: the transfer counts, but does not run.
+    if (cfg.verbose || cfg.has_trace) && !cfg.silent {
+      let mut m = lit("skips transfer, \"");
+      append(&mut m, &plan.path);
+      push_lit(&mut m, "\" exists locally");
+      console.to_stderr(&message_lines("Note: ", &m, cfg.columns));
+    }
+    return UrlStep {
+      code : 0,
+      stop : false
+    };
+  }
   let mut url_text = clone_bytes(url);
   // `--proto-default`: the scheme of a URL that has none.
   if cfg.has_proto_default && scheme_length(url) == 0 {
@@ -1592,6 +1699,9 @@ up_glob : &Glob) -> UrlStep {
     }
   }
 
+  method_notes(console, cfg, this_kind);
+  rate_wait(console, cfg, session);
+
   let mut info = new_info();
   let mut state = empty_output_state();
   let mut code = 0;
@@ -1608,6 +1718,7 @@ up_glob : &Glob) -> UrlStep {
     state = empty_output_state();
     state.keep = keep;
     state.retrying = retries > 0;
+    state.later_in_group = !group_first;
     code = 0;
     message = Vec<u8>::new();
     let mut refused = false;
@@ -1666,7 +1777,8 @@ up_glob : &Glob) -> UrlStep {
     let ctx = WriteOutContext {
       exit_code : code,
       error : message,
-      url_index : node.num
+      url_index : node.num,
+      url : clone_bytes(&url_text)
     };
     let mut warnings = Vec<u8>::new();
     let pieces = format_write_out(&cfg.write_out, &info, &ctx, &mut warnings);
@@ -1731,7 +1843,9 @@ state : &mut OutputState) -> Result<i32, Failure> {
     }
   }
   let mut body_output = stdout_output();
-  if !plan.to_stdout {
+  if plan.null {
+    body_output = null_output();
+  } else if !plan.to_stdout {
     // The file opens when the transfer needs it, as curl's does.
     body_output = pending_output();
     if state.resume_current {
@@ -1742,7 +1856,7 @@ state : &mut OutputState) -> Result<i32, Failure> {
       }
     }
   }
-  let header_output = open_header_output(files, cfg, state.retrying)?;
+  let header_output = open_header_output(files, cfg, state.retrying || state.later_in_group)?;
   let mut sinks = Sinks {
     body : body_output,
     headers : header_output,
