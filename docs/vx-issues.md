@@ -21,4 +21,4 @@ Open:
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
 - [PR #3613](https://github.com/vx-lang/Vx/pull/3613): no create that fails when the file is there, for `--no-clobber`.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
-- A module sees the names of the modules that its imports import. So `core::ptr::find_byte`, new in #4248, clashed with securl's own `find_byte` in every module that imports `std::vec`, and securl renamed its function.
+- [#4284](https://github.com/vx-lang/Vx/issues/4284): a module sees the names of the modules that its imports import. So `core::ptr::find_byte`, new in #4248, clashed with securl's own `find_byte` in every module that imports `std::vec`, and securl renamed its function.
