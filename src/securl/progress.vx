@@ -1,0 +1,305 @@
+// The progress bar of `-#`, as curl's tool_cb_prg.c draws it on standard error: a line of `#`
+// and the percent of the transfer, or, while the size is not known, four `#` that fly around a
+// `-=O=-`. The transfer gives it its byte counts as libcurl gives them to curl's progress
+// callback, and it gives back the text to write.
+import std::time;
+import std::vec;
+import sys::text;
+import securl::bytes;
+
+const BAR_MAX_WIDTH : i32 = 400;
+const BAR_MIN_WIDTH : i32 = 20;
+const BAR_OFFT_MAX : i64 = 9223372036854775807i64;
+
+struct ProgressBar {
+  shown : bool,
+  // How many times the bar took the counts, and the point and time of the last time.
+  calls : i32,
+  prev : i64,
+  prev_at : Instant,
+  width : i32,
+  columns : i32,
+  // `-C`: the bytes before the transfer, which count in the point and in the total. -1 when
+  // the server tells where an upload goes on.
+  initial : i64,
+  // The flying `#`: where they are in `sinus`, and where the `-=O=-` is and where it goes.
+  tick : i32,
+  pos : i32,
+  step : i32,
+  sinus : Vec<i32>,
+  // The counts of the transfer, as libcurl's: a total of 0 is not known.
+  dl_total : i64,
+  dl_now : i64,
+  ul_total : i64,
+  ul_now : i64,
+}
+
+/// No progress bar.
+pub fn no_bar() -> ProgressBar {
+  return ProgressBar {
+    shown : false,
+    calls : 0,
+    prev : 0i64,
+    prev_at : Instant::now(),
+    width : 0,
+    columns : 0,
+    initial : 0i64,
+    tick : 150,
+    pos : 0,
+    step : 1,
+    sinus : Vec<i32>::new(),
+    dl_total : 0i64,
+    dl_now : 0i64,
+    ul_total : 0i64,
+    ul_now : 0i64
+  };
+}
+
+/// The bar of a transfer that starts at the byte `initial` (curl's `progressbarinit`), for a
+/// terminal `columns` wide.
+pub fn new_bar(columns : i32, initial : i64) -> ProgressBar {
+  let mut bar = no_bar();
+  bar.shown = true;
+  bar.columns = columns;
+  bar.initial = initial;
+  bar.sinus = sinus_table();
+  return bar;
+}
+
+/// sin(i / 200 * 2 * 3.1415) * 500000 + 500000 for i from 1 to 200, as curl's table.
+fn sinus_table() -> Vec<i32> {
+  let mut t = Vec<u8>::new();
+  push_lit(&mut t, "515704 531394 547052 562664 578214 593687 609068 624341 639491 654504 669364 684057 ");
+  push_lit(&mut t, "698568 712883 726989 740870 754513 767906 781034 793885 806445 818704 830647 842265 ");
+  push_lit(&mut t, "853545 864476 875047 885248 895069 904500 913532 922156 930363 938145 945495 952406 ");
+  push_lit(&mut t, "958870 964881 970434 975522 980141 984286 987954 991139 993840 996054 997778 999011 ");
+  push_lit(&mut t, "999752 999999 999754 999014 997783 996060 993848 991148 987964 984298 980154 975536 ");
+  push_lit(&mut t, "970449 964898 958888 952426 945516 938168 930386 922180 913558 904527 895097 885277 ");
+  push_lit(&mut t, "875077 864507 853577 842299 830682 818739 806482 793922 781072 767945 754553 740910 ");
+  push_lit(&mut t, "727030 712925 698610 684100 669407 654548 639536 624386 609113 593733 578260 562710 ");
+  push_lit(&mut t, "547098 531440 515751 500046 484341 468651 452993 437381 421830 406357 390976 375703 ");
+  push_lit(&mut t, "360552 345539 330679 315985 301474 287158 273052 259170 245525 232132 219003 206152 ");
+  push_lit(&mut t, "193590 181331 169386 157768 146487 135555 124983 114781 104959 95526 86493 77868 ");
+  push_lit(&mut t, "69660 61876 54525 47613 41147 35135 29581 24491 19871 15724 12056 8868 6166 3951 2225 ");
+  push_lit(&mut t, "990 248 0 244 982 2212 3933 6144 8842 12025 15690 19832 24448 29534 35084 41092 47554 ");
+  push_lit(&mut t, "54462 61809 69589 77794 86415 95445 104873 114692 124891 135460 146389 157667 169282 ");
+  push_lit(&mut t, "181224 193480 206039 218888 232015 245406 259048 272928 287032 301346 315856 330548 ");
+  push_lit(&mut t, "345407 360419 375568 390841 406221 421693 437243 452854 468513 484202 499907 ");
+  let mut out = Vec<i32>::new();
+  let mut n = 0;
+  for b in t.iter() {
+    if *b == 32u8 {
+      out.push(n);
+      n = 0;
+    } else {
+      n = n * 10 + ((*b - 48u8) as i32);
+    }
+  }
+  return out;
+}
+
+/// The width of the bar for a terminal `columns` wide, as curl's `update_width`.
+fn bar_width(columns : i32) -> i32 {
+  if columns > BAR_MAX_WIDTH {
+    return BAR_MAX_WIDTH;
+  }
+  if columns > BAR_MIN_WIDTH {
+    return columns;
+  }
+  return BAR_MIN_WIDTH;
+}
+
+/// `a + b`, or the largest `curl_off_t` when that does not fit.
+fn add_capped(a : i64, b : i64) -> i64 {
+  if BAR_OFFT_MAX - a < b {
+    return BAR_OFFT_MAX;
+  }
+  return a + b;
+}
+
+/// `x`, from 0 to 100, in tenths, as C's `%.1f` writes it: the exact value of the double
+/// rounded to the nearest tenth, and a tie to the even one.
+fn tenths_of(x : f64) -> i64 {
+  // `x` is `m / 2^k` for a whole `m`: doubling a double is exact. A double that is not whole
+  // is below 2^52, so after 58 doublings `x` is below 1/64, which rounds to 0.
+  let mut y = x;
+  let mut k = 0;
+  while ((y as i64) as f64) != y {
+    if k >= 58 {
+      return 0i64;
+    }
+    y = y * 2.0;
+    k = k + 1;
+  }
+  let ten_m = (y as i64) * 10i64;
+  if k == 0 {
+    return ten_m;
+  }
+  let scale = 1i64 << (k as i64);
+  let mut q = ten_m / scale;
+  let r = ten_m - q * scale;
+  let half = scale / 2i64;
+  if r > half || (r == half && q % 2i64 == 1i64) {
+    q = q + 1i64;
+  }
+  return q;
+}
+
+/// The percent of `%5.1f`: one decimal, with spaces before it to 5 characters.
+fn percent_text(tenths : i64) -> Vec<u8> {
+  let mut digits = Vec<u8>::new();
+  push_i64(&mut digits, tenths / 10i64);
+  digits.push(46u8);
+  push_i64(&mut digits, tenths % 10i64);
+  let mut out = Vec<u8>::new();
+  let mut pad = 5 - digits.len();
+  while pad > 0 {
+    out.push(32u8);
+    pad = pad - 1;
+  }
+  append(&mut out, &digits);
+  return out;
+}
+
+impl ProgressBar {
+  /// The counts of the download: the length of the body, or -1 when it is not known, and the
+  /// bytes so far. The text to write, which may be empty.
+  pub fn download(self : &mut ProgressBar, total : i64, now : i64) -> Vec<u8> {
+    self.dl_total = total;
+    if total < 0i64 {
+      self.dl_total = 0i64;
+    }
+    self.dl_now = now;
+    return self.update();
+  }
+
+  /// The counts of the upload, as `download`.
+  pub fn upload(self : &mut ProgressBar, total : i64, now : i64) -> Vec<u8> {
+    self.ul_total = total;
+    if total < 0i64 {
+      self.ul_total = 0i64;
+    }
+    self.ul_now = now;
+    return self.update();
+  }
+
+  /// What ends the bar after the transfer: a newline when it ever took the counts.
+  pub fn finish(self : &mut ProgressBar) -> Vec<u8> {
+    let mut out = Vec<u8>::new();
+    if self.shown && self.calls > 0 {
+      out.push(10u8);
+    }
+    self.shown = false;
+    return out;
+  }
+
+  /// curl's `tool_progress_cb`: the bar for the counts now, at most 10 times a second except at
+  /// 100%.
+  fn update(self : &mut ProgressBar) -> Vec<u8> {
+    let mut out = Vec<u8>::new();
+    if !self.shown {
+      return out;
+    }
+    let total_all = add_capped(self.dl_total, self.ul_total);
+    let now_all = add_capped(self.dl_now, self.ul_now);
+    let mut total = BAR_OFFT_MAX;
+    let mut point = BAR_OFFT_MAX;
+    if self.initial < 0i64 {
+      if self.dl_total != 0i64 || self.ul_total != 0i64 {
+        total = total_all;
+        point = now_all;
+      }
+    } else {
+      total = add_capped(self.initial, total_all);
+      point = add_capped(self.initial, now_all);
+    }
+    if self.calls > 0 {
+      let since = self.prev_at.elapsed().as_millis();
+      if total != 0i64 {
+        if self.prev == point {
+          return out;
+        }
+        if since < 100u64 && point < total {
+          return out;
+        }
+      } else {
+        if since < 100u64 {
+          return out;
+        }
+        self.width = bar_width(self.columns);
+        let moved = point != self.prev;
+        append(&mut out, &self.fly(moved));
+      }
+    }
+    self.calls = self.calls + 1;
+    self.width = bar_width(self.columns);
+    if total > 0i64 && point != self.prev {
+      if point > total {
+        total = point;
+      }
+      let frac = (point as f64) / (total as f64);
+      let bar_room = self.width - 7;
+      let mut num = ((bar_room as f64) * frac) as i32;
+      if num > BAR_MAX_WIDTH {
+        num = BAR_MAX_WIDTH;
+      }
+      out.push(13u8);
+      let mut i = 0;
+      while i < num || i < bar_room {
+        if i < num {
+          out.push(35u8);
+        } else {
+          out.push(32u8);
+        }
+        i = i + 1;
+      }
+      out.push(32u8);
+      append(&mut out, &percent_text(tenths_of(frac * 100.0)));
+      out.push(37u8);
+    }
+    self.prev = point;
+    self.prev_at = Instant::now();
+    return out;
+  }
+
+  /// One picture of the flying `#`, as curl's `fly`, and the next place of the `-=O=-`.
+  fn fly(self : &mut ProgressBar, moved : bool) -> Vec<u8> {
+    let mut buf = Vec<u8>::new();
+    buf.push(13u8);
+    let mut i = 0;
+    while i < self.width {
+      buf.push(32u8);
+      i = i + 1;
+    }
+    let ship = lit("-=O=-");
+    let mut j = 0;
+    while j < ship.len() {
+      buf.set(self.pos + 1 + j, ship.get(j));
+      j = j + 1;
+    }
+    let check = self.width - 2;
+    let mut k = 0;
+    while k < 20 {
+      let at = self.sinus.get((self.tick + k) % 200) / (1000000 / check) + 1;
+      if at < buf.len() {
+        buf.set(at, 35u8);
+      }
+      k = k + 5;
+    }
+    self.tick = self.tick + 2;
+    if self.tick >= 200 {
+      self.tick = self.tick - 200;
+    }
+    if moved {
+      self.pos = self.pos + self.step;
+    }
+    if self.pos >= self.width - 6 {
+      self.step = -1;
+      self.pos = self.width - 6;
+    } else if self.pos < 0 {
+      self.step = 1;
+      self.pos = 0;
+    }
+    return buf;
+  }
+}

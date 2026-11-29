@@ -20,7 +20,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
-`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1`, and `--proxy-service-name`
+`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter`, and
+`--proxy-service-name`
 `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl does not have).
 
 ## Notes
@@ -36,6 +37,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.
 - **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
+- **`-#`:** curl's progress bar, byte for byte. curl hides it when the output goes to a
+  terminal; securl cannot tell a terminal, so it shows it.
 - **`-z`:** takes a date. With a file name, securl drops the condition with a warning, because
   Vx's `std::fs` cannot read the time of a file yet.
 - **`--oauth2-bearer`:** the token goes where `-u` may go, and stops the `.netrc` as `-u` does.

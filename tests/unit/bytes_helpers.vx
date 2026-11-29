@@ -16,6 +16,10 @@ fn main() -> i32 {
   assert(parse_u64(&value).unwrap_or(0u64) == 42u64, "the value is 42");
   assert(parse_u64(&lit("4x2")).is_none(), "4x2 is not a number");
   assert(parse_u64(&lit("")).is_none(), "an empty text is not a number");
+  assert(parse_u64(&lit("9223372036854775807")).unwrap_or(0u64) == 9223372036854775807u64,
+    "2^63 - 1 fits");
+  assert(parse_u64(&lit("9223372036854775808")).is_none(), "2^63 does not fit");
+  assert(parse_u64(&lit("10000000000000000000")).is_none(), "nor a longer number");
   let mut out = Vec<u8>::new();
   push_u64(&mut out, 0u64);
   push_lit(&mut out, " ");

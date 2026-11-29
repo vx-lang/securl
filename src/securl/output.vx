@@ -13,6 +13,7 @@ import sys::text;
 import securl::bytes;
 import securl::failure;
 import securl::decoder;
+import securl::progress;
 
 // libcurl's limit of content encodings on one response.
 const MAX_ENCODE_STACK : i32 = 5;
@@ -28,6 +29,8 @@ struct Console {
   err : Stderr,
   err_file : Option<File>,
   err_to_stdout : bool,
+  // `-#`: the progress bar of the transfer now.
+  bar : ProgressBar,
 }
 
 impl Console {
@@ -63,6 +66,36 @@ impl Console {
   pub fn stderr_to_stdout(self : &mut Console) -> void {
     self.err_file = Option<File>::None();
     self.err_to_stdout = true;
+  }
+
+  /// Draw `bar` for the transfer that starts, in the place of the bar before.
+  pub fn bar_start(self : &mut Console, bar : ProgressBar) -> void {
+    self.bar = bar;
+  }
+
+  /// The counts of the download for the progress bar: the length of the body, or -1, and the
+  /// bytes so far.
+  pub fn bar_download(self : &mut Console, total : i64, now : i64) -> void {
+    let text = self.bar.download(total, now);
+    if text.len() > 0 {
+      self.to_stderr(&text);
+    }
+  }
+
+  /// The counts of the upload for the progress bar, as `bar_download`.
+  pub fn bar_upload(self : &mut Console, total : i64, now : i64) -> void {
+    let text = self.bar.upload(total, now);
+    if text.len() > 0 {
+      self.to_stderr(&text);
+    }
+  }
+
+  /// End the progress bar of the transfer.
+  pub fn bar_end(self : &mut Console) -> void {
+    let text = self.bar.finish();
+    if text.len() > 0 {
+      self.to_stderr(&text);
+    }
   }
 }
 

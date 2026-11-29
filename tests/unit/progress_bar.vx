@@ -1,0 +1,69 @@
+// Checks the progress bar of `-#` against the text of curl's: the percent as C's `%5.1f`
+// rounds it, and the `#` of the bar.
+import std::time;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::progress;
+
+/// The first picture of a bar 40 columns wide, for `point` bytes of `total`.
+fn first(point : i64, total : i64) -> Vec<u8> {
+  let mut bar = new_bar(40, 0i64);
+  return bar.download(total, point);
+}
+
+/// The bar of curl for `hashes` `#` and the percent `percent`, 40 columns wide.
+fn picture(hashes : i32, percent : *const i8) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  out.push(13u8);
+  let mut i = 0;
+  while i < 33 {
+    if i < hashes {
+      out.push(35u8);
+    } else {
+      out.push(32u8);
+    }
+    i = i + 1;
+  }
+  out.push(32u8);
+  push_lit(&mut out, percent);
+  out.push(37u8);
+  return out;
+}
+
+fn main() -> i32 {
+  // The percent of the double, rounded as printf: a tie goes to the even tenth, and a double
+  // just below or above a tie goes down or up.
+  assert(same_bytes(&first(1i64, 400i64), &picture(0, "  0.2")), "0.25 is a tie");
+  assert(same_bytes(&first(3i64, 2000i64), &picture(0, "  0.1")), "0.15 is a tie");
+  assert(same_bytes(&first(7i64, 2000i64), &picture(0, "  0.4")), "0.35000000000000003");
+  assert(same_bytes(&first(9i64, 2000i64), &picture(0, "  0.4")), "0.44999999999999996");
+  assert(same_bytes(&first(49i64, 400i64), &picture(4, " 12.2")), "12.25 is a tie");
+  assert(same_bytes(&first(1999i64, 2000i64), &picture(32, "100.0")), "99.95 rounds up");
+  assert(same_bytes(&first(1i64, 3i64), &picture(11, " 33.3")), "a third");
+  assert(same_bytes(&first(2i64, 3i64), &picture(22, " 66.7")), "two thirds");
+  assert(same_bytes(&first(60i64, 60i64), &picture(33, "100.0")), "all of it");
+  assert(same_bytes(&first(1i64, 8000i64), &picture(0, "  0.0")), "a small part");
+  assert(same_bytes(&first(123456789i64, 987654321i64), &picture(4, " 12.5")), "12.49999988609375");
+
+  // No byte yet draws nothing, and the bar then ends with a newline.
+  let mut bar = new_bar(40, 0i64);
+  assert(bar.upload(0i64, 0i64).len() == 0, "nothing before the first byte");
+  assert(eq_lit(&bar.finish(), "\n"), "the newline at the end");
+  assert(bar.finish().len() == 0, "only one newline");
+  // A bar that never took the counts writes no newline, and no bar draws nothing.
+  let mut unused = new_bar(40, 0i64);
+  assert(unused.finish().len() == 0, "no newline for a bar that was not drawn");
+  let mut none = no_bar();
+  assert(none.download(10i64, 5i64).len() == 0, "no bar");
+
+  // `-C 2`: the bytes before count, so the first counts are all of the total.
+  let mut resumed = new_bar(40, 2i64);
+  assert(same_bytes(&resumed.download(-1i64, 0i64), &picture(33, "100.0")), "-C 2");
+  // The width: at least 20 columns, and at most 400.
+  let mut narrow = new_bar(5, 0i64);
+  assert(narrow.download(10i64, 10i64).len() == 21, "at least 20 columns, after the CR");
+  let mut wide = new_bar(10000, 0i64);
+  assert(wide.download(10i64, 10i64).len() == 401, "at most 400 columns, after the CR");
+  return 0;
+}

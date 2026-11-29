@@ -35,6 +35,7 @@ import securl::netrc;
 import securl::options;
 import securl::output;
 import securl::pool;
+import securl::progress;
 import securl::fetch;
 import securl::url;
 import securl::variables;
@@ -123,7 +124,8 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     out : root.stdout,
     err : root.stderr,
     err_file : Option<File>::None(),
-    err_to_stdout : false
+    err_to_stdout : false,
+    bar : no_bar()
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -1768,6 +1770,11 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   let mut retries = 0;
   let mut created = false;
   let mut keep = false;
+  // `-#`: curl's own progress bar, which goes on over the tries. curl does not draw it when
+  // the output goes to a terminal, which securl cannot tell.
+  if cfg.progress_bar && !cfg.no_progress_meter && !cfg.silent {
+    console.bar_start(new_bar(cfg.columns, source_resume(files, cfg, &plan, uploads)));
+  }
   loop {
     info = new_info();
     state = empty_output_state();
@@ -1830,6 +1837,8 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     }
     break;
   }
+  // After the error message of the transfer, as curl.
+  console.bar_end();
   info.num_retries = retries;
   state.created = created;
   if code != 0 {

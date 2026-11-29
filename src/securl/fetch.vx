@@ -703,6 +703,7 @@ fn write_body(out : &mut Output, console : &mut Console, part : &Vec<u8>, info :
   match out.write(console, part) {
     Result<i32, Failure>::Ok(_n) => {
       info.size_download = info.size_download + (part.len() as i64);
+      console.bar_download(info.expected_size, info.size_download);
       return Result<i32, Failure>::Ok(0);
     },
     Result<i32, Failure>::Err(f) => {
@@ -1067,6 +1068,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if head.content_length >= 0i64 && !head.has_transfer_encoding {
     info.expected_size = head.content_length;
   }
+  console.bar_download(info.expected_size, info.size_download);
   if cfg.verbose {
     verbose_lines(console, "< ", &head.raw);
   }
@@ -1770,6 +1772,12 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   }
   info.size_request = info.size_request + info.size_upload;
   info.time_posttransfer = info.time_posttransfer + request_us(info);
+  // The first counts of the progress bar: the request went. A chunked body has no length.
+  let mut upload_total = body.len() as i64;
+  if chunked_upload {
+    upload_total = -1i64;
+  }
+  console.bar_upload(upload_total, info.size_upload);
   let head = match early {
     Option<ResponseHead>::Some(h) => { h },
     Option<ResponseHead>::None() => {
@@ -2380,12 +2388,16 @@ fn body_of(c : &mut Conn, h2 : &mut H2, use_h2 : bool, head : &ResponseHead, raw
 out : &mut Output, console : &mut Console, info : &mut TransferInfo, trailers : &mut Vec<u8>)
 -> Result<i32, Failure> {
   if !use_h2 {
-    return read_body(c, head, raw, out, console, info, trailers);
+    let _r = read_body(c, head, raw, out, console, info, trailers)?;
+    // libcurl calls the progress callback once more when the transfer is done.
+    console.bar_download(info.expected_size, info.size_download);
+    return Result<i32, Failure>::Ok(0);
   }
   loop {
     let part = h2_next_data(h2, c)?;
     if part.len() == 0 {
       append(trailers, &h2.trailers);
+      console.bar_download(info.expected_size, info.size_download);
       return Result<i32, Failure>::Ok(0);
     }
     let _w = write_body(out, console, &part, info)?;
