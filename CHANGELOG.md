@@ -27,6 +27,8 @@
   TLS.
 - **HTTP/2 connection reuse:** the next request to the same place opens the next stream of
   the open connection, as in curl. A refused stream goes again on a new connection.
+- **`-v`:** curl's line `Established connection to H (IP port P) from IP port P` once the
+  connection, any proxy and TLS are ready, in place of `Connected to H port P`.
 - **Build:** Vx at commit 7a04dd3, built by `tools/build-vx.sh`, as no Vx release has its new
   `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the

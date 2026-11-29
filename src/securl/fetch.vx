@@ -1576,7 +1576,49 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     }
     info.time_appconnect = info.time_appconnect + request_us(info);
   }
+  if cfg.verbose {
+    verbose_info(console, &established(cfg, u, proxy, &c)?);
+  }
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// curl's line for `-v` when the connection is ready, after any proxy and TLS: the name of the
+/// place that it goes to first, the address and port of the peer, and those of the local end.
+fn established(cfg : &Config, u : &Url, proxy : &Proxy, c : &Conn) -> Result<Vec<u8>, Failure> {
+  // As libcurl's CURL_CONN_HOST_DISPNAME: a SOCKS proxy, an HTTP proxy, the socket file of
+  // `--unix-socket`, the place of `--connect-to`, or else the server.
+  let mut name = host_text(u);
+  if proxy.used && proxy.has_pre {
+    name = host_text(&proxy.pre_url);
+  } else if proxy.used {
+    name = host_text(&proxy.url);
+  } else if cfg.has_unix_socket {
+    name = clone_bytes(&cfg.unix_socket);
+  } else {
+    match via_target(cfg, u)? {
+      Option<Target>::Some(t) => {
+        name = t.host;
+      },
+      Option<Target>::None() => {}
+    }
+  }
+  let mut m = lit("Established connection to ");
+  append(&mut m, &name);
+  push_lit(&mut m, " (");
+  append(&mut m, &address_ip(&c.remote_address));
+  push_lit(&mut m, " port ");
+  if c.unix {
+    // A socket file has no port and no local address.
+    push_lit(&mut m, "0) from  port 0 ");
+    return Result<Vec<u8>, Failure>::Ok(m);
+  }
+  append(&mut m, &address_port(&c.remote_address));
+  push_lit(&mut m, ") from ");
+  append(&mut m, &address_ip(&c.local_address));
+  push_lit(&mut m, " port ");
+  append(&mut m, &address_port(&c.local_address));
+  push_lit(&mut m, " ");
+  return Result<Vec<u8>, Failure>::Ok(m);
 }
 
 /// The line of the PROXY protocol, version 1, that `--haproxy-protocol` sends first on a new
@@ -1620,13 +1662,6 @@ console : &mut Console) -> Result<Conn, Failure> {
   let mut c = open_peer(network, cfg, u, proxy, address, tunnel, deadline, info, console)?;
   info.time_connect = info.time_connect + request_us(info);
   info.num_connects = info.num_connects + 1;
-  if cfg.verbose {
-    let mut m = lit("Connected to ");
-    append(&mut m, &host_text(u));
-    push_lit(&mut m, " port ");
-    push_u64(&mut m, u.port as u64);
-    verbose_info(console, &m);
-  }
   // `--preproxy`: the SOCKS proxy connects to the HTTP proxy.
   if proxy.used && proxy.has_pre {
     let to_proxy = Target {
