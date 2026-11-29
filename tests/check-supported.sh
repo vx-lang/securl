@@ -9,7 +9,15 @@ here=$(cd "$(dirname "$0")" && pwd)
 log=$(mktemp)
 # shellcheck disable=SC2046
 "$here/run-curl-tests.sh" "$1" $(cat "$here/supported-tests.txt") > "$log" 2>&1
+ran=$?
 grep "TESTDONE" "$log"
+# runtests.pl ends with this line when any test ran. Without it, no test did.
+if ! grep -q "^TESTDONE: [0-9]* tests out of" "$log"; then
+  echo "FAIL no test ran (exit $ran). The end of the output:"
+  tail -n 40 "$log"
+  rm -f "$log"
+  exit 1
+fi
 failed=$(sed -n 's/^TESTFAIL: These test cases failed: //p' "$log")
 known=$(grep -v '^#' "$here/supported-known-failures.txt")
 status=0
