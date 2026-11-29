@@ -285,6 +285,8 @@ struct Config {
   // `--libcurl` writes what curl sets for them.
   no_progress_meter : bool,
   progress_bar : bool,
+  // `--parallel`, which securl runs one transfer after another.
+  parallel : bool,
   // `--libcurl FILE`: write the C source of the transfers to FILE. A global option.
   has_libcurl : bool,
   libcurl : Vec<u8>,
@@ -458,6 +460,7 @@ pub fn default_config() -> Config {
     expect100_given : false,
     no_progress_meter : false,
     progress_bar : false,
+    parallel : false,
     has_libcurl : false,
     libcurl : Vec<u8>::new(),
     tls_min : 0,
@@ -625,6 +628,10 @@ const OPT_PROXY_TLSV1 : i32 = 142;
 const OPT_PROXY_SERVICE_NAME : i32 = 143;
 const OPT_SERVICE_NAME : i32 = 144;
 const OPT_PREPROXY : i32 = 147;
+const OPT_PARALLEL : i32 = 148;
+const OPT_PARALLEL_IMMEDIATE : i32 = 149;
+const OPT_PARALLEL_MAX : i32 = 150;
+const OPT_PARALLEL_MAX_HOST : i32 = 151;
 // Options with a value that came after the booleans.
 const OPT_CACERT : i32 = 60;
 const OPT_CAPATH : i32 = 61;
@@ -775,6 +782,10 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "socks5-gssapi-service") { return OPT_PROXY_SERVICE_NAME; }
   if eq_lit(name, "service-name") { return OPT_SERVICE_NAME; }
   if eq_lit(name, "preproxy") { return OPT_PREPROXY; }
+  if eq_lit(name, "parallel") { return OPT_PARALLEL; }
+  if eq_lit(name, "parallel-immediate") { return OPT_PARALLEL_IMMEDIATE; }
+  if eq_lit(name, "parallel-max") { return OPT_PARALLEL_MAX; }
+  if eq_lit(name, "parallel-max-host") { return OPT_PARALLEL_MAX_HOST; }
   if eq_lit(name, "expect100-timeout") { return OPT_EXPECT100_TIMEOUT; }
   if eq_lit(name, "ignore-content-length") { return OPT_IGNORE_CONTENT_LENGTH; }
   if eq_lit(name, "proto-default") { return OPT_PROTO_DEFAULT; }
@@ -830,6 +841,7 @@ fn short_option(letter : u8) -> i32 {
   if letter == 69u8 { return OPT_CERT; }            // E
   if letter == 122u8 { return OPT_TIME_COND; }      // z
   if letter == 110u8 { return OPT_NETRC; }          // n
+  if letter == 90u8 { return OPT_PARALLEL; }        // Z
   return OPT_UNKNOWN;
 }
 
@@ -847,7 +859,7 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_PROXY_HEADER || id == OPT_PROXY10 || id == OPT_EXPECT100_TIMEOUT
     || id == OPT_PROTO_DEFAULT || id == OPT_RATE || id == OPT_TRACE_CONFIG || id == OPT_LIBCURL
     || id == OPT_TLS_MAX || id == OPT_PROXY_SERVICE_NAME || id == OPT_SERVICE_NAME
-    || id == OPT_PREPROXY;
+    || id == OPT_PREPROXY || id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -939,11 +951,16 @@ fn unsigned_arg(value : &Vec<u8>, shown : &Vec<u8>) -> Result<i64, Failure> {
   let mut n : i64 = 0i64;
   let mut ok = digits.len() > 0;
   for b in digits.iter() {
-    if !is_digit(*b) || n > 922337203685477579i64 {
+    if !is_digit(*b) {
       ok = false;
       break;
     }
-    n = n * 10i64 + ((*b - 48u8) as i64);
+    let d = (*b - 48u8) as i64;
+    if n > (I64_MAX - d) / 10i64 {
+      ok = false;
+      break;
+    }
+    n = n * 10i64 + d;
   }
   if !ok {
     return Result<i64, Failure>::Err(option_error(shown, "expected a proper numerical parameter"));
@@ -2070,6 +2087,8 @@ struct Globals {
   rate_ms : i64,
   no_progress_meter : bool,
   progress_bar : bool,
+  // `--parallel`, which securl runs one transfer after another.
+  parallel : bool,
   has_libcurl : bool,
   libcurl : Vec<u8>,
 }
@@ -2130,6 +2149,7 @@ pub fn new_arg_parser() -> ArgParser {
       rate_ms : 0i64,
       no_progress_meter : false,
       progress_bar : false,
+      parallel : false,
       has_libcurl : false,
       libcurl : Vec<u8>::new()
     },
@@ -2305,6 +2325,19 @@ impl ArgParser {
     }
     if id == OPT_FAIL_EARLY {
       self.globals.fail_early = enable;
+      return done();
+    }
+    // `--parallel`: securl runs the transfers one after another, with curl's meter. The number
+    // of transfers at once and `--parallel-immediate` change nothing then.
+    if id == OPT_PARALLEL {
+      self.globals.parallel = enable;
+      return done();
+    }
+    if id == OPT_PARALLEL_IMMEDIATE {
+      return done();
+    }
+    if id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST {
+      let _n = unsigned_arg(value, shown)?;
       return done();
     }
     if id == OPT_RATE {
@@ -2628,6 +2661,7 @@ impl ArgParser {
       g.rate_ms = self.globals.rate_ms;
       g.no_progress_meter = self.globals.no_progress_meter;
       g.progress_bar = self.globals.progress_bar;
+      g.parallel = self.globals.parallel;
       g.has_libcurl = self.globals.has_libcurl;
       g.libcurl = clone_bytes(&self.globals.libcurl);
       g.show_help = self.show_help;

@@ -83,7 +83,7 @@ fn main() -> i32 {
 
   assert(eq_lit(&error_of(&words("--bogus", "a", "b", "c", "d")), "option --bogus: is unknown"),
     "an unknown long option");
-  assert(eq_lit(&error_of(&words("-Z", "a", "b", "c", "d")), "option -Z: is unknown"),
+  assert(eq_lit(&error_of(&words("-W", "a", "b", "c", "d")), "option -W: is unknown"),
     "an unknown short option");
   assert(eq_lit(&error_of(&words("a", "b", "c", "d", "-H")), "option -H: requires parameter"),
     "a missing value");

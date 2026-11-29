@@ -183,6 +183,14 @@ impl ProgressBar {
     return self.update();
   }
 
+  /// Forget the counts of the last transfer, for one that starts.
+  pub fn forget_counts(self : &mut ProgressBar) -> void {
+    self.dl_total = 0i64;
+    self.dl_now = 0i64;
+    self.ul_total = 0i64;
+    self.ul_now = 0i64;
+  }
+
   /// What ends the bar after the transfer: a newline when it ever took the counts.
   pub fn finish(self : &mut ProgressBar) -> Vec<u8> {
     let mut out = Vec<u8>::new();
@@ -301,5 +309,376 @@ impl ProgressBar {
       self.pos = 0;
     }
     return buf;
+  }
+}
+
+/// The meter of `--parallel`, as curl's tool_progress.c: a head line, then one line for all the
+/// transfers at most twice a second, and a last one at the end. securl runs the transfers of
+/// `--parallel` one after another, so at most one is live.
+struct ParallelMeter {
+  shown : bool,
+  header : bool,
+  start : Instant,
+  // When the last line went, in milliseconds from `start`, once one went.
+  printed : bool,
+  printed_ms : i64,
+  // The sums of the transfers that ended.
+  dl_done : i64,
+  ul_done : i64,
+  dl_total_done : i64,
+  ul_total_done : i64,
+  // The transfer of now, when `current`, and `live` while a try of it runs. `dl_retry` is the
+  // bytes that its earlier tries kept in the file.
+  current : bool,
+  live : bool,
+  dl_now : i64,
+  dl_total : i64,
+  ul_now : i64,
+  ul_total : i64,
+  dl_retry : i64,
+  // How many tries of transfers started, as libcurl's `CURLMINFO_XFERS_ADDED`.
+  added : i64,
+  // The sums of the last 10 lines and their times, for the speed.
+  speed_dl : Vec<i64>,
+  speed_ul : Vec<i64>,
+  speed_ms : Vec<i64>,
+  speed_index : i32,
+  wrapped : bool,
+}
+
+/// No meter: no `--parallel`, or `-s`, or `--no-progress-meter`.
+pub fn no_meter() -> ParallelMeter {
+  let mut m = ParallelMeter {
+    shown : false,
+    header : false,
+    start : Instant::now(),
+    printed : false,
+    printed_ms : 0i64,
+    dl_done : 0i64,
+    ul_done : 0i64,
+    dl_total_done : 0i64,
+    ul_total_done : 0i64,
+    current : false,
+    live : false,
+    dl_now : 0i64,
+    dl_total : 0i64,
+    ul_now : 0i64,
+    ul_total : 0i64,
+    dl_retry : 0i64,
+    added : 0i64,
+    speed_dl : Vec<i64>::new(),
+    speed_ul : Vec<i64>::new(),
+    speed_ms : Vec<i64>::new(),
+    speed_index : 0,
+    wrapped : false
+  };
+  let mut i = 0;
+  while i < 10 {
+    m.speed_dl.push(0i64);
+    m.speed_ul.push(0i64);
+    m.speed_ms.push(0i64);
+    i = i + 1;
+  }
+  return m;
+}
+
+/// The meter of a run of `--parallel` that starts now.
+pub fn new_meter() -> ParallelMeter {
+  let mut m = no_meter();
+  m.shown = true;
+  return m;
+}
+
+/// `bytes` in at most 5 characters, as curl's `max5data`: `12345`, ` 1.5M` or ` 123k`.
+fn max5(bytes : i64) -> Vec<u8> {
+  if bytes < 100000i64 {
+    return padded_number(bytes, 5);
+  }
+  let units = lit("kMGTPE");
+  let mut b = bytes;
+  let mut k = 0;
+  while k < units.len() {
+    let n = b / 1024i64;
+    if n < 100i64 {
+      let mut out = padded_number(b / 1024i64, 2);
+      out.push(46u8);
+      push_i64(&mut out, (b % 1024i64) * 10i64 / 1024i64);
+      out.push(units.get(k));
+      return out;
+    }
+    if n < 10000i64 {
+      let mut out = padded_number(n, 4);
+      out.push(units.get(k));
+      return out;
+    }
+    b = n;
+    k = k + 1;
+  }
+  return padded_number(b, 5);
+}
+
+/// `n` with spaces before it to `width` characters, as `%5d`.
+fn padded_number(n : i64, width : i32) -> Vec<u8> {
+  let mut digits = Vec<u8>::new();
+  push_i64(&mut digits, n);
+  return padded_left(&digits, width);
+}
+
+fn padded_left(text : &Vec<u8>, width : i32) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut pad = width - text.len();
+  while pad > 0 {
+    out.push(32u8);
+    pad = pad - 1;
+  }
+  append(&mut out, text);
+  return out;
+}
+
+fn padded_right(text : &Vec<u8>, width : i32) -> Vec<u8> {
+  let mut out = clone_bytes(text);
+  while out.len() < width {
+    out.push(32u8);
+  }
+  return out;
+}
+
+/// `n`, from 0 to 99, in two digits.
+fn two_digits(n : i64) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  if n < 10i64 {
+    out.push(48u8);
+  }
+  push_i64(&mut out, n);
+  return out;
+}
+
+/// A time of 8 characters, as curl's `timebuf`: `HH:MM:SS`, or days, months or years for a long
+/// time, and spaces for none.
+fn time_text(seconds : i64) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  if seconds <= 0i64 {
+    return padded_left(&out, 8);
+  }
+  let h = seconds / 3600i64;
+  if h <= 99i64 {
+    let m = (seconds - h * 3600i64) / 60i64;
+    let s = seconds - h * 3600i64 - m * 60i64;
+    append(&mut out, &two_digits(h));
+    out.push(58u8);
+    append(&mut out, &two_digits(m));
+    out.push(58u8);
+    append(&mut out, &two_digits(s));
+    return out;
+  }
+  let d = seconds / 86400i64;
+  if d <= 999i64 {
+    append(&mut out, &padded_number(d, 3));
+    push_lit(&mut out, "d ");
+    append(&mut out, &two_digits((seconds - d * 86400i64) / 3600i64));
+    out.push(104u8);
+    return out;
+  }
+  let months = d / 30i64;
+  if months <= 999i64 {
+    append(&mut out, &padded_number(months, 3));
+    push_lit(&mut out, "m ");
+    append(&mut out, &two_digits(d % 30i64));
+    out.push(100u8);
+    return out;
+  }
+  let y = d / 365i64;
+  if y <= 99999i64 {
+    append(&mut out, &padded_number(y, 7));
+    out.push(121u8);
+    return out;
+  }
+  return lit(" >99999y");
+}
+
+/// The percent of `now` in `total`, as the meter writes it in 3 characters, or `--`.
+fn meter_percent(known : bool, now : i64, total : i64) -> Vec<u8> {
+  if !known || total == 0i64 {
+    return lit("-- ");
+  }
+  let mut p = 0i64;
+  if now < BAR_OFFT_MAX / 100i64 {
+    p = now * 100i64 / total;
+  } else if total / 100i64 > 0i64 {
+    p = now / (total / 100i64);
+  }
+  let mut text = padded_number(p, 3);
+  // curl's buffer holds 3 characters.
+  while text.len() > 3 {
+    let _last = text.pop();
+  }
+  return text;
+}
+
+impl ParallelMeter {
+  /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
+  pub fn start_try(self : &mut ParallelMeter, kept : i64) -> void {
+    self.current = true;
+    self.live = true;
+    self.dl_retry = kept;
+    self.dl_now = kept;
+    self.dl_total = 0i64;
+    self.ul_now = 0i64;
+    self.ul_total = 0i64;
+    self.added = self.added + 1i64;
+  }
+
+  /// The counts of the try as libcurl gives them to curl's `xferinfo_cb`, a total of -1 or 0
+  /// for one not known, and then the line when it is time.
+  pub fn counts(self : &mut ParallelMeter, dl_total : i64, dl_now : i64, ul_total : i64,
+  ul_now : i64) -> Vec<u8> {
+    if !self.live {
+      return Vec<u8>::new();
+    }
+    self.dl_total = 0i64;
+    if dl_total > 0i64 {
+      self.dl_total = add_capped(dl_total, self.dl_retry);
+    }
+    self.dl_now = add_capped(dl_now, self.dl_retry);
+    self.ul_total = 0i64;
+    if ul_total > 0i64 {
+      self.ul_total = ul_total;
+    }
+    self.ul_now = ul_now;
+    return self.line(false);
+  }
+
+  /// The try failed and the transfer goes again, as curl's `progress_reset_retry`.
+  pub fn retry(self : &mut ParallelMeter) -> void {
+    self.live = false;
+    self.dl_now = self.dl_retry;
+    self.ul_now = 0i64;
+    self.dl_total = 0i64;
+    self.ul_total = 0i64;
+    self.speed_index = 0;
+    self.wrapped = false;
+  }
+
+  /// The transfer ended, as curl's `progress_finalize`.
+  pub fn done(self : &mut ParallelMeter) -> void {
+    if !self.current {
+      return;
+    }
+    self.dl_done = add_capped(self.dl_done, self.dl_now);
+    self.ul_done = add_capped(self.ul_done, self.ul_now);
+    self.dl_total_done = add_capped(self.dl_total_done, self.dl_total);
+    self.ul_total_done = add_capped(self.ul_total_done, self.ul_total);
+    self.current = false;
+    self.live = false;
+  }
+
+  /// The last line, after all the transfers.
+  pub fn finish(self : &mut ParallelMeter) -> Vec<u8> {
+    let out = self.line(true);
+    self.shown = false;
+    return out;
+  }
+
+  /// curl's `progress_meter`: the head line the first time, and a line when `last` or when half
+  /// a second went since the last one.
+  fn line(self : &mut ParallelMeter, last : bool) -> Vec<u8> {
+    let mut out = Vec<u8>::new();
+    if !self.shown {
+      return out;
+    }
+    if !self.header {
+      self.header = true;
+      push_lit(&mut out, "DL% UL%  Dled  Uled  Xfers  Live Total     Current  Left    Speed\n");
+    }
+    let now_ms = self.start.elapsed().as_millis() as i64;
+    if !last && self.printed && now_ms - self.printed_ms <= 500i64 {
+      return out;
+    }
+    self.printed = true;
+    self.printed_ms = now_ms;
+    let mut all_dl_now = self.dl_done;
+    let mut all_ul_now = self.ul_done;
+    let mut all_dl_total = self.dl_total_done;
+    let mut all_ul_total = self.ul_total_done;
+    let mut dl_known = true;
+    let mut ul_known = true;
+    if self.current {
+      all_dl_now = add_capped(all_dl_now, self.dl_now);
+      all_ul_now = add_capped(all_ul_now, self.ul_now);
+      if self.dl_total == 0i64 {
+        dl_known = false;
+      } else {
+        all_dl_total = add_capped(all_dl_total, self.dl_total);
+      }
+      if self.ul_total == 0i64 {
+        ul_known = false;
+      } else {
+        all_ul_total = add_capped(all_ul_total, self.ul_total);
+      }
+    }
+    // The speed: the higher of download and upload, over the last 10 lines.
+    let at = self.speed_index;
+    self.speed_dl.set(at, all_dl_now);
+    self.speed_ul.set(at, all_ul_now);
+    self.speed_ms.set(at, now_ms);
+    self.speed_index = self.speed_index + 1;
+    if self.speed_index >= 10 {
+      self.wrapped = true;
+      self.speed_index = 0;
+    }
+    let mut delta_ms = now_ms;
+    let mut dl = all_dl_now;
+    let mut ul = all_ul_now;
+    if self.wrapped {
+      delta_ms = now_ms - self.speed_ms.get(self.speed_index);
+      dl = all_dl_now - self.speed_dl.get(self.speed_index);
+      ul = all_ul_now - self.speed_ul.get(self.speed_index);
+    }
+    if delta_ms == 0i64 {
+      delta_ms = 1i64;
+    }
+    let dls = ((dl as f64) / ((delta_ms as f64) / 1000.0)) as i64;
+    let uls = ((ul as f64) / ((delta_ms as f64) / 1000.0)) as i64;
+    let mut speed = dls;
+    if uls > dls {
+      speed = uls;
+    }
+    let mut time_total = time_text(0i64);
+    let mut time_left = time_text(0i64);
+    if dl_known && speed != 0i64 {
+      time_total = time_text(all_dl_total / speed);
+      time_left = time_text((all_dl_total - all_dl_now) / speed);
+    }
+    let mut live = 0i64;
+    if self.live && !last {
+      live = 1i64;
+    }
+    out.push(13u8);
+    append(&mut out, &padded_right(&meter_percent(dl_known, all_dl_now, all_dl_total), 3));
+    out.push(32u8);
+    append(&mut out, &padded_right(&meter_percent(ul_known, all_ul_now, all_ul_total), 3));
+    out.push(32u8);
+    append(&mut out, &max5(all_dl_now));
+    out.push(32u8);
+    append(&mut out, &max5(all_ul_now));
+    out.push(32u8);
+    append(&mut out, &padded_number(self.added, 5));
+    out.push(32u8);
+    append(&mut out, &padded_number(live, 5));
+    push_lit(&mut out, "  ");
+    append(&mut out, &time_total);
+    out.push(32u8);
+    append(&mut out, &time_text(now_ms / 1000i64));
+    out.push(32u8);
+    append(&mut out, &time_left);
+    out.push(32u8);
+    append(&mut out, &max5(speed));
+    out.push(32u8);
+    if last {
+      push_lit(&mut out, "    \n");
+    } else {
+      push_lit(&mut out, "     ");
+    }
+    return out;
   }
 }

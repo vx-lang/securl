@@ -28,8 +28,8 @@ You also need a C compiler and Perl. For a vxc built from source, set `VXC`, `VX
 
 | Tests | Passed |
 |---|---|
-| curl's HTTP tests, from curl 2f5c657 (`make test`) | 738 of 762 |
-| The ones that use only options securl has (`make test-supported`) | 666 of 667 |
+| curl's HTTP tests, from curl 2f5c657 (`make test`) | 740 of 762 |
+| The ones that use only options securl has (`make test-supported`) | 668 of 669 |
 | TLS, proxy and limit tests (`make test-tls`) | 313 of 313 |
 | HTTP/2 tests (`make test-h2`) | 32 of 32 |
 | Unit tests (`make unit`) | 16 of 16 |
@@ -52,6 +52,7 @@ You also need a C compiler and Perl. For a vxc built from source, set `VXC`, `VX
 ## Not done yet
 
 - HTTP/2 connection reuse, `Upgrade: h2c`, HTTP/2 through a proxy, and HTTP/3.
+- Transfers at the same time: `--parallel` runs them one after another.
 - The progress meter (the `-#` bar is done), `--interface`, the HAProxy protocol, and PKCS#12
   certificates.
 - `%{time_namelookup}` holds no DNS time: Vx's `std::net` resolves inside its connect.

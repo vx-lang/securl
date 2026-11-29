@@ -20,8 +20,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
-`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter` `--preproxy`,
-and `--proxy-service-name`
+`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter` `--preproxy` `-Z`
+`--parallel-max` `--parallel-immediate` `--parallel-max-host`, and `--proxy-service-name`
 `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl does not have).
 
 ## Notes
@@ -37,6 +37,8 @@ and `--proxy-service-name`
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.
 - **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
+- **`-Z`:** curl's meter and exit code of `--parallel`, but securl runs the transfers one after
+  another. So `--parallel-max` changes nothing, and `--fail-early` stops before the next one.
 - **`-#`:** curl's progress bar, byte for byte. curl hides it when the output goes to a
   terminal; securl cannot tell a terminal, so it shows it.
 - **`-z`:** takes a date. With a file name, securl drops the condition with a warning, because

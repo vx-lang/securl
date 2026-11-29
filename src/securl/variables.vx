@@ -230,10 +230,11 @@ fn number_at(t : &Vec<u8>, at : i32, end : &mut i32) -> Option<i64> {
   let mut i = at;
   let mut n = 0i64;
   while i < t.len() && is_digit(t.get(i)) {
-    if n > 922337203685477579i64 {
+    let d = (t.get(i) - 48u8) as i64;
+    if n > (9223372036854775807i64 - d) / 10i64 {
       return Option<i64>::None();
     }
-    n = n * 10i64 + ((t.get(i) - 48u8) as i64);
+    n = n * 10i64 + d;
     i = i + 1;
   }
   if i == at {

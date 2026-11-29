@@ -125,7 +125,8 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     err : root.stderr,
     err_file : Option<File>::None(),
     err_to_stdout : false,
-    bar : no_bar()
+    bar : no_bar(),
+    meter : no_meter()
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -1052,18 +1053,24 @@ groups : &Vec<Config>) -> i32 {
     writes_source : first.has_libcurl,
     source : new_source()
   };
+  // `--parallel`: curl's meter of all the transfers, on standard error.
+  if first.parallel && !first.no_progress_meter && !first.silent {
+    console.meter_start(new_meter());
+  }
   let mut code = 0;
   for cfg in groups.iter() {
     let before = session.transfers;
     let group_code = run_group(network, files, stdin, console, cfg, &mut session);
-    // A group whose transfers `--etag-save` skipped leaves the exit code as it was.
-    if session.transfers > before || group_code != 0 {
+    // A group whose transfers `--etag-save` skipped leaves the exit code as it was. With
+    // `--parallel`, the exit code is the one of the last transfer that failed.
+    if (session.transfers > before && !first.parallel) || group_code != 0 {
       code = group_code;
     }
     if group_code == FAILED_INIT || (cfg.fail_early && group_code != 0) {
       break;
     }
   }
+  console.meter_end();
   if first.has_libcurl {
     write_source(console, files, first, &mut session.source);
   }
@@ -1484,7 +1491,9 @@ session : &mut Session, fail_first : bool) -> i32 {
           query, other_kind, form_boundary, forms, session, first && fail_first, first, node,
           &url_text, uploads, &upload_name, &url_glob, &up_glob);
         first = false;
-        exit_code = step.code;
+        if step.code != 0 || !cfg.parallel {
+          exit_code = step.code;
+        }
         // `--fail-early`: the first transfer that fails ends the run.
         if step.stop || (cfg.fail_early && exit_code != 0) {
           return exit_code;
@@ -1772,8 +1781,9 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   let mut keep = false;
   // `-#`: curl's own progress bar, which goes on over the tries. curl does not draw it when
   // the output goes to a terminal, which securl cannot tell.
-  if cfg.progress_bar && !cfg.no_progress_meter && !cfg.silent {
-    console.bar_start(new_bar(cfg.columns, source_resume(files, cfg, &plan, uploads)));
+  let first_resume = source_resume(files, cfg, &plan, uploads);
+  if cfg.progress_bar && !cfg.no_progress_meter && !cfg.silent && !cfg.parallel {
+    console.bar_start(new_bar(cfg.columns, first_resume));
   }
   loop {
     info = new_info();
@@ -1787,8 +1797,20 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     let mut result = Result<i32, Failure>::Ok(0);
     if session.writes_source {
       add_upload_size(&mut session.source, upload_size);
-      add_perform(&mut session.source);
+      // curl writes no perform for the transfers of `--parallel`.
+      if !cfg.parallel {
+        add_perform(&mut session.source);
+      }
     }
+    // The meter of `--parallel` counts the bytes that `-C -` kept from the tries before.
+    let mut kept = 0i64;
+    if retries > 0 && cfg.resume_current && !uploads {
+      kept = source_resume(files, cfg, &plan, uploads) - first_resume;
+      if kept < 0i64 {
+        kept = 0i64;
+      }
+    }
+    console.meter_try(kept);
     if fail_first {
       info.url_effective = effective_url(&url_text, cfg.path_as_is);
       result = Result<i32, Failure>::Err(fail_lit(TOO_LARGE,
@@ -1831,6 +1853,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
           console.to_stderr(&message_lines("Note: ", &m, cfg.columns));
         }
         keep = state.bytes == 0i64;
+        console.meter_retry();
         let _slept = sleep(Duration::from_millis(wait as u64));
         continue;
       }
@@ -1839,6 +1862,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   }
   // After the error message of the transfer, as curl.
   console.bar_end();
+  console.meter_done();
   info.num_retries = retries;
   state.created = created;
   if code != 0 {

@@ -29,8 +29,9 @@ struct Console {
   err : Stderr,
   err_file : Option<File>,
   err_to_stdout : bool,
-  // `-#`: the progress bar of the transfer now.
+  // `-#`: the progress bar of the transfer now, and the meter of `--parallel`.
   bar : ProgressBar,
+  meter : ParallelMeter,
 }
 
 impl Console {
@@ -73,18 +74,58 @@ impl Console {
     self.bar = bar;
   }
 
-  /// The counts of the download for the progress bar: the length of the body, or -1, and the
-  /// bytes so far.
-  pub fn bar_download(self : &mut Console, total : i64, now : i64) -> void {
+  /// The counts of the download for the progress bar and the meter: the length of the body, or
+  /// -1, and the bytes so far.
+  pub fn progress_download(self : &mut Console, total : i64, now : i64) -> void {
     let text = self.bar.download(total, now);
+    if text.len() > 0 {
+      self.to_stderr(&text);
+    }
+    self.meter_counts();
+  }
+
+  /// The counts of the upload, as `progress_download`.
+  pub fn progress_upload(self : &mut Console, total : i64, now : i64) -> void {
+    let text = self.bar.upload(total, now);
+    if text.len() > 0 {
+      self.to_stderr(&text);
+    }
+    self.meter_counts();
+  }
+
+  /// The counts that the bar took, to the meter of `--parallel`.
+  fn meter_counts(self : &mut Console) -> void {
+    let text = self.meter.counts(self.bar.dl_total, self.bar.dl_now, self.bar.ul_total,
+      self.bar.ul_now);
     if text.len() > 0 {
       self.to_stderr(&text);
     }
   }
 
-  /// The counts of the upload for the progress bar, as `bar_download`.
-  pub fn bar_upload(self : &mut Console, total : i64, now : i64) -> void {
-    let text = self.bar.upload(total, now);
+  /// `--parallel`: draw `meter` for the transfers of the run.
+  pub fn meter_start(self : &mut Console, meter : ParallelMeter) -> void {
+    self.meter = meter;
+  }
+
+  /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
+  pub fn meter_try(self : &mut Console, kept : i64) -> void {
+    self.bar.forget_counts();
+    self.meter.start_try(kept);
+  }
+
+  /// The try failed, and the transfer goes again.
+  pub fn meter_retry(self : &mut Console) -> void {
+    self.meter.retry();
+  }
+
+  /// The transfer ended.
+  pub fn meter_done(self : &mut Console) -> void {
+    self.meter.done();
+  }
+
+  /// The last line of the meter, after all the transfers.
+  pub fn meter_end(self : &mut Console) -> void {
+    let text = self.meter.finish();
     if text.len() > 0 {
       self.to_stderr(&text);
     }
