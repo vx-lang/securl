@@ -55,7 +55,7 @@ fn header_json(headers : &Vec<Vec<u8>>, out : &mut Vec<u8>) -> void {
   let mut i = 0;
   while i < headers.len() {
     let line = headers.get_ref(i);
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 {
       let name = range_of(line, 0, colon);
       // Only the first header of a name writes the entry, with the values of all.
@@ -63,7 +63,7 @@ fn header_json(headers : &Vec<Vec<u8>>, out : &mut Vec<u8>) -> void {
       let mut k = 0;
       while k < i {
         let other = headers.get_ref(k);
-        let oc = find_byte(other, 58u8, 0);
+        let oc = index_of_byte(other, 58u8, 0);
         if oc > 0 && eq_nocase(&range_of(other, 0, oc), &name) {
           seen = true;
         }
@@ -80,7 +80,7 @@ fn header_json(headers : &Vec<Vec<u8>>, out : &mut Vec<u8>) -> void {
         let mut j = i;
         while j < headers.len() {
           let other = headers.get_ref(j);
-          let oc = find_byte(other, 58u8, 0);
+          let oc = index_of_byte(other, 58u8, 0);
           if oc > 0 && eq_nocase(&range_of(other, 0, oc), &name) {
             if values > 0 {
               out.push(44u8);
@@ -257,7 +257,7 @@ fn variable(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext, out :
     return true;
   }
   if eq_lit(name, "scheme") {
-    let colon = find_byte(&info.url_effective, 58u8, 0);
+    let colon = index_of_byte(&info.url_effective, 58u8, 0);
     if colon > 0 {
       append(out, &to_lower(&range_of(&info.url_effective, 0, colon)));
     }
@@ -317,7 +317,7 @@ fn values_of(lines : &Vec<Vec<u8>>, name : &Vec<u8>, all : bool, separator : &Ve
 out : &mut Vec<u8>) -> void {
   let mut found = 0;
   for line in lines.iter() {
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 && eq_nocase(&range_of(line, 0, colon), name) {
       if found > 0 {
         if !all {

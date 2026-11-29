@@ -221,7 +221,7 @@ etags : bool) -> Result<i32, Failure> {
   }
   let mut start = 0;
   while start < raw.len() {
-    let mut end = find_byte(raw, 10u8, start);
+    let mut end = index_of_byte(raw, 10u8, start);
     if end < 0 {
       end = raw.len() - 1;
     }
@@ -275,7 +275,7 @@ fn take_etag(console : &mut Console, sinks : &mut Sinks, line : &Vec<u8>) -> voi
 fn last_modified_of(headers : &Vec<Vec<u8>>) -> i64 {
   let mut t = 0i64;
   for line in headers.iter() {
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Last-Modified") {
       t = 0i64;
       match parse_date(&trim_blanks(&rest_from(line, colon + 1))) {
@@ -294,7 +294,7 @@ fn last_modified_of(headers : &Vec<Vec<u8>>) -> i64 {
 fn file_time_of(headers : &Vec<Vec<u8>>) -> Option<i64> {
   let mut found = Option<i64>::None;
   for line in headers.iter() {
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Last-Modified") {
       match parse_date(&trim_blanks(&rest_from(line, colon + 1))) {
         Option<i64>::Some(v) => {
@@ -314,7 +314,7 @@ fn verbose_lines(console : &mut Console, prefix : *const i8, bytes : &Vec<u8>) -
   let mut out = Vec<u8>::new();
   let mut start = 0;
   while start < bytes.len() {
-    let mut end = find_byte(bytes, 10u8, start);
+    let mut end = index_of_byte(bytes, 10u8, start);
     if end < 0 {
       end = bytes.len() - 1;
     }
@@ -328,7 +328,7 @@ fn verbose_lines(console : &mut Console, prefix : *const i8, bytes : &Vec<u8>) -
 /// The request as `-v` shows it. Over HTTP/2, curl ends the request line with `HTTP/2`, so
 /// the HTTP/1.1 text that `build_request` makes gets that version for the display.
 fn shown_request(request : &Vec<u8>, h2 : bool) -> Vec<u8> {
-  let line_end = find_byte(request, 13u8, 0);
+  let line_end = index_of_byte(request, 13u8, 0);
   if !h2 || line_end < 8 {
     return clone_bytes(request);
   }
@@ -349,7 +349,7 @@ fn verbose_info(console : &mut Console, text : &Vec<u8>) -> void {
 /// `host:port` with brackets around an IPv6 address.
 fn address_of(host : &Vec<u8>, port : i32) -> Vec<u8> {
   let mut out = Vec<u8>::new();
-  let v6 = find_byte(host, 58u8, 0) >= 0 && !(host.len() > 0 && host.get(0) == 91u8);
+  let v6 = index_of_byte(host, 58u8, 0) >= 0 && !(host.len() > 0 && host.get(0) == 91u8);
   if v6 {
     push_lit(&mut out, "[");
   }
@@ -525,7 +525,7 @@ fn resolve_rule(cfg : &Config, name : &Vec<u8>, port : i32) -> Result<Vec<u8>, F
     let any_host = eq_lit(f.get_ref(0), "*");
     if (any_host || eq_nocase(f.get_ref(0), &host)) && port_matches(f.get_ref(1), port) {
       let mut addr = clone_bytes(f.get_ref(2));
-      let comma = find_byte(&addr, 44u8, 0);
+      let comma = index_of_byte(&addr, 44u8, 0);
       if comma >= 0 {
         addr = range_of(&addr, 0, comma);
       }
@@ -779,8 +779,8 @@ fn read_to_close(c : &mut Conn, out : &mut Output, console : &mut Console, info 
 /// libcurl, so a CR that no LF follows is a bad chunk.
 fn trailer_line(t : &Vec<u8>) -> Result<Vec<u8>, Failure> {
   let mut line = trim_newline(t);
-  let nul = find_byte(&line, 0u8, 0);
-  let cr = find_byte(&line, 13u8, 0);
+  let nul = index_of_byte(&line, 0u8, 0);
+  let cr = index_of_byte(&line, 13u8, 0);
   if cr >= 0 && (nul < 0 || cr < nul) {
     return Result<Vec<u8>, Failure>::Err(fail_lit(RECV_ERROR,
       "Malformed encoding found in chunked-encoding"));
@@ -790,7 +790,7 @@ fn trailer_line(t : &Vec<u8>) -> Result<Vec<u8>, Failure> {
   if !line_is_clean(&line, &mut check) {
     return Result<Vec<u8>, Failure>::Err(fail_with(check.error_code, clone_bytes(&check.error)));
   }
-  if !is_blank(line.get(0)) && find_byte(&line, 58u8, 0) < 0 {
+  if !is_blank(line.get(0)) && index_of_byte(&line, 58u8, 0) < 0 {
     return Result<Vec<u8>, Failure>::Err(fail_lit(WEIRD_SERVER_REPLY, "Header without colon"));
   }
   return Result<Vec<u8>, Failure>::Ok(line);
@@ -1110,7 +1110,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // The challenges of a 401, and whether to send the request again with credentials.
   if head.status == 401 || head.status == 407 {
     for line in head.headers.iter() {
-      let colon = find_byte(line, 58u8, 0);
+      let colon = index_of_byte(line, 58u8, 0);
       if colon > 0 {
         let name = range_of(line, 0, colon);
         let value = trim_blanks(&rest_from(line, colon + 1));
@@ -1333,13 +1333,13 @@ fn cookie_host_of(headers : &Vec<Vec<u8>>, u : &Url, first_host : bool) -> Vec<u
           return clone_bytes(&u.host);
         }
         if v.get(0) == 91u8 {
-          let close = find_byte(&v, 93u8, 0);
+          let close = index_of_byte(&v, 93u8, 0);
           if close > 0 {
             return range_of(&v, 1, close);
           }
           return rest_from(&v, 1);
         }
-        let colon = find_byte(&v, 58u8, 0);
+        let colon = index_of_byte(&v, 58u8, 0);
         if colon >= 0 {
           return range_of(&v, 0, colon);
         }
@@ -1352,7 +1352,7 @@ fn cookie_host_of(headers : &Vec<Vec<u8>>, u : &Url, first_host : bool) -> Vec<u
 
 /// The path of a request target, without its query.
 fn path_of(target : &Vec<u8>) -> Vec<u8> {
-  let q = find_byte(target, 63u8, 0);
+  let q = index_of_byte(target, 63u8, 0);
   if q >= 0 {
     return range_of(target, 0, q);
   }
@@ -1372,7 +1372,7 @@ secure : bool, count : i32) -> i32 {
     flags = flags | COOKIE_SECURE;
   }
   for line in head.headers.iter() {
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Set-Cookie") && n < 50 {
       add_cookie(jar, &trim_blanks(&rest_from(line, colon + 1)), true, host, path, flags);
       n = n + 1;
@@ -1490,7 +1490,7 @@ fn tunnels(cfg : &Config, u : &Url, proxy : &Proxy, secure : bool) -> Result<boo
 /// `host:port`, with brackets around an IPv6 address.
 fn host_port_text(host : &Vec<u8>, port : i32) -> Vec<u8> {
   let mut m = Vec<u8>::new();
-  if find_byte(host, 58u8, 0) >= 0 {
+  if index_of_byte(host, 58u8, 0) >= 0 {
     push_lit(&mut m, "[");
     append(&mut m, host);
     push_lit(&mut m, "]");
@@ -1940,7 +1940,7 @@ fn http_error(status : i32) -> Failure {
 fn no_proxy_for(list : &Vec<u8>, host : &Vec<u8>) -> bool {
   let mut start = 0;
   while start < list.len() {
-    let mut end = find_byte(list, 44u8, start);
+    let mut end = index_of_byte(list, 44u8, start);
     if end < 0 {
       end = list.len();
     }
@@ -2158,15 +2158,15 @@ fn proxy_syntax_failure(given : &Vec<u8>, f : &Failure) -> Failure {
 /// Whether the authority of the URL `text` gives a port.
 fn has_port_in(text : &Vec<u8>) -> bool {
   let start = find_seq(text, &lit("://"), 0) + 3;
-  let mut end = find_byte(text, 47u8, start);
+  let mut end = index_of_byte(text, 47u8, start);
   if end < 0 {
     end = text.len();
   }
   let authority = range_of(text, start, end);
   let at = rfind_byte(&authority, 64u8);
   let host_port = rest_from(&authority, at + 1);
-  let close = find_byte(&host_port, 93u8, 0);
-  return find_byte(&host_port, 58u8, close + 1) >= 0;
+  let close = index_of_byte(&host_port, 93u8, 0);
+  return index_of_byte(&host_port, 58u8, close + 1) >= 0;
 }
 
 // libcurl's DYN_HTTP_REQUEST: the size of the buffer of a request head.
@@ -2180,7 +2180,7 @@ fn connect_closes(head : &ResponseHead) -> bool {
     return true;
   }
   for line in head.headers.iter() {
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Connection")
         && find_seq(&to_lower(&rest_from(line, colon + 1)), &lit("close"), 0) >= 0 {
       return true;
@@ -2231,7 +2231,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     if cfg.verbose && head.status >= 200 && head.status < 300 {
       // A client must ignore the framing headers of a 2xx reply to CONNECT (RFC 9110).
       for line in head.headers.iter() {
-        let colon = find_byte(line, 58u8, 0);
+        let colon = index_of_byte(line, 58u8, 0);
         if colon > 0 {
           let name = range_of(line, 0, colon);
           if eq_lit_nocase(&name, "Content-Length") || eq_lit_nocase(&name, "Transfer-Encoding") {
@@ -2257,7 +2257,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     let close = connect_closes(&head);
     if head.status == 407 {
       for line in head.headers.iter() {
-        let colon = find_byte(line, 58u8, 0);
+        let colon = index_of_byte(line, 58u8, 0);
         if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Proxy-Authenticate") {
           take_challenge(&trim_blanks(&rest_from(line, colon + 1)), &mut auth.proxy,
             &mut auth.proxy_digest, &proxy.url, &mut auth.problem);
@@ -2530,7 +2530,7 @@ console : &mut Console, info : &mut TransferInfo, trailers : &mut Vec<u8>) -> Re
 fn content_encodings(head : &ResponseHead) -> Vec<u8> {
   let mut out = Vec<u8>::new();
   for h in head.headers.iter() {
-    let colon = find_byte(h, 58u8, 0);
+    let colon = index_of_byte(h, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&trim_blanks(&range_of(h, 0, colon)), "Content-Encoding") {
       if out.len() > 0 {
         push_lit(&mut out, ",");
@@ -2726,16 +2726,16 @@ fn file_name_of(v : &Vec<u8>, stop : u8) -> Option<Vec<u8>> {
       end_byte = p.get(0);
       p = rest_from(&p, 1);
     }
-    let q = find_byte(&p, end_byte, 0);
+    let q = index_of_byte(&p, end_byte, 0);
     if q >= 0 {
       p = range_of(&p, 0, q);
     }
   } else {
-    let q = find_byte(&p, 63u8, 0);
+    let q = index_of_byte(&p, 63u8, 0);
     if q >= 0 {
       p = range_of(&p, 0, q);
     }
-    let h = find_byte(&p, 35u8, 0);
+    let h = index_of_byte(&p, 35u8, 0);
     if h >= 0 {
       p = range_of(&p, 0, h);
     }
@@ -2748,11 +2748,11 @@ fn file_name_of(v : &Vec<u8>, stop : u8) -> Option<Vec<u8>> {
   if back >= 0 {
     p = rest_from(&p, back + 1);
   }
-  let cr = find_byte(&p, 13u8, 0);
+  let cr = index_of_byte(&p, 13u8, 0);
   if cr >= 0 {
     p = range_of(&p, 0, cr);
   }
-  let lf = find_byte(&p, 10u8, 0);
+  let lf = index_of_byte(&p, 10u8, 0);
   if lf >= 0 {
     p = range_of(&p, 0, lf);
   }

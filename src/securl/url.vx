@@ -151,7 +151,7 @@ pub fn remove_dot_segments(path : &Vec<u8>) -> Vec<u8> {
   let mut start = 1;
   let mut done = false;
   while !done {
-    let mut end = find_byte(path, 47u8, start);
+    let mut end = index_of_byte(path, 47u8, start);
     let last = end < 0;
     if last {
       end = path.len();
@@ -188,7 +188,7 @@ pub fn remove_dot_segments(path : &Vec<u8>) -> Vec<u8> {
 
 /// `path` with its dot segments removed. The query, after `?`, stays as it is.
 fn normalize_path(path : &Vec<u8>) -> Vec<u8> {
-  let q = find_byte(path, 63u8, 0);
+  let q = index_of_byte(path, 63u8, 0);
   if q < 0 {
     return remove_dot_segments(path);
   }
@@ -200,7 +200,7 @@ fn normalize_path(path : &Vec<u8>) -> Vec<u8> {
 /// Parse `text` as curl does. A URL with no scheme gets one that curl guesses from the host
 /// name, which is `http` for most names. `path_as_is` keeps `.` and `..` segments.
 pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
-  let mut end = find_byte(text, 35u8, 0);
+  let mut end = index_of_byte(text, 35u8, 0);
   if end < 0 {
     end = text.len();
   }
@@ -231,12 +231,12 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   let mut password = Vec<u8>::new();
   let mut host_port = clone_bytes(&authority);
   // As libcurl's `parse_hostname_login`: the user and the password end at the first `@`.
-  let at = find_byte(&authority, 64u8, 0);
+  let at = index_of_byte(&authority, 64u8, 0);
   if at >= 0 {
     let info = range_of(&authority, 0, at);
     host_port = rest_from(&authority, at + 1);
     has_user = true;
-    let colon = find_byte(&info, 58u8, 0);
+    let colon = index_of_byte(&info, 58u8, 0);
     if colon >= 0 {
       user = percent_decode(&range_of(&info, 0, colon));
       password = percent_decode(&rest_from(&info, colon + 1));
@@ -252,7 +252,7 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   let mut port_text = Vec<u8>::new();
   let mut has_port = false;
   if host_port.len() > 0 && host_port.get(0) == 91u8 {
-    let close = find_byte(&host_port, 93u8, 0);
+    let close = index_of_byte(&host_port, 93u8, 0);
     if close < 0 {
       return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT,
         "URL rejected: Bad IPv6 address"));
@@ -277,7 +277,7 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     }
   } else {
     // As libcurl's `parse_port`: the port starts at the first `:`.
-    let colon = find_byte(&host_port, 58u8, 0);
+    let colon = index_of_byte(&host_port, 58u8, 0);
     if colon >= 0 {
       host = range_of(&host_port, 0, colon);
       port_text = rest_from(&host_port, colon + 1);
@@ -355,7 +355,7 @@ fn valid_host_name(host : &Vec<u8>) -> bool {
   }
   let bad = lit("/:#?!@{}[]\\$'\"^`*<>=;,+&()%|");
   for b in host.iter() {
-    if *b <= 32u8 || *b == 127u8 || find_byte(&bad, *b, 0) >= 0 {
+    if *b <= 32u8 || *b == 127u8 || index_of_byte(&bad, *b, 0) >= 0 {
       return false;
     }
   }
@@ -467,12 +467,12 @@ pub fn resolve_location(base : &Url, location : &Vec<u8>) -> Result<Url, Failure
     append(&mut whole, &loc);
     return parse_url(&whole, false);
   }
-  let hash = find_byte(&loc, 35u8, 0);
+  let hash = index_of_byte(&loc, 35u8, 0);
   if hash >= 0 {
     loc = range_of(&loc, 0, hash);
   }
   let mut next = clone_url(base);
-  let q = find_byte(&base.path, 63u8, 0);
+  let q = index_of_byte(&base.path, 63u8, 0);
   let mut base_path = clone_bytes(&base.path);
   if q >= 0 {
     base_path = range_of(&base.path, 0, q);
@@ -562,7 +562,7 @@ pub fn url_text_without_login(u : &Url) -> Vec<u8> {
 /// in `/`.
 pub fn remote_file_name(u : &Url) -> Vec<u8> {
   let mut path = clone_bytes(&u.path);
-  let q = find_byte(&path, 63u8, 0);
+  let q = index_of_byte(&path, 63u8, 0);
   if q >= 0 {
     path = range_of(&path, 0, q);
   }

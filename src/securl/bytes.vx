@@ -142,7 +142,7 @@ pub fn starts_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
 }
 
 /// The index of the first `b` in `a` at or after `from`, or -1.
-pub fn find_byte(a : &Vec<u8>, b : u8, from : i32) -> i32 {
+pub fn index_of_byte(a : &Vec<u8>, b : u8, from : i32) -> i32 {
   let mut i = from;
   while i < a.len() {
     if a.get(i) == b {

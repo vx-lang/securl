@@ -63,7 +63,7 @@ pub fn netrc_text(bytes : &Vec<u8>) -> Result<Vec<u8>, i32> {
   let mut out = Vec<u8>::new();
   let mut start = 0;
   loop {
-    let mut end = find_byte(bytes, 10u8, start);
+    let mut end = index_of_byte(bytes, 10u8, start);
     let last = end < 0;
     if last {
       end = bytes.len();

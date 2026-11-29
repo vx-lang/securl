@@ -45,8 +45,8 @@ struct CustomHeader {
 
 /// Split a `-H` header as libcurl's `Curl_dynhds_add_slist` does.
 pub fn split_header(line : &Vec<u8>) -> CustomHeader {
-  let colon = find_byte(line, 58u8, 0);
-  let semi = find_byte(line, 59u8, 0);
+  let colon = index_of_byte(line, 58u8, 0);
+  let semi = index_of_byte(line, 59u8, 0);
   // `name;` with nothing after the `;` and no `:` in the name sends an empty header.
   if semi >= 0 && semi == line.len() - 1 && (colon < 0 || colon > semi) {
     return CustomHeader {
@@ -69,11 +69,11 @@ pub fn split_header(line : &Vec<u8>) -> CustomHeader {
     };
   }
   let mut value = rest_from(line, colon + 1);
-  let nl = find_byte(&value, 13u8, 0);
+  let nl = index_of_byte(&value, 13u8, 0);
   if nl >= 0 {
     value = range_of(&value, 0, nl);
   }
-  let lf = find_byte(&value, 10u8, 0);
+  let lf = index_of_byte(&value, 10u8, 0);
   if lf >= 0 {
     value = range_of(&value, 0, lf);
   }
@@ -294,7 +294,7 @@ pub fn build_request(u : &Url, info : &RequestInfo) -> Vec<u8> {
       if !custom_host && !h.ignored && eq_lit_nocase(&h.name, "Host") {
         custom_host = true;
         if !h.remove {
-          let colon = find_byte(line, 58u8, 0);
+          let colon = index_of_byte(line, 58u8, 0);
           if colon >= 0 {
             push_lit(&mut out, "Host:");
             append_range(&mut out, line, colon + 1, line.len());
@@ -321,7 +321,7 @@ pub fn build_request(u : &Url, info : &RequestInfo) -> Vec<u8> {
   if info.has_range {
     // curl adds the `-` of an open range, so `-r 4` asks for byte 4 to the end.
     let mut range = clone_bytes(&info.range);
-    if find_byte(&range, 45u8, 0) < 0 {
+    if index_of_byte(&range, 45u8, 0) < 0 {
       range.push(45u8);
     }
     let uploads = info.kind == REQ_POST || info.kind == REQ_PUT;
@@ -595,12 +595,12 @@ fn set_error(head : &mut ResponseHead, code : i32, message : Vec<u8>) -> void {
 /// no NUL byte, as libcurl's `Curl_verify_header` checks each line of a head and each trailer.
 /// Else it sets the error of `head`.
 pub fn line_is_clean(line : &Vec<u8>, head : &mut ResponseHead) -> bool {
-  let nul = find_byte(line, 0u8, 0);
+  let nul = index_of_byte(line, 0u8, 0);
   let mut limit = line.len();
   if nul >= 0 {
     limit = nul;
   }
-  let cr = find_byte(&range_of(line, 0, limit), 13u8, 0);
+  let cr = index_of_byte(&range_of(line, 0, limit), 13u8, 0);
   if cr >= 0 && cr < line.len() - 2 {
     set_error(head, WEIRD_SERVER_REPLY, lit("Carriage return found in header"));
     return false;
@@ -696,7 +696,7 @@ fn parse_transfer_encoding(value : &Vec<u8>, raw : bool, head : &mut ResponseHea
   head.has_transfer_encoding = true;
   let mut start = 0;
   while start < value.len() {
-    let mut end = find_byte(value, 44u8, start);
+    let mut end = index_of_byte(value, 44u8, start);
     if end < 0 {
       end = value.len();
     }
@@ -769,7 +769,7 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
   }
   let t = trim_newline(line);
   let folded = index > 2 && t.len() > 0 && is_blank(t.get(0));
-  let colon = find_byte(&t, 58u8, 0);
+  let colon = index_of_byte(&t, 58u8, 0);
   if colon < 0 && !folded {
     set_error(head, WEIRD_SERVER_REPLY, lit("Header without colon"));
     return;
@@ -790,7 +790,7 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
     // curl takes a list such as `6, 6` when all values are the same, as browsers do.
     let mut start = 0;
     while start <= value.len() {
-      let mut end = find_byte(&value, 44u8, start);
+      let mut end = index_of_byte(&value, 44u8, start);
       if end < 0 {
         end = value.len();
       }

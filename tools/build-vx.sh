@@ -4,7 +4,7 @@
 # tools/install-vx.sh. securl needs this while it uses a part of Vx that no release has yet.
 # It needs git, Rust, patchelf, and LLVM 22 with MLIR from apt.llvm.org (llvm-config-22).
 #
-#   tools/build-vx.sh 14d43f8ad902e61b7cd52c8b52f45d127d59baa3 ~/vx
+#   tools/build-vx.sh 7a04dd3eaef0aad7cf9e8d35b9bdc74505eb19e1 ~/vx
 set -euo pipefail
 commit=$1
 dir=$2

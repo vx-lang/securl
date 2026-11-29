@@ -9,7 +9,7 @@
 #   make test-h2    the HTTP/2 tests against a local server (needs python3 and the h2 package)
 #   make fuzz       run the libFuzzer targets of tests/fuzz (needs clang with libFuzzer)
 #
-# securl builds with Vx at commit 14d43f8, which tools/build-vx.sh builds (README.md). The
+# securl builds with Vx at commit 7a04dd3, which tools/build-vx.sh builds (README.md). The
 # defaults below find a Vx that Vx's installer put in ~/.vx. Put the settings of your machine in
 # config.mk, which git ignores. For example:
 #

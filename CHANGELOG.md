@@ -21,7 +21,7 @@
 - **`--preproxy`:** a SOCKS proxy before the HTTP proxy, as in curl.
 - **`--parallel`:** curl's meter and exit code, with the transfers one after another.
 - **Files:** `-R`, `--create-dirs`, and `-z` with a file. These need Vx after v0.0.6.
-- **Build:** Vx at commit 14d43f8, built by `tools/build-vx.sh`, as no Vx release has `std::fs`
+- **Build:** Vx at commit 7a04dd3, built by `tools/build-vx.sh`, as no Vx release has `std::fs`
   times yet. CI builds it once for each commit and keeps it in its cache.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.

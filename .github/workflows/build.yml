@@ -9,7 +9,7 @@ on:
   push:
   pull_request:
 env:
-  VX_COMMIT: 14d43f8ad902e61b7cd52c8b52f45d127d59baa3
+  VX_COMMIT: 7a04dd3eaef0aad7cf9e8d35b9bdc74505eb19e1
   RUST_VERSION: 1.98.1
   CURL_COMMIT: 2f5c65743b4af7f8cc0bd0305740237bd054774c
 jobs:

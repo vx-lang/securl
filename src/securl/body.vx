@@ -18,11 +18,11 @@ pub fn data_file_name(part : &DataPart) -> Option<Vec<u8>> {
   }
   if part.kind == DATA_URLENCODE {
     // `name@file` and `@file` read a file, unless an `=` comes first.
-    let eq_at = find_byte(t, 61u8, 0);
+    let eq_at = index_of_byte(t, 61u8, 0);
     if eq_at >= 0 {
       return Option<Vec<u8>>::None();
     }
-    let at = find_byte(t, 64u8, 0);
+    let at = index_of_byte(t, 64u8, 0);
     if at < 0 {
       return Option<Vec<u8>>::None();
     }
@@ -39,9 +39,9 @@ pub fn data_file_name(part : &DataPart) -> Option<Vec<u8>> {
 fn part_bytes(part : &DataPart, content : &Vec<u8>, reads_file : bool) -> Vec<u8> {
   let t = &part.text;
   if part.kind == DATA_URLENCODE {
-    let mut name_end = find_byte(t, 61u8, 0);
+    let mut name_end = index_of_byte(t, 61u8, 0);
     if name_end < 0 {
-      name_end = find_byte(t, 64u8, 0);
+      name_end = index_of_byte(t, 64u8, 0);
     }
     let mut value = clone_bytes(t);
     if reads_file {

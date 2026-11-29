@@ -173,8 +173,8 @@ pub fn parse_glob(text : &Vec<u8>) -> Result<Glob, GlobError> {
     count : 1i64,
     started : false
   };
-  if find_byte(text, 123u8, 0) < 0 && find_byte(text, 125u8, 0) < 0
-     && find_byte(text, 91u8, 0) < 0 && find_byte(text, 93u8, 0) < 0 {
+  if index_of_byte(text, 123u8, 0) < 0 && index_of_byte(text, 125u8, 0) < 0
+     && index_of_byte(text, 91u8, 0) < 0 && index_of_byte(text, 93u8, 0) < 0 {
     g.literal = true;
     return Result<Glob, GlobError>::Ok(g);
   }
@@ -236,7 +236,7 @@ pub fn parse_glob(text : &Vec<u8>) -> Result<Glob, GlobError> {
       let mut has_name = false;
       let mut name = Vec<u8>::new();
       if at < text.len() && text.get(at) == 60u8 {
-        let close = find_byte(text, 62u8, at + 1);
+        let close = index_of_byte(text, 62u8, at + 1);
         if close > at + 1 && close - at - 1 <= MAX_GLOB_NAME {
           has_name = true;
           name = range_of(text, at + 1, close);
@@ -282,13 +282,13 @@ fn add_pattern(g : &mut Glob, p : Pattern, pos : i32) -> Result<i32, GlobError> 
 
 /// The length of the IPv6 address in brackets at `at` of `text`, with its brackets, or 0.
 fn ipv6_length(text : &Vec<u8>, at : i32) -> i32 {
-  let close = find_byte(text, 93u8, at);
+  let close = index_of_byte(text, 93u8, at);
   if close < 0 || close - at + 1 >= 128 {
     return 0;
   }
   let mut inside = range_of(text, at + 1, close);
   // A zone, as in `[fe80::1%25eth0]`.
-  let zone = find_byte(&inside, 37u8, 0);
+  let zone = index_of_byte(&inside, 37u8, 0);
   if zone >= 0 {
     inside = range_of(&inside, 0, zone);
   }
@@ -626,7 +626,7 @@ pub fn glob_output(name : &Vec<u8>, url : &Glob, has_upload : bool, upload : &Gl
       }
     } else {
       if c == 35u8 && at + 1 < name.len() && name.get(at + 1) == 60u8 {
-        let close = find_byte(name, 62u8, at + 2);
+        let close = index_of_byte(name, 62u8, at + 2);
         if close > at + 2 && close - at - 2 <= MAX_GLOB_NAME {
           let wanted = range_of(name, at + 2, close);
           let mut i = find_name(url, &wanted);

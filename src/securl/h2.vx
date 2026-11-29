@@ -242,7 +242,7 @@ fn error_name(code : i64) -> Vec<u8> {
   let mut start = 0;
   let mut i = 0i64;
   while start < names.len() {
-    let mut end = find_byte(&names, 32u8, start);
+    let mut end = index_of_byte(&names, 32u8, start);
     if end < 0 {
       end = names.len();
     }
@@ -414,7 +414,7 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
   let mut lines = Vec<Vec<u8>>::new();
   let mut start = 0;
   while start < request.len() {
-    let mut end = find_byte(request, 10u8, start);
+    let mut end = index_of_byte(request, 10u8, start);
     if end < 0 {
       end = request.len();
     }
@@ -425,13 +425,13 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
     start = end + 1;
   }
   let first = lines.get_ref(0);
-  let sp1 = find_byte(first, 32u8, 0);
+  let sp1 = index_of_byte(first, 32u8, 0);
   let sp2 = rfind_byte(first, 32u8);
   let mut authority = Vec<u8>::new();
   let mut i = 1;
   while i < lines.len() {
     let line = lines.get_ref(i);
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Host") {
       authority = trim_blanks(&rest_from(line, colon + 1));
     }
@@ -457,7 +457,7 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
   i = 1;
   while i < lines.len() {
     let line = lines.get_ref(i);
-    let colon = find_byte(line, 58u8, 0);
+    let colon = index_of_byte(line, 58u8, 0);
     if colon > 0 {
       let name = to_lower(&trim_blanks(&range_of(line, 0, colon)));
       let value = trim_blanks(&rest_from(line, colon + 1));

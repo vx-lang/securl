@@ -491,7 +491,7 @@ stdin : &mut Stdin, console : &mut Console, columns : i32) -> bool {
   };
   let mut start = 0;
   while start < text.len() {
-    let mut end = find_byte(&text, 10u8, start);
+    let mut end = index_of_byte(&text, 10u8, start);
     if end < 0 {
       end = text.len();
     }
@@ -1017,7 +1017,7 @@ fn upload_url(url_text : &Vec<u8>, file_name : &Vec<u8>) -> Vec<u8> {
   let slash = rfind_byte(file_name, 47u8);
   let base = url_encode(&rest_from(file_name, slash + 1));
   let scheme_end = find_seq(url_text, &lit("://"), 0);
-  let path_start = find_byte(url_text, 47u8, scheme_end + 3);
+  let path_start = index_of_byte(url_text, 47u8, scheme_end + 3);
   if scheme_end >= 0 && path_start < 0 {
     push_lit(&mut out, "/");
     append(&mut out, &base);
@@ -1944,7 +1944,7 @@ request_body : &Vec<u8>, query : &Vec<u8>) -> Vec<u8> {
   }
   let get_data = cfg.get_data && cfg.data.len() > 0;
   if get_data || cfg.queries.len() > 0 {
-    if find_byte(&url_text, 63u8, 0) >= 0 {
+    if index_of_byte(&url_text, 63u8, 0) >= 0 {
       url_text.push(38u8);
     } else {
       url_text.push(63u8);
