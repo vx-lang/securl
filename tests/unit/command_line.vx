@@ -107,6 +107,29 @@ fn main() -> i32 {
   assert(eq_lit(&error_of(&words("--keepalive-time", "", "a", "b", "c")),
     "option --keepalive-time: expected a proper numerical parameter"), "no number");
 
+  // `--local-port` as curl's parse_localport: N, or N-M with one blank on each side of the
+  // dash. 0 turns it off.
+  let lp = parsed(&words("--local-port", "4000 - 4010", "--interface", "host!h", "-s"));
+  assert(lp.local_port == 4000 && lp.local_port_range == 11 && lp.has_bind_interface
+    && eq_lit(&lp.bind_interface, "host!h"), "a range of ports, and --interface");
+  let lq = parsed(&words("--local-port", "4000", "--haproxy-clientip", "1.2.3.4", "-s"));
+  assert(lq.local_port == 4000 && lq.local_port_range == 1 && lq.has_haproxy_clientip
+    && eq_lit(&lq.haproxy_clientip, "1.2.3.4") && !lq.haproxy_protocol, "one port");
+  let lr = parsed(&words("--haproxy-protocol", "--local-port", "0", "-s", "-s"));
+  assert(lr.haproxy_protocol && lr.local_port == 0, "port 0, and --haproxy-protocol");
+  assert(eq_lit(&error_of(&words("--local-port", "5-3", "a", "b", "c")),
+    "option --local-port: is badly used here"), "a range that ends before it starts");
+  assert(eq_lit(&error_of(&words("--local-port", "70000", "a", "b", "c")),
+    "option --local-port: is badly used here"), "a port too large");
+  assert(eq_lit(&error_of(&words("--local-port", "5-", "a", "b", "c")),
+    "option --local-port: is badly used here"), "a range with no end");
+  assert(eq_lit(&error_of(&words("--local-port", "4000 -  4010", "a", "b", "c")),
+    "option --local-port: is badly used here"), "two blanks after the dash");
+  assert(eq_lit(&error_of(&words("--local-port", "", "a", "b", "c")),
+    "option --local-port: is badly used here"), "no port");
+  assert(eq_lit(&error_of(&words("--interface", "", "a", "b", "c")),
+    "option --interface: blank argument where content is expected"), "a blank --interface");
+
   // `--name=value`, as in curl. A boolean option ignores its value.
   let g = parsed(&words("--max-filesize=2k", "--max-time=1.5", "--location=no", "-s", "http://h/"));
   assert(g.max_filesize == 2048i64 && g.max_time_ms == 1500i64, "a value after =");

@@ -52,6 +52,8 @@ const LOGIN_DENIED : i32 = 67;
 const FILESIZE_EXCEEDED : i32 = 63;
 const RANGE_ERROR : i32 = 33;
 const BAD_FUNCTION_ARGUMENT : i32 = 43;
+// `--interface` or `--local-port` could not bind the socket.
+const INTERFACE_FAILED : i32 = 45;
 const UPLOAD_FAILED : i32 = 25;
 const TOO_LARGE : i32 = 100;
 const PROXY_ERROR : i32 = 97;

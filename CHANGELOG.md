@@ -21,8 +21,12 @@
 - **`--preproxy`:** a SOCKS proxy before the HTTP proxy, as in curl.
 - **`--parallel`:** curl's meter and exit code, with the transfers one after another.
 - **Files:** `-R`, `--create-dirs`, and `-z` with a file. These need Vx after v0.0.6.
-- **Build:** Vx at commit 7a04dd3, built by `tools/build-vx.sh`, as no Vx release has `std::fs`
-  times yet. CI builds it once for each commit and keeps it in its cache.
+- **Local end:** `--interface`, `--local-port`, `%{local_ip}` and `%{local_port}`, with Vx's new
+  `std::net`. `%{remote_ip}` is now the address of the peer, not its name.
+- **PROXY protocol:** `--haproxy-protocol` and `--haproxy-clientip`, after any proxy and before
+  TLS.
+- **Build:** Vx at commit 7a04dd3, built by `tools/build-vx.sh`, as no Vx release has its new
+  `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

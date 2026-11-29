@@ -21,7 +21,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
 `--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter` `--preproxy` `-Z`
-`--parallel-max` `--parallel-immediate` `--parallel-max-host` `-R` `--create-dirs`, and
+`--parallel-max` `--parallel-immediate` `--parallel-max-host` `-R` `--create-dirs` `--interface`
+`--local-port` `--haproxy-protocol` `--haproxy-clientip`, and
 `--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
 does not have).
 
@@ -50,5 +51,9 @@ does not have).
   `trim`, `json`, `url`, `b64` and `64dec` in `{{NAME:...}}`.
 - **Proxies:** `-x`, the proxy variables of the environment, `--noproxy`, and SOCKS 4, 4a, 5
   and 5h, also over a Unix-domain socket. `--preproxy` is a SOCKS proxy before the HTTP proxy.
+- **`--interface`:** a host name or an address. securl cannot read the addresses of an
+  interface, so `if!NAME` fails with exit 45, and a plain `NAME` counts as a host name.
+- **`localhost`:** securl connects to the addresses that the system gives the name. curl
+  always tries `::1` first.
 
 securl accepts all of the top 20 options of the 2025 curl user survey.

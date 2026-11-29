@@ -536,6 +536,12 @@ forms : &Vec<FormPart>) -> bool {
   if cfg.has_proxy_service_name {
     set_str(src, "CURLOPT_PROXY_SERVICE_NAME", &cfg.proxy_service_name);
   }
+  if cfg.haproxy_protocol {
+    set_long(src, "CURLOPT_HAPROXYPROTOCOL", 1i64);
+  }
+  if cfg.has_haproxy_clientip {
+    set_str(src, "CURLOPT_HAPROXY_CLIENT_IP", &cfg.haproxy_clientip);
+  }
 
   // The credentials and the headers.
   if cfg.has_bearer {
@@ -719,6 +725,9 @@ forms : &Vec<FormPart>) -> bool {
   }
 
   // The network.
+  if cfg.has_bind_interface {
+    set_str(src, "CURLOPT_INTERFACE", &cfg.bind_interface);
+  }
   set_long(src, "CURLOPT_CONNECTTIMEOUT_MS", cfg.connect_timeout_ms);
   set_offt(src, "CURLOPT_MAXFILESIZE_LARGE", cfg.max_filesize);
   if cfg.ip_version == 4 {
@@ -730,6 +739,10 @@ forms : &Vec<FormPart>) -> bool {
     set_str(src, "CURLOPT_SERVICE_NAME", &cfg.service_name);
   }
   set_flag(src, "CURLOPT_IGNORE_CONTENT_LENGTH", cfg.ignore_content_length);
+  if cfg.local_port != 0 {
+    set_long(src, "CURLOPT_LOCALPORT", cfg.local_port as i64);
+    set_long(src, "CURLOPT_LOCALPORTRANGE", cfg.local_port_range as i64);
+  }
   if !cfg.tcp_nodelay {
     set_long_default(src, "CURLOPT_TCP_NODELAY", 0i64, 1i64);
   }

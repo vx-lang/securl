@@ -32,8 +32,12 @@ struct Conn {
   send_limit : RateLimit,
   // curl's number of the connection, for `-v`.
   id : i32,
-  // The address and port of the peer, for `%{remote_ip}` and `%{remote_port}`.
+  // The two ends of the connection as `ip:port`, for `%{local_ip}`, `%{remote_ip}` and
+  // `--haproxy-protocol`. Over a Unix-domain socket, the local end is empty.
   remote_address : Vec<u8>,
+  local_address : Vec<u8>,
+  // The connection goes over a Unix-domain socket.
+  unix : bool,
   // An earlier request used the connection, which then waited in the pool (securl::pool).
   reused : bool,
   // The HTTP version of the last response on the connection (10 or 11), or 0. After HTTP/1.0,
@@ -91,7 +95,35 @@ struct SocketOptions {
   idle : i32,
   interval : i32,
   count : i32,
+  // The local end of `--interface` and `--local-port`.
+  bind : LocalBind,
 }
+
+/// Where `--interface` and `--local-port` bind the socket before the connect, as libcurl's
+/// `bindlocal` does.
+struct LocalBind {
+  // Bind at all.
+  used : bool,
+  // The IP addresses to bind to, each tried in turn, while the address of the server has none
+  // of its family. Empty when the address of `--interface` could not be found.
+  hosts : Vec<Vec<u8>>,
+  // The first port, or 0 for any, and how many ports from it to try while the bind fails.
+  port : i32,
+  range : i32,
+}
+
+/// No bind: the system chooses the local end.
+pub fn no_bind() -> LocalBind {
+  return LocalBind {
+    used : false,
+    hosts : Vec<Vec<u8>>::new(),
+    port : 0,
+    range : 1
+  };
+}
+
+/// What `connect_from` gives when the server has no address of the family of the local one.
+const BIND_FAMILY_ERRNO : i32 = 97;
 
 /// Connect to `address`, written as `host:port`, and give up at `deadline`.
 pub fn connect_by(network : &Network, address : &String, deadline : Instant)
@@ -105,6 +137,109 @@ pub fn connect_by(network : &Network, address : &String, deadline : Instant)
   return within(deadline - Instant::now(), || -> Result<TcpStream, NetError> {
     return TcpStream::connect(network, address);
   });
+}
+
+/// `TcpStream::connect_from`, which gives up at `deadline`.
+fn connect_from_by(network : &Network, address : &String, local : &String, deadline : Instant)
+-> Result<TcpStream, NetError> {
+  if deadline == Instant::never() {
+    return TcpStream::connect_from(network, address, local);
+  }
+  if past_deadline(deadline) {
+    return Result<TcpStream, NetError>::Err(NetError::Cancelled);
+  }
+  return within(deadline - Instant::now(), || -> Result<TcpStream, NetError> {
+    return TcpStream::connect_from(network, address, local);
+  });
+}
+
+/// `ip:port`, with the IPv6 address `ip` in brackets.
+fn local_text(ip : &Vec<u8>, port : i32) -> Option<String> {
+  let mut text = Vec<u8>::new();
+  if index_of_byte(ip, 58u8, 0) >= 0 {
+    push_lit(&mut text, "[");
+    append(&mut text, ip);
+    push_lit(&mut text, "]");
+  } else {
+    append(&mut text, ip);
+  }
+  push_lit(&mut text, ":");
+  push_u64(&mut text, port as u64);
+  return to_string(&text);
+}
+
+/// Connect to `address` from the local end of `bind`. Each address of `bind.hosts` gets a turn
+/// while the server has no address of its family, or while the connect fails. Each port of the
+/// range gets a turn while the bind fails, as in libcurl.
+fn connect_bound(network : &Network, address : &String, deadline : Instant, bind : &LocalBind)
+-> Result<TcpStream, NetError> {
+  if !bind.used {
+    return connect_by(network, address, deadline);
+  }
+  let mut last = NetError::CannotBind(0);
+  for host in bind.hosts.iter() {
+    let mut port = bind.port;
+    let mut left = bind.range;
+    loop {
+      let mut local = String::new();
+      match local_text(host, port) {
+        Option<String>::Some(s) => {
+          local = s;
+        },
+        Option<String>::None() => {
+          return Result<TcpStream, NetError>::Err(NetError::CannotBind(0));
+        }
+      }
+      let tried = connect_from_by(network, address, &local, deadline);
+      match tried {
+        Result<TcpStream, NetError>::Ok(stream) => {
+          return Result<TcpStream, NetError>::Ok(stream);
+        },
+        Result<TcpStream, NetError>::Err(e) => {
+          last = e;
+          match e {
+            NetError::CannotBind(errno) => {
+              if errno == BIND_FAMILY_ERRNO {
+                break;
+              }
+              left = left - 1;
+              port = port + 1;
+              if left <= 0 || port > 65535 {
+                return Result<TcpStream, NetError>::Err(e);
+              }
+            },
+            NetError::Cancelled() => {
+              return Result<TcpStream, NetError>::Err(e);
+            },
+            _ => {
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  return Result<TcpStream, NetError>::Err(last);
+}
+
+/// The local end of `stream` as `ip:port`, or the end of its peer with `peer`. Empty when the
+/// system does not give it.
+fn end_of(stream : &TcpStream, peer : bool) -> Vec<u8> {
+  if peer {
+    return text_or_empty(stream.peer_addr());
+  }
+  return text_or_empty(stream.local_addr());
+}
+
+fn text_or_empty(got : Result<String, NetError>) -> Vec<u8> {
+  match got {
+    Result<String, NetError>::Ok(s) => {
+      return s.to_bytes();
+    },
+    Result<String, NetError>::Err(_e) => {
+      return Vec<u8>::new();
+    }
+  }
 }
 
 /// The failure of curl for a TLS or socket error.
@@ -138,7 +273,7 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
         "URL rejected: Malformed input to a URL function"));
     }
   }
-  match connect_by(network, &target, deadline) {
+  match connect_bound(network, &target, deadline, &options.bind) {
     Result<TcpStream, NetError>::Ok(stream) => {
       if options.nodelay {
         set_nodelay(&stream);
@@ -146,10 +281,31 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
       if options.keepalive {
         set_keepalive(&stream, options.idle, options.interval, options.count);
       }
-      return Result<Conn, Failure>::Ok(conn_of(NetStream::plain(stream), deadline));
+      let local = end_of(&stream, false);
+      let mut peer = end_of(&stream, true);
+      if peer.len() == 0 {
+        peer = clone_bytes(address);
+      }
+      let mut c = conn_of(NetStream::plain(stream), deadline);
+      c.local_address = local;
+      c.remote_address = peer;
+      return Result<Conn, Failure>::Ok(c);
     },
     Result<TcpStream, NetError>::Err(e) => {
       match e {
+        NetError::CannotBind(errno) => {
+          // libcurl tries another family of addresses, and there is none.
+          if errno == BIND_FAMILY_ERRNO {
+            return Result<Conn, Failure>::Err(fail_with(COULDNT_CONNECT,
+              connect_failure(names, &started)));
+          }
+          let mut m = lit("Failed to connect to ");
+          append(&mut m, &names.label);
+          push_lit(&mut m, " after ");
+          push_u64(&mut m, started.elapsed().as_millis());
+          push_lit(&mut m, " ms: Failed binding local connection end");
+          return Result<Conn, Failure>::Err(fail_with(INTERFACE_FAILED, m));
+        },
         NetError::BadAddress() => {
           if names.is_proxy {
             let mut m = lit("Could not resolve proxy: ");
@@ -209,7 +365,9 @@ deadline : Instant) -> Result<Conn, Failure> {
   let connected = unix_connect_by(network, &target, deadline);
   match connected {
     Result<UnixStream, NetError>::Ok(stream) => {
-      return Result<Conn, Failure>::Ok(conn_of(NetStream::unix(stream), deadline));
+      let mut c = conn_of(NetStream::unix(stream), deadline);
+      c.unix = true;
+      return Result<Conn, Failure>::Ok(c);
     },
     Result<UnixStream, NetError>::Err(e) => {
       match e {
@@ -259,6 +417,8 @@ fn conn_of(net : NetStream, deadline : Instant) -> Conn {
     send_limit : no_limit(),
     id : 0,
     remote_address : Vec<u8>::new(),
+    local_address : Vec<u8>::new(),
+    unix : false,
     reused : false,
     version_seen : 0
   };

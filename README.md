@@ -14,8 +14,8 @@ HTTP/2 and HTTPS. TLS comes from OpenSSL, a git submodule. Everything else is Vx
 
 ## Build
 
-securl needs `std::fs` from Vx 7a04dd3, which is newer than the v0.0.6 release. Until a
-release has it, build Vx with `tools/build-vx.sh`. That needs Rust, patchelf, and LLVM 22 with
+securl needs `std::fs` and `std::net` from Vx 7a04dd3, newer than the v0.0.6 release. Until a
+release has them, build Vx with `tools/build-vx.sh`. That needs Rust, patchelf, and LLVM 22 with
 MLIR from apt.llvm.org.
 
 ```sh
@@ -33,9 +33,9 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 | Tests | Passed |
 |---|---|
-| curl's HTTP tests, from curl 2f5c657 (`make test`) | 745 of 762 |
-| The ones that use only options securl has (`make test-supported`) | 673 of 674 |
-| TLS, proxy and limit tests (`make test-tls`) | 321 of 321 |
+| curl's HTTP tests, from curl 2f5c657 (`make test`) | 758 of 762 |
+| The ones that use only options securl has (`make test-supported`) | 679 of 679 |
+| TLS, proxy and limit tests (`make test-tls`) | 336 of 336 |
 | HTTP/2 tests (`make test-h2`) | 32 of 32 |
 | Unit tests (`make unit`) | 16 of 16 |
 | libFuzzer on 12 parsers (`make fuzz`) | no crash in 50 million inputs |
@@ -58,8 +58,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 - HTTP/2 connection reuse, `Upgrade: h2c`, HTTP/2 through a proxy, and HTTP/3.
 - Transfers at the same time: `--parallel` runs them one after another.
-- The progress meter (the `-#` bar is done), `--interface`, the HAProxy protocol, and PKCS#12
-  certificates.
+- The progress meter (the `-#` bar is done), and PKCS#12 certificates.
 - `%{time_namelookup}` holds no DNS time: Vx's `std::net` resolves inside its connect.
 
 ## Layout

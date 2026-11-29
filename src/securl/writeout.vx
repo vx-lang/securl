@@ -5,6 +5,7 @@
 // writes each piece.
 import std::vec;
 import sys::text;
+import securl::address;
 import securl::bytes;
 import securl::encode;
 import securl::fetch;
@@ -263,19 +264,20 @@ fn variable(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext, out :
     }
     return true;
   }
-  if eq_lit(name, "remote_ip") || eq_lit(name, "remote_port") {
-    let colon = rfind_byte(&info.remote_address, 58u8);
-    if colon > 0 {
-      if eq_lit(name, "remote_port") {
-        append(out, &rest_from(&info.remote_address, colon + 1));
-      } else {
-        let mut ip = range_of(&info.remote_address, 0, colon);
-        if ip.len() > 1 && ip.get(0) == 91u8 {
-          ip = range_of(&ip, 1, ip.len() - 1);
-        }
-        append(out, &ip);
-      }
-    }
+  if eq_lit(name, "remote_ip") {
+    append(out, &address_ip(&info.remote_address));
+    return true;
+  }
+  if eq_lit(name, "remote_port") {
+    append(out, &address_port(&info.remote_address));
+    return true;
+  }
+  if eq_lit(name, "local_ip") {
+    append(out, &address_ip(&info.local_address));
+    return true;
+  }
+  if eq_lit(name, "local_port") {
+    append(out, &address_port(&info.local_address));
     return true;
   }
   return false;

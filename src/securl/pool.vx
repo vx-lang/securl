@@ -97,6 +97,11 @@ struct ConnKey {
   server_tls : TlsKey,
   // TLS to an HTTPS proxy.
   proxy_tls : TlsKey,
+  // `--interface`, and the ports of `--local-port`.
+  has_bind_interface : bool,
+  bind_interface : Vec<u8>,
+  local_port : i32,
+  local_port_range : i32,
 
   invariant true,
 }
@@ -210,7 +215,11 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     tunnel : tunnel,
     h2_prior_knowledge : cfg.h2_prior_knowledge && !secure && !forwards,
     server_tls : server_tls,
-    proxy_tls : proxy_tls
+    proxy_tls : proxy_tls,
+    has_bind_interface : cfg.has_bind_interface,
+    bind_interface : clone_bytes(&cfg.bind_interface),
+    local_port : cfg.local_port,
+    local_port_range : cfg.local_port_range
   };
 }
 
@@ -223,8 +232,17 @@ fn same_tls(a : &TlsKey, b : &TlsKey) -> bool {
 }
 
 /// Whether a connection opened for the key `a` may carry a request with the key `b`: each
-/// field is the same.
+/// field is the same, except the local end. As libcurl, `--interface` must be the same, and a
+/// request with `--interface` or `--local-port` takes only a connection with its ports.
 fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
+  if a.has_bind_interface != b.has_bind_interface
+    || !same_bytes(&a.bind_interface, &b.bind_interface) {
+    return false;
+  }
+  if (b.has_bind_interface || b.local_port != 0)
+    && (a.local_port != b.local_port || a.local_port_range != b.local_port_range) {
+    return false;
+  }
   return same_bytes(&a.scheme, &b.scheme) && same_bytes(&a.host, &b.host) && a.port == b.port
     && same_bytes(&a.via, &b.via) && same_bytes(&a.unix_socket, &b.unix_socket)
     && a.has_proxy == b.has_proxy && a.proxy_kind == b.proxy_kind

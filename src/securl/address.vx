@@ -265,3 +265,25 @@ pub fn localhost_addresses() -> Vec<Vec<u8>> {
   out.push(v4);
   return out;
 }
+
+/// The IP address of `ip:port` or `[ip]:port`, without the brackets.
+pub fn address_ip(address : &Vec<u8>) -> Vec<u8> {
+  let colon = rfind_byte(address, 58u8);
+  if colon <= 0 {
+    return Vec<u8>::new();
+  }
+  let mut ip = range_of(address, 0, colon);
+  if ip.len() > 1 && ip.get(0) == 91u8 {
+    ip = range_of(&ip, 1, ip.len() - 1);
+  }
+  return ip;
+}
+
+/// The port of `ip:port` or `[ip]:port`, or `-1` when `address` is empty, as curl writes it.
+pub fn address_port(address : &Vec<u8>) -> Vec<u8> {
+  let colon = rfind_byte(address, 58u8);
+  if colon <= 0 {
+    return lit("-1");
+  }
+  return rest_from(address, colon + 1);
+}

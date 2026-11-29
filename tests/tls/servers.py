@@ -222,6 +222,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_body(b"hello over tls\n")
         elif self.path == "/tls-version":
             self.send_body((self.connection.version() + "\n").encode())
+        elif self.path == "/haproxy":
+            # The PROXY line of HaproxyServer, with N for its source port, which changes.
+            fields = getattr(self.connection, "haproxy_line", b"").decode("latin-1").split(" ")
+            if len(fields) == 6:
+                fields[4] = "N"
+            self.send_body(" ".join(fields).rstrip("\r\n").encode() + b"\n")
         elif self.path == "/whoami":
             cert = self.connection.getpeercert() or {}
             names = [v for rdn in cert.get("subject", ()) for k, v in rdn if k == "commonName"]
@@ -322,6 +328,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
+
+
+class HaproxyServer(Server):
+    """HTTPS after one line of the PROXY protocol, which --haproxy-protocol sends before TLS.
+    The line is read a byte at a time, so that no byte of TLS goes with it."""
+
+    def __init__(self, address, handler, context):
+        super().__init__(address, handler)
+        self.context = context
+
+    def get_request(self):
+        sock, address = self.socket.accept()
+        sock.settimeout(5)
+        line = b""
+        while not line.endswith(b"\r\n") and len(line) < 108:
+            byte = sock.recv(1)
+            if not byte:
+                break
+            line += byte
+        sock.settimeout(None)
+        tls = self.context.wrap_socket(sock, server_side=True)
+        tls.haproxy_line = line
+        return tls, address
 
 
 class UnixServer(socketserver.ThreadingUnixStreamServer):
@@ -549,15 +578,17 @@ def main():
     tls12_context.maximum_version = ssl.TLSVersion.TLSv1_2
     tls12 = Server(("127.0.0.1", 0), Handler)
     tls12.socket = tls12_context.wrap_socket(tls12.socket, server_side=True)
+    haproxy = HaproxyServer(("127.0.0.1", 0), Handler, context)
     for server in (https, plain, proxy, mute, socks, mtls, tls_proxy, unix_http, unix_https,
-                   unix_socks, tls12):
+                   unix_socks, tls12, haproxy):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     with open(PORT_FILE + ".tmp", "w") as f:
         f.write(f"{https.server_address[1]} {plain.server_address[1]} {proxy.server_address[1]} "
                 f"{mute.server_address[1]} {socks.server_address[1]} "
                 f"{mtls.server_address[1]} {tls_proxy.server_address[1]} "
                 f"{unix_http.server_address} {unix_https.server_address} "
-                f"{unix_socks.server_address} {tls12.server_address[1]}\n")
+                f"{unix_socks.server_address} {tls12.server_address[1]} "
+                f"{haproxy.server_address[1]}\n")
     os.replace(PORT_FILE + ".tmp", PORT_FILE)
     threading.Event().wait()
 

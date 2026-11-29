@@ -25,7 +25,7 @@ while [ ! -s "$work/ports" ] && [ $tries -lt 50 ]; do
   sleep 0.1
   tries=$((tries + 1))
 done
-read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 < "$work/ports"
+read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 haproxy < "$work/ports"
 
 fail=0
 # check NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...
@@ -934,5 +934,53 @@ check "-z FILE" 0 "hello over tls" -sS -v -z "$work/made/dated" "http://127.0.0.
 stderr_has "  sends the time of the file" "If-Modified-Since: Tue, 13 Jun 2000 12:10:00 GMT"
 check "-z with no such file" 0 "hello over tls" -z "$work/made/none" "http://127.0.0.1:$http/"
 stderr_has "  warns as curl" "Warning: Failed to get filetime: No such file or directory"
+# --haproxy-protocol: the PROXY line goes first on a new connection, after any proxy and before
+# TLS, with the two ends of the TCP connection. The server shows N for the source port.
+ca="--cacert $certs/ca.pem"
+hp="https://localhost:$haproxy/haproxy"
+# shellcheck disable=SC2086
+check "--haproxy-protocol, before TLS" 0 "PROXY TCP4 127.0.0.1 127.0.0.1 N $haproxy" -sS $ca \
+  --haproxy-protocol "$hp"
+# shellcheck disable=SC2086
+check "--haproxy-clientip names an IPv6 address" 0 \
+  "PROXY TCP6 2001:db8::1 2001:db8::1 N $haproxy" -sS $ca --haproxy-clientip 2001:db8::1 "$hp"
+# shellcheck disable=SC2086
+check "--haproxy-protocol in a CONNECT tunnel" 0 "PROXY TCP4 127.0.0.1 127.0.0.1 N $proxy" \
+  -sS $ca --haproxy-protocol -x "127.0.0.1:$proxy" "$hp"
+# shellcheck disable=SC2086
+check "--haproxy-protocol through an HTTPS proxy" 0 \
+  "PROXY TCP4 127.0.0.1 127.0.0.1 N $tlsproxy" -sS $ca --proxy-cacert "$certs/ca.pem" \
+  --haproxy-protocol -x "https://localhost:$tlsproxy" "$hp"
+# shellcheck disable=SC2086
+check "--haproxy-protocol after a SOCKS proxy" 0 "PROXY TCP4 127.0.0.1 127.0.0.1 N $socks" \
+  -sS $ca --haproxy-protocol -x "socks5h://127.0.0.1:$socks" "$hp"
+# shellcheck disable=SC2086
+check "--haproxy-protocol: one line for a reused connection" 0 \
+  "$(two "PROXY TCP4 127.0.0.1 127.0.0.1 N $haproxy" 1)
+$(two "PROXY TCP4 127.0.0.1 127.0.0.1 N $haproxy" 0)" -sS $ca --haproxy-protocol -w "$nc" \
+  "$hp" "$hp"
+# --interface and --local-port bind the local end of the connection, to the server or the proxy.
+# shellcheck disable=SC2086
+check "--interface over TLS" 0 "127.0.0.1" -sS $ca --interface 127.0.0.1 -o /dev/null \
+  -w '%{local_ip}' "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "--interface of the other family" 7 "" -sS $ca --interface ::1 "https://127.0.0.1:$https/"
+# shellcheck disable=SC2086
+check "--interface with no such host" 45 "" -sS $ca --interface no-such-host.invalid \
+  "https://127.0.0.1:$https/"
+stderr_has "  with curl's message" "Failed binding local connection end"
+check "--local-port binds the connection to the proxy" 0 "$proxy" -sSk -x "127.0.0.1:$proxy" \
+  --local-port 45100-45199 -o /dev/null -w '%{remote_port}' "https://localhost:$https/"
+check "reuse: the same --local-port" 0 "$(two 1 0)" -sSk --local-port 45200-45299 \
+  -o /dev/null -o /dev/null -w "$nc" "https://localhost:$https/" "https://localhost:$https/"
+check "reuse: a bound connection for a request with no --local-port" 0 "$(two 1 0)" -sSk \
+  --local-port 45300-45399 -o /dev/null -w "$nc" "https://localhost:$https/" --next -k \
+  -o /dev/null -w "$nc" "https://localhost:$https/"
+check "reuse: none for another --interface" 0 "$(two 1 1)" -sSk --interface 127.0.0.1 \
+  -o /dev/null -w "$nc" "https://127.0.0.1:$https/" --next -k --interface 'host!127.0.0.1' \
+  -o /dev/null -w "$nc" "https://127.0.0.1:$https/"
+check "reuse: none for a --local-port that the first did not have" 0 "$(two 1 1)" -sSk \
+  -o /dev/null -w "$nc" "https://localhost:$https/" --next -k --local-port 45400-45499 \
+  -o /dev/null -w "$nc" "https://localhost:$https/"
 
 exit $fail

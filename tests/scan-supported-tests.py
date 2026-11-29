@@ -35,7 +35,7 @@ oauth2-bearer proxy-header proxy1.0 http0.9 expect100-timeout ignore-content-len
 ipv4 ipv6 out-null skip-existing clobber rate trace-config libcurl
 tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 tls-max proxy-tlsv1 proxy-service-name
 socks5-gssapi-service service-name preproxy parallel parallel-immediate parallel-max
-parallel-max-host remote-time create-dirs
+parallel-max-host remote-time create-dirs interface local-port haproxy-protocol haproxy-clientip
 """.split())
 SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn461ZR")
 # The `--no-` forms of supported options that securl refuses: `--no-clobber` needs a create

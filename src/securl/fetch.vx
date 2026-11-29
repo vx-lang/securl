@@ -58,8 +58,9 @@ struct TransferInfo {
   headers : Vec<Vec<u8>>,
   // The headers of all responses of the transfer, for `-w %header{name:all:}`.
   all_headers : Vec<Vec<u8>>,
-  // The `host:port` of the last connection.
+  // The two ends of the last connection, as `ip:port`.
   remote_address : Vec<u8>,
+  local_address : Vec<u8>,
   referer : Vec<u8>,
   // The header bytes of all responses of the transfer, for curl's limit.
   size_header_total : i64,
@@ -121,6 +122,7 @@ pub fn new_info() -> TransferInfo {
     headers : Vec<Vec<u8>>::new(),
     all_headers : Vec<Vec<u8>>::new(),
     remote_address : Vec<u8>::new(),
+    local_address : Vec<u8>::new(),
     referer : Vec<u8>::new(),
     size_header_total : 0i64,
     hop_start_download : 0i64,
@@ -434,19 +436,7 @@ fn family_host(network : &Network, cfg : &Config, host : &Vec<u8>, is_proxy : bo
   }
   for a in found.iter() {
     if a.len() == want {
-      if want == 16 {
-        return Result<Vec<u8>, Failure>::Ok(ipv6_text(a));
-      }
-      let mut text = Vec<u8>::new();
-      let mut i = 0;
-      while i < 4 {
-        if i > 0 {
-          text.push(46u8);
-        }
-        push_u64(&mut text, a.get(i) as u64);
-        i = i + 1;
-      }
-      return Result<Vec<u8>, Failure>::Ok(text);
+      return Result<Vec<u8>, Failure>::Ok(address_text(a));
     }
   }
   if is_proxy {
@@ -1445,7 +1435,8 @@ fn socket_options(cfg : &Config) -> SocketOptions {
     keepalive : cfg.keepalive,
     idle : int_of(time),
     interval : int_of(time),
-    count : int_of(count)
+    count : int_of(count),
+    bind : no_bind()
   };
 }
 
@@ -1562,6 +1553,9 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
       c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info, console)?;
     }
   }
+  if cfg.haproxy_protocol || cfg.has_haproxy_clientip {
+    let _sent = c.send(&haproxy_line(cfg, &c))?;
+  }
   if secure {
     // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no.
     let _tls = c.start_tls(&tls.server, &u.host, host_is_address(&u.host, u.ipv6),
@@ -1572,6 +1566,36 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     info.time_appconnect = info.time_appconnect + request_us(info);
   }
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// The line of the PROXY protocol, version 1, that `--haproxy-protocol` sends first on a new
+/// connection, after the proxy and before TLS, as libcurl's cf-haproxy.c. It names the two ends
+/// of the TCP connection, or the address of `--haproxy-clientip` for both, and their ports.
+fn haproxy_line(cfg : &Config, c : &Conn) -> Vec<u8> {
+  if c.unix {
+    return lit("PROXY UNKNOWN\r\n");
+  }
+  let mut source = address_ip(&c.local_address);
+  let mut dest = address_ip(&c.remote_address);
+  let mut v6 = index_of_byte(&source, 58u8, 0) >= 0;
+  if cfg.has_haproxy_clientip {
+    source = clone_bytes(&cfg.haproxy_clientip);
+    dest = clone_bytes(&cfg.haproxy_clientip);
+    v6 = parse_ipv4(&cfg.haproxy_clientip).is_none();
+  }
+  let mut line = lit("PROXY TCP4 ");
+  if v6 {
+    line = lit("PROXY TCP6 ");
+  }
+  append(&mut line, &source);
+  push_lit(&mut line, " ");
+  append(&mut line, &dest);
+  push_lit(&mut line, " ");
+  append(&mut line, &address_port(&c.local_address));
+  push_lit(&mut line, " ");
+  append(&mut line, &address_port(&c.remote_address));
+  push_lit(&mut line, "\r\n");
+  return line;
 }
 
 /// Connect to `address`, then start TLS with an HTTPS proxy and ask a SOCKS proxy to connect to
@@ -1654,9 +1678,105 @@ tunnel : bool, deadline : Instant, info : &mut TransferInfo, console : &mut Cons
     verbose_info(console, &m);
   }
   let names = conn_names(cfg, u, proxy, tunnel)?;
-  let c = open_conn(network, address, &names, deadline, &socket_options(cfg))?;
-  info.remote_address = clone_bytes(address);
+  let mut options = socket_options(cfg);
+  options.bind = local_bind(network, cfg)?;
+  let c = open_conn(network, address, &names, deadline, &options)?;
+  info.remote_address = clone_bytes(&c.remote_address);
+  info.local_address = clone_bytes(&c.local_address);
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// Where `--interface` and `--local-port` bind a new connection. As libcurl, an interface
+/// name, a host name and an address each stand for the first address that the name has. Then
+/// a server with no address of that family cannot be reached. With only `--local-port`, the
+/// local address is any of IPv6 or IPv4, whichever the server has.
+///
+/// securl cannot read the addresses of an interface: `if!NAME` fails, and `NAME` and
+/// `ifhost!NAME!HOST` count only as a host.
+fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
+  let mut bind = no_bind();
+  bind.port = cfg.local_port;
+  bind.range = cfg.local_port_range;
+  if !cfg.has_bind_interface {
+    if cfg.local_port == 0 {
+      return Result<LocalBind, Failure>::Ok(bind);
+    }
+    bind.used = true;
+    bind.hosts.push(lit("::"));
+    bind.hosts.push(lit("0.0.0.0"));
+    return Result<LocalBind, Failure>::Ok(bind);
+  }
+  bind.used = true;
+  if cfg.local_port == 0 {
+    bind.range = 1;
+  }
+  let host = interface_host(&cfg.bind_interface)?;
+  if host.len() == 0 {
+    // `if!NAME`: an interface, and never a host.
+    return Result<LocalBind, Failure>::Ok(bind);
+  }
+  if parse_ipv4(&host).is_some() || parse_ipv6(&host).is_some() {
+    bind.hosts.push(host);
+    return Result<LocalBind, Failure>::Ok(bind);
+  }
+  let mut found = Vec<Vec<u8>>::new();
+  if is_localhost_name(&host) {
+    found = localhost_addresses();
+  } else {
+    match lookup_addresses(network, &host) {
+      Option<Vec<Vec<u8>>>::Some(a) => {
+        found = a;
+      },
+      Option<Vec<Vec<u8>>>::None() => {}
+    }
+  }
+  if found.len() > 0 {
+    bind.hosts.push(address_text(found.get_ref(0)));
+  }
+  return Result<LocalBind, Failure>::Ok(bind);
+}
+
+/// The host of `--interface VALUE`, as libcurl's `Curl_parse_interface` splits it, or empty for
+/// `if!NAME`. A value that it refuses is curl's error of `curl_easy_setopt`.
+fn interface_host(value : &Vec<u8>) -> Result<Vec<u8>, Failure> {
+  let mut host = clone_bytes(value);
+  let mut ok = value.len() <= 512;
+  if starts_lit(value, "if!") {
+    ok = ok && value.len() > 3;
+    host = Vec<u8>::new();
+  } else if starts_lit(value, "host!") {
+    host = rest_from(value, 5);
+    ok = ok && host.len() > 0;
+  } else if starts_lit(value, "ifhost!") {
+    let rest = rest_from(value, 7);
+    let bang = index_of_byte(&rest, 33u8, 0);
+    ok = ok && bang >= 0 && bang + 1 < rest.len();
+    if bang >= 0 {
+      host = rest_from(&rest, bang + 1);
+    }
+  }
+  if !ok {
+    return Result<Vec<u8>, Failure>::Err(fail_lit(BAD_FUNCTION_ARGUMENT,
+      "setopt 0x274e got bad argument"));
+  }
+  return Result<Vec<u8>, Failure>::Ok(host);
+}
+
+/// The text of the address of 4 or 16 bytes `a`.
+fn address_text(a : &Vec<u8>) -> Vec<u8> {
+  if a.len() == 16 {
+    return ipv6_text(a);
+  }
+  let mut text = Vec<u8>::new();
+  let mut i = 0;
+  while i < a.len() {
+    if i > 0 {
+      text.push(46u8);
+    }
+    push_u64(&mut text, a.get(i) as u64);
+    i = i + 1;
+  }
+  return text;
 }
 
 /// Open the connection to the Unix-domain socket at `path`. curl keeps the path where it keeps
@@ -1674,9 +1794,11 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
     push_lit(&mut m, ":0...");
     verbose_info(console, &m);
   }
-  let c = open_unix_conn(network, path, names, deadline)?;
+  let mut c = open_unix_conn(network, path, names, deadline)?;
+  push_lit(&mut shown, ":-1");
+  c.remote_address = clone_bytes(&shown);
   info.remote_address = shown;
-  push_lit(&mut info.remote_address, ":-1");
+  info.local_address = Vec<u8>::new();
   return Result<Conn, Failure>::Ok(c);
 }
 
@@ -1693,6 +1815,7 @@ sinks : &mut Sinks)
         if c.seems_alive() {
           c.reused = true;
           info.remote_address = clone_bytes(&c.remote_address);
+          info.local_address = clone_bytes(&c.local_address);
           if cfg.verbose {
             verbose_info(console, &reusing(u, proxy));
           }
@@ -1727,7 +1850,6 @@ session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks 
   let mut c = connected(connect_phase(network, tls, cfg, u, proxy, address, secure, tunnel,
     connect_deadline, auth, info, console, sinks), &started)?;
   c.id = session.pool.new_id();
-  c.remote_address = clone_bytes(&info.remote_address);
   return Result<Conn, Failure>::Ok(c);
 }
 

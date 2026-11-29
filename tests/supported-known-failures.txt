@@ -1,5 +1,4 @@
 # The tests of tests/supported-tests.txt that securl fails today, one on each line. CI runs the
 # supported tests and fails when a test that is not here fails. When a test here passes, take it
 # out. 1070 depends on timing and passes in some runs.
-435
 1070
