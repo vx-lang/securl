@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install the Vx toolchain VERSION for Linux on x86-64 from its GitHub release into DIR, after a
 # check of the SHA-256 that the release gives. DIR then has bin/vxc, lib/libvx_std_core.so, the
-# stdlib, and the LLVM that the toolchain carries. CI uses it; on your own machine, Vx's installer
-# does the same into ~/.vx (README.md).
+# stdlib, and the LLVM that the toolchain carries. CI used it until securl needed a Vx newer than
+# a release (tools/build-vx.sh). On your own machine, Vx's installer does the same into ~/.vx.
 #
 #   tools/install-vx.sh v0.0.6 /opt/vx
 set -eu

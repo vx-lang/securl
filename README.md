@@ -14,15 +14,20 @@ HTTP/2 and HTTPS. TLS comes from OpenSSL, a git submodule. Everything else is Vx
 
 ## Build
 
+securl needs `std::fs` from Vx 14d43f8, which is newer than the v0.0.6 release. Until a
+release has it, build Vx with `tools/build-vx.sh`. That needs Rust, patchelf, and LLVM 22 with
+MLIR from apt.llvm.org.
+
 ```sh
-curl -fsSL https://vxlang.org/install.sh | VX_VERSION=v0.0.6 sh    # Vx, into ~/.vx
 git clone --recurse-submodules --shallow-submodules https://github.com/vx-lang/securl
-cd securl && make
+cd securl
+tools/build-vx.sh 14d43f8ad902e61b7cd52c8b52f45d127d59baa3 ~/vx
+printf 'VXC = %s\nVX_LIBDIR = %s\n' ~/vx/bin/vxc ~/vx/lib > config.mk
+make
 build/securl https://example.com/
 ```
 
-You also need a C compiler and Perl. For a vxc built from source, set `VXC`, `VX_LIBDIR` and
-`LLVM_BIN` in `config.mk`. Only Linux on x86-64 is tested.
+You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 ## Status
 
