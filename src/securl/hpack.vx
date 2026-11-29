@@ -47,8 +47,8 @@ pub fn new_hpack() -> Hpack {
   let table = static_table_text();
   let mut start = 0;
   while start < table.len() {
-    let end = index_of_byte(&table, 10u8, start);
-    let space = index_of_byte(&table, 32u8, start);
+    let end = find_byte(&table, 10u8, start);
+    let space = find_byte(&table, 32u8, start);
     names.push(range_of(&table, start, space));
     values.push(range_of(&table, space + 1, end));
     start = end + 1;

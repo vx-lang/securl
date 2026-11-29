@@ -137,7 +137,7 @@ pub fn no_credential(u : &Url) -> Credential {
 /// The credentials `user:password` of an option, split at the first colon. With no colon, the
 /// password is empty.
 fn login_of(scope : Scope, login : &Vec<u8>) -> Credential {
-  let colon = index_of_byte(login, 58u8, 0);
+  let colon = find_byte(login, 58u8, 0);
   if colon < 0 {
     return Credential {
       present : true,
@@ -868,7 +868,7 @@ from : &Url, problem : &mut bool) -> void {
       }
     }
     // A line can offer more methods, after a comma.
-    let comma = index_of_byte(value, 44u8, at);
+    let comma = find_byte(value, 44u8, at);
     if comma < 0 {
       return;
     }

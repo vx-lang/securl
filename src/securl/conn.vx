@@ -156,7 +156,7 @@ fn connect_from_by(network : &Network, address : &String, local : &String, deadl
 /// `ip:port`, with the IPv6 address `ip` in brackets.
 fn local_text(ip : &Vec<u8>, port : i32) -> Option<String> {
   let mut text = Vec<u8>::new();
-  if index_of_byte(ip, 58u8, 0) >= 0 {
+  if find_byte(ip, 58u8, 0) >= 0 {
     push_lit(&mut text, "[");
     append(&mut text, ip);
     push_lit(&mut text, "]");

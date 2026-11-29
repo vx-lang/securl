@@ -225,7 +225,7 @@ fn base64_value(b : u8) -> i32 {
 /// `curlx_base64_decode` takes it: a length that is a multiple of 4, and at most two `=` at
 /// the end. As there, the text ends at a NUL byte.
 pub fn base64_decode(text : &Vec<u8>) -> Option<Vec<u8>> {
-  let mut len = index_of_byte(text, 0u8, 0);
+  let mut len = find_byte(text, 0u8, 0);
   if len < 0 {
     len = text.len();
   }

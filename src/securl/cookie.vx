@@ -170,7 +170,7 @@ pub fn host_is_ip(host : &Vec<u8>) -> bool {
   if host.len() == 0 {
     return false;
   }
-  if index_of_byte(host, 58u8, 0) >= 0 {
+  if find_byte(host, 58u8, 0) >= 0 {
     // IPv6: hex digits, colons and maybe a dotted IPv4 end.
     for b in host.iter() {
       if !is_digit(*b) && hex_value(*b) < 0 && *b != 58u8 && *b != 46u8 {
@@ -227,7 +227,7 @@ fn bad_domain(d : &Vec<u8>) -> bool {
   if eq_lit_nocase(d, "localhost") {
     return false;
   }
-  let dot = index_of_byte(d, 46u8, 0);
+  let dot = find_byte(d, 46u8, 0);
   if dot >= 0 && d.len() - dot > 1 {
     return false;
   }
@@ -650,7 +650,7 @@ fn accept_cookie(jar : &CookieJar, co : &Cookie, flags : i32, live : bool) -> i3
         if matching {
           let mut cllen = old.path.len();
           if old.path.len() > 0 {
-            let sep = index_of_byte(&old.path, 47u8, 1);
+            let sep = find_byte(&old.path, 47u8, 1);
             if sep >= 0 {
               cllen = sep;
             }
@@ -754,7 +754,7 @@ pub fn load_cookie_text(jar : &mut CookieJar, text : &Vec<u8>, no_session : bool
   }
   let mut start = 0;
   while start < text.len() {
-    let mut end = index_of_byte(text, 10u8, start);
+    let mut end = find_byte(text, 10u8, start);
     if end < 0 {
       end = text.len();
     }

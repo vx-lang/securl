@@ -305,7 +305,7 @@ fn add_line(h : &mut Hsts, line : &Vec<u8>) -> void {
 pub fn load_hsts_text(h : &mut Hsts, text : &Vec<u8>) -> bool {
   let mut start = 0;
   while start < text.len() {
-    let mut end = index_of_byte(text, 10u8, start);
+    let mut end = find_byte(text, 10u8, start);
     let mut line = Vec<u8>::new();
     if end < 0 {
       // libcurl adds a newline to the last line.
@@ -319,7 +319,7 @@ pub fn load_hsts_text(h : &mut Hsts, text : &Vec<u8>) -> bool {
       return false;
     }
     // libcurl sees the line up to a zero byte.
-    let zero = index_of_byte(&line, 0u8, 0);
+    let zero = find_byte(&line, 0u8, 0);
     if zero >= 0 {
       line = range_of(&line, 0, zero);
     }
@@ -340,7 +340,7 @@ pub fn load_hsts_text(h : &mut Hsts, text : &Vec<u8>) -> bool {
 fn span_until(s : &Vec<u8>, at : i32, stops : *const i8) -> i32 {
   let reject = lit(stops);
   let mut i = at;
-  while i < s.len() && index_of_byte(&reject, s.get(i), 0) < 0 {
+  while i < s.len() && find_byte(&reject, s.get(i), 0) < 0 {
     i = i + 1;
   }
   return i;

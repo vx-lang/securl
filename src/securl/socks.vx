@@ -240,7 +240,7 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
   out.push(0u8);
   if remote {
     // An address goes as an address, and anything else as a host name.
-    if index_of_byte(&req.host, 58u8, 0) >= 0 {
+    if find_byte(&req.host, 58u8, 0) >= 0 {
       match parse_ipv6(&req.host) {
         Option<Vec<u8>>::Some(a) => {
           out.push(4u8);

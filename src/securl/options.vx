@@ -910,7 +910,7 @@ fn takes_file(id : i32) -> bool {
 
 /// A time in seconds, such as `2` or `2.5`, as milliseconds. None when it is not a number.
 pub fn seconds_to_ms(text : &Vec<u8>) -> Option<i64> {
-  let dot = index_of_byte(text, 46u8, 0);
+  let dot = find_byte(text, 46u8, 0);
   let mut whole = clone_bytes(text);
   let mut frac = Vec<u8>::new();
   if dot >= 0 {
@@ -1309,7 +1309,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   if id == OPT_COOKIE {
     // A value with `=` is a cookie string: each one adds to the Cookie header, after a `; `.
     // A value with no `=` names a file for the cookie engine.
-    if index_of_byte(value, 61u8, 0) < 0 {
+    if find_byte(value, 61u8, 0) < 0 {
       cfg.cookie_files.push(clone_bytes(value));
       return done();
     }
@@ -2520,7 +2520,7 @@ impl ArgParser {
       }
       let mut inline_value = false;
       let mut given = Vec<u8>::new();
-      let eq = index_of_byte(&name, 61u8, 0);
+      let eq = find_byte(&name, 61u8, 0);
       if eq >= 0 {
         inline_value = true;
         given = rest_from(&name, eq + 1);
@@ -2865,7 +2865,7 @@ pub fn config_lines(text : &Vec<u8>, file : &Vec<u8>) -> Vec<ConfigLine> {
   let mut start = 0;
   let mut lineno = 0;
   while start < text.len() {
-    let mut end = index_of_byte(text, 10u8, start);
+    let mut end = find_byte(text, 10u8, start);
     if end < 0 {
       end = text.len();
     }

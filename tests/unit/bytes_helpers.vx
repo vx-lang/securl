@@ -6,7 +6,7 @@ import securl::bytes;
 fn main() -> i32 {
   let line = lit("  Content-Length: 42 \r\n");
   let t = trim_blanks(&trim_newline(&line));
-  let colon = index_of_byte(&t, 58u8, 0);
+  let colon = find_byte(&t, 58u8, 0);
   assert(colon == 14, "the colon is at index 14");
   let name = range_of(&t, 0, colon);
   assert(eq_lit(&name, "Content-Length"), "the name is Content-Length");

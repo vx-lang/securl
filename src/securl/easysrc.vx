@@ -87,7 +87,7 @@ fn is_xdigit(b : u8) -> bool {
 fn c_escape(s : &Vec<u8>, to_nul : bool) -> Vec<u8> {
   let mut len = s.len();
   if to_nul {
-    let z = index_of_byte(s, 0u8, 0);
+    let z = find_byte(s, 0u8, 0);
     if z >= 0 {
       len = z;
     }

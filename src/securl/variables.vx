@@ -148,7 +148,7 @@ pub fn expand_variables(input : &Vec<u8>, vars : &Vec<Variable>, warnings : &mut
       break;
     }
     let start = envp + 2;
-    let mut funcp = index_of_byte(input, 58u8, start);
+    let mut funcp = find_byte(input, 58u8, start);
     if funcp >= clp {
       funcp = -1;
     }
@@ -186,7 +186,7 @@ pub fn expand_variables(input : &Vec<u8>, vars : &Vec<Variable>, warnings : &mut
           // The functions, from the first `:` to the `}` of the `}}`.
           value = apply_functions(&value, &range_of(input, funcp, clp + 1))?;
         }
-        if index_of_byte(&value, 0u8, 0) >= 0 {
+        if find_byte(&value, 0u8, 0) >= 0 {
           return Result<Option<Vec<u8>>, Vec<u8>>::Err(lit("variable contains NUL byte"));
         }
         append(&mut out, &value);
