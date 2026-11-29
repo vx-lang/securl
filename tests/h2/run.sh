@@ -113,4 +113,31 @@ fi
 : > "$work/jar"
 check "cookies over HTTP/2" 0 "cookie: none
 cookie: h2=yes" -sS $ca -b "$work/jar" -c "$work/jar" "$base/cookie" "$base/cookie"
+
+# Connection reuse: each request opens the next stream of the connection.
+n='%{num_connects}\n'
+check "two requests on one connection" 0 "stream 1
+1
+stream 3
+0" -sS $ca -w "$n" "$base/stream" "$base/stream"
+"$curl" -sSv $ca -o /dev/null -o /dev/null "$base/stream" "$base/stream" 2> "$work/reuse"
+has "  with curl's line" "Reusing existing https: connection with host localhost" "$work/reuse"
+check "  and with prior knowledge" 0 "stream 1
+1
+stream 3
+0" -sS --http2-prior-knowledge -w "$n" "http://127.0.0.1:$plain/stream" "http://127.0.0.1:$plain/stream"
+check "the window of the connection over 2 MiB" 0 "1048576 1
+1048576 0
+stream 5
+9 0" -sS $ca -w '%{size_download} %{num_connects}\n' -o /dev/null "$base/big" -o /dev/null "$base/big" "$base/stream"
+check "two uploads on one connection" 0 "3000000 $sum
+3000000 $sum" -sS $ca -T "$work/upload" "$base/echo" -T "$work/upload" "$base/echo"
+check "GOAWAY ends the reuse" 0 "then goaway
+1
+stream 1
+1" -sS $ca -w "$n" "$base/goaway" "$base/stream"
+check "a refused stream goes again on a new connection" 0 "stream 1
+stream 1" -sS $ca "$base/refuse" "$base/refuse"
+# The server then sends its SETTINGS to an HTTP/1.1 request, which curl takes for HTTP/0.9.
+check "--http1.1 takes no HTTP/2 connection" 1 "stream 1" -sS $ca "$base/stream" --next $ca --http1.1 "$base/stream"
 exit $fail

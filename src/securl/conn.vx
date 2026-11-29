@@ -447,6 +447,11 @@ impl Conn {
     return !self.closed && self.start == self.end;
   }
 
+  /// Whether the peer did not close the connection, as far as securl read it.
+  pub fn is_open(self : &Conn) -> bool {
+    return !self.closed;
+  }
+
   /// Whether a connection that waited in the pool is still open, as libcurl checks before it
   /// reuses one: the peer neither closed it nor sent anything. It waits at most a millisecond.
   pub fn seems_alive(self : &mut Conn) -> bool {

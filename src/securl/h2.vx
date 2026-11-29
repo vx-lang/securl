@@ -1,4 +1,6 @@
-// HTTP/2 (RFC 9113) for one request on one connection, as curl does it for a transfer.
+// HTTP/2 (RFC 9113) for one request at a time on a connection, as curl does it for a transfer.
+// A connection in the pool keeps its `H2`: the HPACK tables, the settings and windows of the
+// server, and the number of the next stream. Each request opens a new stream: 1, 3, 5 and on.
 //
 // The request is the HTTP/1.1 request that `build_request` makes, turned into HTTP/2 fields:
 // the request line and the Host header become `:method`, `:scheme`, `:authority` and `:path`,
@@ -13,6 +15,9 @@
 // the windows of the server, and waits for WINDOW_UPDATE when they are empty.
 import core::option;
 import core::result;
+import core::time;
+import std::sync::wait;
+import std::time;
 import std::vec;
 import sys::text;
 import securl::bytes;
@@ -38,8 +43,8 @@ const FLAG_END_HEADERS : i32 = 4;
 const FLAG_PADDED : i32 = 8;
 const FLAG_PRIORITY : i32 = 32;
 
-// The stream of the request.
-const STREAM : i32 = 1;
+// The largest number of a stream.
+const MAX_STREAM : i32 = 2147483647;
 // The largest frame that securl takes: the default of SETTINGS_MAX_FRAME_SIZE.
 const MAX_FRAME_IN : i32 = 16384;
 // The window that securl gives the server, on the stream and on the connection.
@@ -48,10 +53,17 @@ const RECV_WINDOW : i64 = 1048576i64;
 const DEFAULT_WINDOW : i64 = 65535i64;
 const MAX_WINDOW : i64 = 2147483647i64;
 
-/// The state of the HTTP/2 connection and of its one stream.
+/// The state of an HTTP/2 connection, and of the stream of its request.
 struct H2 {
   hpack_in : Hpack,
   hpack_out : Hpack,
+  // The client preface and the SETTINGS of securl went out.
+  started : bool,
+  // The stream of the request, and the stream of the next request on the connection.
+  stream : i32,
+  next_stream : i32,
+  // The server sent GOAWAY, so the connection takes no new stream.
+  goaway : bool,
   // SETTINGS_MAX_FRAME_SIZE of the server.
   peer_max_frame : i32,
   // SETTINGS_INITIAL_WINDOW_SIZE of the server.
@@ -62,8 +74,12 @@ struct H2 {
   // What the server sent since the last WINDOW_UPDATE of securl.
   recv_conn_used : i64,
   recv_stream_used : i64,
-  // The server ended the stream.
+  // The server ended the stream, and securl ended its side of it.
   end_stream : bool,
+  sent_end : bool,
+  // The server did not take the stream, with REFUSED_STREAM or a GOAWAY below it. Then the
+  // request may go again on a new connection (RFC 9113, 8.7).
+  refused : bool,
   // The header lines of the trailers, as `name: value\r\n`.
   trailers : Vec<u8>,
   // A frame of the response that arrived while securl still sent the body.
@@ -75,6 +91,10 @@ pub fn new_h2() -> H2 {
   return H2 {
     hpack_in : new_hpack(),
     hpack_out : new_hpack(),
+    started : false,
+    stream : 0,
+    next_stream : 1,
+    goaway : false,
     peer_max_frame : 16384,
     peer_initial_window : DEFAULT_WINDOW,
     send_conn : DEFAULT_WINDOW,
@@ -82,6 +102,8 @@ pub fn new_h2() -> H2 {
     recv_conn_used : 0i64,
     recv_stream_used : 0i64,
     end_stream : false,
+    sent_end : false,
+    refused : false,
     trailers : Vec<u8>::new(),
     has_pending : false,
     pending : Frame {
@@ -105,7 +127,7 @@ fn next_frame(h : &mut H2, c : &mut Conn) -> Result<Frame, Failure> {
     };
     return Result<Frame, Failure>::Ok(f);
   }
-  return read_frame(c);
+  return read_frame(c, h.stream);
 }
 
 /// One frame.
@@ -122,6 +144,14 @@ const MAX_HEADER_BLOCK : i32 = 1048576;
 
 fn h2_fail(message : *const i8) -> Failure {
   return fail_lit(HTTP2_ERROR, message);
+}
+
+/// curl's text about the stream `stream`: "HTTP/2 stream 3" and then `rest`.
+fn stream_text(stream : i32, rest : *const i8) -> Vec<u8> {
+  let mut m = lit("HTTP/2 stream ");
+  push_u64(&mut m, stream as u64);
+  push_lit(&mut m, rest);
+  return m;
 }
 
 fn push_u32(out : &mut Vec<u8>, v : i64) -> void {
@@ -151,40 +181,62 @@ fn write_frame(c : &mut Conn, kind : i32, flags : i32, stream : i32, payload : &
   return c.send(&out);
 }
 
-/// Exactly `n` bytes from the connection.
-fn read_exact(c : &mut Conn, n : i32) -> Result<Vec<u8>, Failure> {
+/// Exactly `n` bytes from the connection, while `stream` is the stream of the request.
+fn read_exact(c : &mut Conn, n : i32, stream : i32) -> Result<Vec<u8>, Failure> {
   let mut out = Vec<u8>::new();
   while out.len() < n {
     let part = c.read_some((n - out.len()) as i64)?;
     if part.len() == 0 {
-      return Result<Vec<u8>, Failure>::Err(fail_lit(HTTP2_STREAM_ERROR,
-        "HTTP/2 stream 1 was not closed cleanly before end of the underlying stream"));
+      return Result<Vec<u8>, Failure>::Err(fail_with(HTTP2_STREAM_ERROR, stream_text(stream,
+        " was not closed cleanly before end of the underlying stream")));
     }
     append(&mut out, &part);
   }
   return Result<Vec<u8>, Failure>::Ok(out);
 }
 
-/// The next frame from the server.
-fn read_frame(c : &mut Conn) -> Result<Frame, Failure> {
-  let head = read_exact(c, 9)?;
+/// The next frame from the server, while `stream` is the stream of the request.
+fn read_frame(c : &mut Conn, stream : i32) -> Result<Frame, Failure> {
+  let head = read_exact(c, 9, stream)?;
   let length = (head.get(0) as i32) * 65536 + (head.get(1) as i32) * 256 + (head.get(2) as i32);
   if length > MAX_FRAME_IN {
     return Result<Frame, Failure>::Err(h2_fail("HTTP/2: frame too large"));
   }
-  let stream = (read_u32(&head, 5) % 2147483648i64) as i32;
-  let payload = read_exact(c, length)?;
+  let id = (read_u32(&head, 5) % 2147483648i64) as i32;
+  let payload = read_exact(c, length, stream)?;
   return Result<Frame, Failure>::Ok(Frame {
     kind : head.get(3) as i32,
     flags : head.get(4) as i32,
-    stream : stream,
+    stream : id,
     payload : payload
   });
 }
 
-/// Start the connection: the client preface, the SETTINGS of securl, and a larger window on
-/// the connection.
+/// Open the stream of the next request. On a new connection, send the client preface, the
+/// SETTINGS of securl and a larger window on the connection first.
 pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
+  if !h.started {
+    let _s = send_preface(c)?;
+    h.started = true;
+  }
+  h.stream = h.next_stream;
+  // The last number leaves the connection with no stream for the next request.
+  if h.stream <= MAX_STREAM - 2 {
+    h.next_stream = h.stream + 2;
+  } else {
+    h.goaway = true;
+  }
+  h.send_stream = h.peer_initial_window;
+  h.recv_stream_used = 0i64;
+  h.end_stream = false;
+  h.sent_end = false;
+  h.refused = false;
+  h.trailers = Vec<u8>::new();
+  h.has_pending = false;
+  return Result<i32, Failure>::Ok(0);
+}
+
+fn send_preface(c : &mut Conn) -> Result<i32, Failure> {
   let preface = lit("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
   let mut settings = Vec<u8>::new();
   // SETTINGS_ENABLE_PUSH = 0, SETTINGS_MAX_CONCURRENT_STREAMS = 100,
@@ -209,6 +261,8 @@ pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
 // HTTP/2 error codes that securl sends.
 const ERR_PROTOCOL : i64 = 1i64;
 const ERR_FLOW_CONTROL : i64 = 3i64;
+// The error code with which a server refuses a stream that it did not process.
+const ERR_REFUSED_STREAM : i64 = 7i64;
 
 /// Tell the server with GOAWAY that the connection broke the rules with `code`, and give the
 /// failure of the transfer (curl's exit code 16). The GOAWAY is a courtesy: when it does not
@@ -224,11 +278,11 @@ fn connection_error(c : &mut Conn, code : i64, message : *const i8) -> Failure {
 
 /// Reset the stream with RST_STREAM and `code`, and give the failure that curl reports for a
 /// stream that closed with an error (exit code 92).
-fn stream_error(c : &mut Conn, code : i64) -> Failure {
+fn stream_error(c : &mut Conn, stream : i32, code : i64) -> Failure {
   let mut payload = Vec<u8>::new();
   push_u32(&mut payload, code);
-  let _sent = write_frame(c, FRAME_RST_STREAM, 0, STREAM, &payload);
-  let mut m = lit("HTTP/2 stream 1 was not closed cleanly: ");
+  let _sent = write_frame(c, FRAME_RST_STREAM, 0, stream, &payload);
+  let mut m = stream_text(stream, " was not closed cleanly: ");
   append(&mut m, &error_name(code));
   push_lit(&mut m, " (err ");
   push_i64(&mut m, code);
@@ -256,7 +310,7 @@ fn error_name(code : i64) -> Vec<u8> {
 }
 
 /// Handle a frame that is not about the data of the stream: SETTINGS, PING, WINDOW_UPDATE,
-/// RST_STREAM, GOAWAY, PRIORITY and frames of unknown types.
+/// RST_STREAM, GOAWAY, PRIORITY, frames of unknown types, and frames of streams that ended.
 fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure> {
   if f.kind == FRAME_SETTINGS {
     if (f.flags & FLAG_ACK) != 0 || f.stream != 0 {
@@ -317,23 +371,26 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
       }
       h.send_conn = h.send_conn + inc;
     }
-    if f.stream == STREAM {
+    if f.stream != 0 && f.stream == h.stream {
       if inc == 0i64 {
-        return Result<i32, Failure>::Err(stream_error(c, ERR_PROTOCOL));
+        return Result<i32, Failure>::Err(stream_error(c, h.stream, ERR_PROTOCOL));
       }
       if h.send_stream + inc > MAX_WINDOW {
-        return Result<i32, Failure>::Err(stream_error(c, ERR_FLOW_CONTROL));
+        return Result<i32, Failure>::Err(stream_error(c, h.stream, ERR_FLOW_CONTROL));
       }
       h.send_stream = h.send_stream + inc;
     }
     return Result<i32, Failure>::Ok(0);
   }
-  if f.kind == FRAME_RST_STREAM && f.stream == STREAM {
+  // A reset after the whole response changes nothing: with it, a server may stop the body that
+  // securl still sends.
+  if f.kind == FRAME_RST_STREAM && f.stream != 0 && f.stream == h.stream && !h.end_stream {
     let mut code = 0i64;
     if f.payload.len() >= 4 {
       code = read_u32(&f.payload, 0);
     }
-    let mut m = lit("HTTP/2 stream 1 was not closed cleanly: ");
+    h.refused = code == ERR_REFUSED_STREAM;
+    let mut m = stream_text(h.stream, " was not closed cleanly: ");
     append(&mut m, &error_name(code));
     push_lit(&mut m, " (err ");
     push_i64(&mut m, code);
@@ -341,15 +398,30 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     return Result<i32, Failure>::Err(fail_with(HTTP2_STREAM_ERROR, m));
   }
   if f.kind == FRAME_GOAWAY {
-    // The server stops. Stream 1 still runs when the last stream that it takes is 1 or more.
-    if f.payload.len() >= 8 && (read_u32(&f.payload, 0) % 2147483648i64) >= 1i64 {
+    // The server takes no new stream. The stream of the request still runs when it is at most
+    // the last stream that the server takes.
+    h.goaway = true;
+    let has_last = f.payload.len() >= 8;
+    if h.end_stream
+       || has_last && (read_u32(&f.payload, 0) % 2147483648i64) >= (h.stream as i64) {
       return Result<i32, Failure>::Ok(0);
     }
+    h.refused = has_last;
     return Result<i32, Failure>::Err(fail_lit(HTTP2_ERROR,
       "Received HTTP/2 GOAWAY before the response"));
   }
   if f.kind == FRAME_PUSH_PROMISE {
     return Result<i32, Failure>::Err(h2_fail("HTTP/2: PUSH_PROMISE although push is off"));
+  }
+  if f.kind == FRAME_HEADERS || f.kind == FRAME_CONTINUATION {
+    // A header block on a stream that is not open. Only its decoding would keep the HPACK
+    // table right, and RFC 9113, 5.1 and 6.10, make it an error of the connection.
+    return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL,
+      "HTTP/2: a header block on a stream that is not open"));
+  }
+  if f.kind == FRAME_DATA {
+    // DATA of a stream that ended still counts against the window of the connection.
+    return conn_window(h, c, f.payload.len() as i64);
   }
   // PRIORITY, and frames of unknown types, change nothing.
   return Result<i32, Failure>::Ok(0);
@@ -382,7 +454,7 @@ fn read_header_block(h : &mut H2, c : &mut Conn, first : &Frame)
   let mut block = headers_payload(first)?;
   let mut done = (first.flags & FLAG_END_HEADERS) != 0;
   while !done {
-    let f = read_frame(c)?;
+    let f = read_frame(c, h.stream)?;
     if f.kind != FRAME_CONTINUATION || f.stream != first.stream {
       return Result<Vec<HeaderField>, Failure>::Err(h2_fail("HTTP/2: expected CONTINUATION"));
     }
@@ -496,22 +568,23 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
       f = FLAG_END_HEADERS;
     }
     if first {
-      let _h = write_frame(c, FRAME_HEADERS, flags + f, STREAM, &range_of(&block, at, end))?;
+      let _h = write_frame(c, FRAME_HEADERS, flags + f, h.stream, &range_of(&block, at, end))?;
     } else {
-      let _k = write_frame(c, FRAME_CONTINUATION, f, STREAM, &range_of(&block, at, end))?;
+      let _k = write_frame(c, FRAME_CONTINUATION, f, h.stream, &range_of(&block, at, end))?;
     }
     first = false;
     at = end;
   }
   if !sends_data {
+    h.sent_end = true;
     return Result<i32, Failure>::Ok(0);
   }
   let mut sent = 0;
   while sent < body.len() {
     // Wait for room in both windows.
     while h.send_conn <= 0i64 || h.send_stream <= 0i64 {
-      let f = read_frame(c)?;
-      if (f.kind == FRAME_DATA || f.kind == FRAME_HEADERS) && f.stream == STREAM {
+      let f = read_frame(c, h.stream)?;
+      if (f.kind == FRAME_DATA || f.kind == FRAME_HEADERS) && f.stream == h.stream {
         // The server answers before it took the whole body, as curl allows: stop sending, and
         // keep the frame for the response.
         h.has_pending = true;
@@ -535,11 +608,12 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
     if end == body.len() {
       f = FLAG_END_STREAM;
     }
-    let _d = write_frame(c, FRAME_DATA, f, STREAM, &range_of(body, sent, end))?;
+    let _d = write_frame(c, FRAME_DATA, f, h.stream, &range_of(body, sent, end))?;
     h.send_conn = h.send_conn - size;
     h.send_stream = h.send_stream - size;
     sent = end;
   }
+  h.sent_end = true;
   return Result<i32, Failure>::Ok(0);
 }
 
@@ -547,14 +621,14 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
 pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure> {
   loop {
     let f = next_frame(h, c)?;
-    if f.kind == FRAME_HEADERS && f.stream == STREAM {
+    if f.kind == FRAME_HEADERS && f.stream == h.stream {
       let fields = read_header_block(h, c, &f)?;
       if (f.flags & FLAG_END_STREAM) != 0 {
         h.end_stream = true;
       }
-      return head_of(&fields);
+      return head_of(&fields, h.stream);
     }
-    if f.kind == FRAME_DATA {
+    if f.kind == FRAME_DATA && f.stream == h.stream {
       return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
     }
     let _c = handle_control(h, c, &f)?;
@@ -562,7 +636,7 @@ pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
 }
 
 /// A `ResponseHead` from the fields of a response head.
-fn head_of(fields : &Vec<HeaderField>) -> Result<ResponseHead, Failure> {
+fn head_of(fields : &Vec<HeaderField>, stream : i32) -> Result<ResponseHead, Failure> {
   let mut head = empty_head();
   head.version = 20;
   let mut status = -1;
@@ -574,8 +648,8 @@ fn head_of(fields : &Vec<HeaderField>) -> Result<ResponseHead, Failure> {
     }
   }
   if status < 0 {
-    return Result<ResponseHead, Failure>::Err(fail_lit(HTTP2_STREAM_ERROR,
-      "HTTP/2 stream 1 was reset: no :status in the response"));
+    return Result<ResponseHead, Failure>::Err(fail_with(HTTP2_STREAM_ERROR,
+      stream_text(stream, " was reset: no :status in the response")));
   }
   head.status = status;
   push_lit(&mut head.raw, "HTTP/2 ");
@@ -604,20 +678,27 @@ fn head_of(fields : &Vec<HeaderField>) -> Result<ResponseHead, Failure> {
   return Result<ResponseHead, Failure>::Ok(head);
 }
 
-/// Give back `used` bytes of window to the server, when half of a window is used.
-fn update_windows(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure> {
+/// Count `used` bytes against the window that securl gives the server on the connection, and
+/// give them back when half of the window is used.
+fn conn_window(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure> {
   h.recv_conn_used = h.recv_conn_used + used;
-  h.recv_stream_used = h.recv_stream_used + used;
   if h.recv_conn_used >= RECV_WINDOW / 2i64 {
     let mut inc = Vec<u8>::new();
     push_u32(&mut inc, h.recv_conn_used);
     let _w = write_frame(c, FRAME_WINDOW_UPDATE, 0, 0, &inc)?;
     h.recv_conn_used = 0i64;
   }
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// Give back `used` bytes of window to the server, when half of a window is used.
+fn update_windows(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure> {
+  let _c = conn_window(h, c, used)?;
+  h.recv_stream_used = h.recv_stream_used + used;
   if h.recv_stream_used >= RECV_WINDOW / 2i64 && !h.end_stream {
     let mut inc = Vec<u8>::new();
     push_u32(&mut inc, h.recv_stream_used);
-    let _w = write_frame(c, FRAME_WINDOW_UPDATE, 0, STREAM, &inc)?;
+    let _w = write_frame(c, FRAME_WINDOW_UPDATE, 0, h.stream, &inc)?;
     h.recv_stream_used = 0i64;
   }
   return Result<i32, Failure>::Ok(0);
@@ -628,7 +709,7 @@ fn update_windows(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure
 pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
   while !h.end_stream {
     let f = next_frame(h, c)?;
-    if f.kind == FRAME_DATA && f.stream == STREAM {
+    if f.kind == FRAME_DATA && f.stream == h.stream {
       let mut start = 0;
       let mut end = f.payload.len();
       if (f.flags & FLAG_PADDED) != 0 {
@@ -647,7 +728,7 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
       }
       continue;
     }
-    if f.kind == FRAME_HEADERS && f.stream == STREAM {
+    if f.kind == FRAME_HEADERS && f.stream == h.stream {
       // Trailers.
       let fields = read_header_block(h, c, &f)?;
       for t in fields.iter() {
@@ -665,4 +746,46 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     let _c = handle_control(h, c, &f)?;
   }
   return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+}
+
+/// Whether the connection may carry another request after this one: both sides ended the
+/// stream, and the server sent no GOAWAY.
+pub fn h2_reusable(h : &H2) -> bool {
+  return h.started && h.end_stream && h.sent_end && !h.goaway && !h.has_pending;
+}
+
+/// Whether a connection from the pool can take a new stream, as libcurl checks before it
+/// reuses one. The frames that came while it waited, such as PING, SETTINGS and WINDOW_UPDATE,
+/// are handled now. It cannot when the server closed it, sent GOAWAY, or broke the rules.
+pub fn h2_alive(h : &mut H2, c : &mut Conn) -> bool {
+  // A frame that only began to arrive gets a second for the rest.
+  c.set_deadline(deadline_after(Duration::from_millis(1000u64)));
+  loop {
+    match c.wait_readable(1i64) {
+      Result<bool, Failure>::Ok(came) => {
+        if !came {
+          return !h.goaway;
+        }
+      },
+      Result<bool, Failure>::Err(_f) => {
+        return false;
+      }
+    }
+    match read_frame(c, h.stream) {
+      Result<Frame, Failure>::Ok(f) => {
+        match handle_control(h, c, &f) {
+          Result<i32, Failure>::Ok(_n) => {},
+          Result<i32, Failure>::Err(_f) => {
+            return false;
+          }
+        }
+      },
+      Result<Frame, Failure>::Err(_f) => {
+        return false;
+      }
+    }
+    if h.goaway {
+      return false;
+    }
+  }
 }

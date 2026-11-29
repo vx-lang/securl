@@ -46,7 +46,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 - **HTTPS:** OpenSSL 3.5, certificate checks, client certificates, and HTTPS proxies.
 - **HTTP/2:** over TLS with ALPN, or with `--http2-prior-knowledge`. HPACK is in Vx.
-- **Connection reuse:** as libcurl, with up to 5 idle connections.
+- **Connection reuse:** as libcurl, for HTTP/1.1 and HTTP/2, with up to 5 idle connections.
 - **Compression:** gzip, deflate, brotli and zstd, all decoded in Vx.
 - **Authentication:** Basic and Digest, for servers and proxies.
 - **Cookies and HSTS:** libcurl's cookie engine, `-b`, `-c` and `--hsts`.
@@ -56,7 +56,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 ## Not done yet
 
-- HTTP/2 connection reuse, `Upgrade: h2c`, HTTP/2 through a proxy, and HTTP/3.
+- `Upgrade: h2c`, HTTP/2 through a proxy, and HTTP/3.
 - Transfers at the same time: `--parallel` runs them one after another.
 - The progress meter (the `-#` bar is done), and PKCS#12 certificates.
 - `%{time_namelookup}` holds no DNS time: Vx's `std::net` resolves inside its connect.

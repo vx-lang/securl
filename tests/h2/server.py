@@ -19,7 +19,10 @@ of 127.0.0.1, and writes them to PORT_FILE as "tls plain". The paths:
   /headers        the request headers, one per line, in the body
   /small-frames   SETTINGS_MAX_FRAME_SIZE stays 16384, and the body comes in 100-byte frames
   /ping           a PING before the response
-  /goaway         GOAWAY (last stream 1) after the response
+  /goaway         GOAWAY, with this stream as the last one, after the response
+  /stream         "stream N", the number of the stream, to tell a reused connection
+  /refuse         RST_STREAM with REFUSED_STREAM on each stream but the first of a connection,
+                  else as /stream
   /endless-continuation  a header block whose CONTINUATION frames never end: 4 MiB of them,
                   and then the server waits
   /window-zero-conn, /window-zero-stream, /window-overflow-conn, /window-overflow-stream
@@ -190,7 +193,17 @@ def serve(conn, sock, stream, head, body):
         respond(conn, sock, stream, 200, [], b"the client took a bad WINDOW_UPDATE\n")
     elif path == "/goaway":
         respond(conn, sock, stream, 200, [], b"then goaway\n")
-        conn.close_connection(last_stream_id=1)
+        conn.close_connection(last_stream_id=stream)
+        sock.sendall(conn.data_to_send())
+        # h2 takes no frame after its GOAWAY. Wait for the client to close, so that no reset
+        # loses the response.
+        while sock.recv(65536):
+            pass
+        return
+    elif path == "/refuse" and stream > 1:
+        conn.reset_stream(stream, error_code=7)
+    elif path in ("/stream", "/refuse"):
+        respond(conn, sock, stream, 200, [], b"stream %d\n" % stream)
     else:
         respond(conn, sock, stream, 404, [("content-length", "0")], b"")
     sock.sendall(conn.data_to_send())

@@ -25,6 +25,8 @@
   `std::net`. `%{remote_ip}` is now the address of the peer, not its name.
 - **PROXY protocol:** `--haproxy-protocol` and `--haproxy-clientip`, after any proxy and before
   TLS.
+- **HTTP/2 connection reuse:** the next request to the same place opens the next stream of
+  the open connection, as in curl. A refused stream goes again on a new connection.
 - **Build:** Vx at commit 7a04dd3, built by `tools/build-vx.sh`, as no Vx release has its new
   `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the

@@ -2,7 +2,8 @@
 // place, as libcurl's connection pool does.
 //
 // A connection carries a request only when the `ConnKey` of the request equals the key that
-// the connection was opened with. Only this file can build a `ConnKey`, in `conn_key`, so each
+// the connection was opened with, and an HTTP/2 connection only a request that allows HTTP/2
+// (`fits`). Only this file can build a `ConnKey`, in `conn_key`, so each
 // setting that decides about reuse is in that one function, or left out of it where a reviewer
 // sees that. libcurl compares the settings in many places of `url_match_conn`, and most of its
 // advisories of 2026 are a connection reused although such a setting differed.
@@ -12,6 +13,7 @@ import sys::text;
 import securl::auth;
 import securl::bytes;
 import securl::conn;
+import securl::h2;
 import securl::options;
 import securl::socks;
 import securl::url;
@@ -93,6 +95,9 @@ struct ConnKey {
   tunnel : bool,
   // `--http2-prior-knowledge` on plain TCP: only an HTTP/2 connection fits.
   h2_prior_knowledge : bool,
+  // The request may go with HTTP/2: no `--http1.1` and no `--http1.0`. Else a connection on
+  // which TLS chose HTTP/2 does not fit, as in libcurl's `url_match_http_version`.
+  allows_h2 : bool,
   // TLS to the server, for HTTPS. The settings of a key without TLS are all empty.
   server_tls : TlsKey,
   // TLS to an HTTPS proxy.
@@ -214,6 +219,7 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     pre_credential : pre_credential,
     tunnel : tunnel,
     h2_prior_knowledge : cfg.h2_prior_knowledge && !secure && !forwards,
+    allows_h2 : !cfg.no_h2 && !cfg.http10,
     server_tls : server_tls,
     proxy_tls : proxy_tls,
     has_bind_interface : cfg.has_bind_interface,
@@ -254,11 +260,23 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
     && same_tls(&a.server_tls, &b.server_tls) && same_tls(&a.proxy_tls, &b.proxy_tls);
 }
 
-/// The open connections that wait for another request, the oldest first: `conns[i]` was
+/// An open connection, and the state of HTTP/2 on it. `h2.started` says that it speaks HTTP/2.
+struct Link {
+  conn : Conn,
+  h2 : H2,
+}
+
+/// Whether the connection `link`, opened for the key `a`, may carry a request with the key
+/// `b`.
+fn fits(a : &ConnKey, link : &Link, b : &ConnKey) -> bool {
+  return same_key(a, b) && (b.allows_h2 || !link.h2.started);
+}
+
+/// The open connections that wait for another request, the oldest first: `links[i]` was
 /// opened for `keys[i]`.
 struct Pool {
   keys : Vec<ConnKey>,
-  conns : Vec<Conn>,
+  links : Vec<Link>,
   // curl's number for the next new connection, for `-v`.
   next_id : i32,
 }
@@ -266,7 +284,7 @@ struct Pool {
 pub fn new_pool() -> Pool {
   return Pool {
     keys : Vec<ConnKey>::new(),
-    conns : Vec<Conn>::new(),
+    links : Vec<Link>::new(),
     next_id : 0
   };
 }
@@ -280,36 +298,36 @@ impl Pool {
   }
 
   /// Take the oldest connection for `key` out of the pool.
-  pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Conn> {
+  pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Link> {
     let mut at = -1;
     let mut i = 0;
     while i < self.keys.len() && at < 0 {
-      if same_key(self.keys.get_ref(i), key) {
+      if fits(self.keys.get_ref(i), self.links.get_ref(i), key) {
         at = i;
       }
       i = i + 1;
     }
     if at < 0 {
-      return Option<Conn>::None();
+      return Option<Link>::None();
     }
     return self.remove(at);
   }
 
-  /// Keep `c`, which was opened for `key`, for a later request. When the pool is full, the
+  /// Keep `link`, which was opened for `key`, for a later request. When the pool is full, the
   /// oldest connection closes.
-  pub fn keep(self : &mut Pool, key : ConnKey, c : Conn) -> void {
+  pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
     self.keys.push(key);
-    self.conns.push(c);
+    self.links.push(link);
     if self.keys.len() > MAX_IDLE {
       let _oldest = self.remove(0);
     }
   }
 
   /// Remove the connection at `at`, and its key. The others keep their order.
-  fn remove(self : &mut Pool, at : i32) -> Option<Conn> {
+  fn remove(self : &mut Pool, at : i32) -> Option<Link> {
     let mut keys = Vec<ConnKey>::new();
-    let mut conns = Vec<Conn>::new();
-    let mut taken = Option<Conn>::None();
+    let mut links = Vec<Link>::new();
+    let mut taken = Option<Link>::None();
     // `pop` gives them from the last, so they go back in the reverse order first.
     let mut i = self.keys.len() - 1;
     while i >= 0 {
@@ -321,15 +339,15 @@ impl Pool {
         },
         Option<ConnKey>::None() => {}
       }
-      match self.conns.pop() {
-        Option<Conn>::Some(c) => {
+      match self.links.pop() {
+        Option<Link>::Some(l) => {
           if i == at {
-            taken = Option<Conn>::Some(c);
+            taken = Option<Link>::Some(l);
           } else {
-            conns.push(c);
+            links.push(l);
           }
         },
-        Option<Conn>::None() => {}
+        Option<Link>::None() => {}
       }
       i = i - 1;
     }
@@ -344,11 +362,11 @@ impl Pool {
       }
     }
     loop {
-      match conns.pop() {
-        Option<Conn>::Some(c) => {
-          self.conns.push(c);
+      match links.pop() {
+        Option<Link>::Some(l) => {
+          self.links.push(l);
         },
-        Option<Conn>::None() => {
+        Option<Link>::None() => {
           break;
         }
       }

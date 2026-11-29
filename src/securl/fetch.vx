@@ -1020,17 +1020,20 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let key = conn_key(cfg, u, &proxy, tunnel, &via);
   info.hop_start_download = info.size_download;
   info.expected_size = -1i64;
-  let mut c = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, &key,
+  let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, &key,
     deadline, auth, session, info, console, sinks)?;
-  let mut h2 = new_h2();
+  let mut c = link.conn;
+  let mut h2 = link.h2;
   let mut use_h2 = false;
   let request_size = info.size_request;
   let header_total = info.size_header_total;
   let mut first = send_request(&mut c, &mut h2, &mut use_h2, cfg, u, secure, via_proxy,
     &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
-  if c.reused && connection_died(&first) && info.size_header_total == header_total {
-    // The server closed the connection while it waited in the pool. As libcurl, send the
-    // request again on a new connection.
+  // An HTTP/2 server can refuse a stream that it did not process.
+  let refused = use_h2 && h2.refused && !first.is_ok();
+  if (refused || c.reused && connection_died(&first)) && info.size_header_total == header_total {
+    // The server closed the connection while it waited in the pool, or refused the stream. As
+    // libcurl, send the request again on a new connection.
     if cfg.verbose {
       verbose_info(console, &lit("Connection died, retrying a fresh connect (retry count: 1)"));
     }
@@ -1174,7 +1177,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let mut trailers = Vec<u8>::new();
   // curl does not wait for the body of a redirect that it follows when the connection closes
   // after it, or when the body has no known end.
-  let unknown_end = (head.content_length < 0i64 || head.has_transfer_encoding) && !head.chunked;
+  // An HTTP/2 stream always has an end.
+  let unknown_end = (head.content_length < 0i64 || head.has_transfer_encoding) && !head.chunked
+    && !use_h2;
   // The same goes for a response to a request that goes again for authentication.
   let again = follow || retry;
   let mut skip_body = again && (head.close || unknown_end);
@@ -1270,12 +1275,15 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     return Result<Hop, Failure>::Err(http_error(head.status));
   }
   // The connection stays open for the next request when the response ended where its head
-  // said, and the server does not close the connection after it. securl keeps no HTTP/2
-  // connection yet.
+  // said, and the server does not close the connection after it. An HTTP/2 connection stays
+  // when both sides ended the stream and the server sent no GOAWAY.
   let ended = has_no_body(head.status, req_kind) || !skip_body;
   // libcurl closes the connection of a response that `-z` stopped.
-  let keep = !use_h2 && ended && !unmet && !stopped_sending && !closes_after(&head, via_proxy)
+  let mut keep = !use_h2 && ended && !unmet && !stopped_sending && !closes_after(&head, via_proxy)
     && c.is_idle();
+  if use_h2 {
+    keep = h2_reusable(&h2) && c.is_open();
+  }
   if cfg.verbose {
     if keep || use_h2 {
       let mut m = lit("Connection #");
@@ -1291,7 +1299,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
   }
   if keep {
-    session.pool.keep(key, c);
+    session.pool.keep(key, Link {
+      conn : c,
+      h2 : h2
+    });
   }
   return Result<Hop, Failure>::Ok(Hop {
     retry : retry,
@@ -1807,31 +1818,41 @@ fn pooled_or_new(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url
 address : &Vec<u8>, secure : bool, tunnel : bool, key : &ConnKey, deadline : Instant,
 auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo, console : &mut Console,
 sinks : &mut Sinks)
--> Result<Conn, Failure> {
+-> Result<Link, Failure> {
   loop {
     match session.pool.take(key) {
-      Option<Conn>::Some(pooled) => {
-        let mut c = pooled;
-        if c.seems_alive() {
-          c.reused = true;
-          info.remote_address = clone_bytes(&c.remote_address);
-          info.local_address = clone_bytes(&c.local_address);
+      Option<Link>::Some(pooled) => {
+        let mut link = pooled;
+        let mut alive = false;
+        if link.h2.started {
+          alive = h2_alive(&mut link.h2, &mut link.conn);
+        } else {
+          alive = link.conn.seems_alive();
+        }
+        if alive {
+          link.conn.reused = true;
+          info.remote_address = clone_bytes(&link.conn.remote_address);
+          info.local_address = clone_bytes(&link.conn.local_address);
           if cfg.verbose {
             verbose_info(console, &reusing(u, proxy));
           }
-          return Result<Conn, Failure>::Ok(c);
+          return Result<Link, Failure>::Ok(link);
         }
         if cfg.verbose {
           let mut m = lit("Connection ");
-          push_u64(&mut m, c.id as u64);
+          push_u64(&mut m, link.conn.id as u64);
           push_lit(&mut m, " seems to be dead, terminating");
           verbose_info(console, &m);
-          verbose_info(console, &shutting_down(&c));
+          verbose_info(console, &shutting_down(&link.conn));
         }
       },
-      Option<Conn>::None() => {
-        return new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, auth,
-          session, info, console, sinks);
+      Option<Link>::None() => {
+        let c = new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, auth,
+          session, info, console, sinks)?;
+        return Result<Link, Failure>::Ok(Link {
+          conn : c,
+          h2 : new_h2()
+        });
       }
     }
   }
