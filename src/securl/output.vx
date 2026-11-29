@@ -508,3 +508,22 @@ pub fn message_lines(prefix : *const i8, text : &Vec<u8>, columns : i32) -> Vec<
   }
   return out;
 }
+
+/// curl's `clobber_name`: the name number `n` that `--no-clobber` tries for the file `name`,
+/// `a-1.txt` for `a.txt`, and `a.1` for `a`, `.a` and `a.`.
+pub fn clobber_name(name : &Vec<u8>, n : i32) -> Vec<u8> {
+  let base = rfind_byte(name, 47u8) + 1;
+  let dot = rfind_byte(name, 46u8);
+  let mut out = Vec<u8>::new();
+  if dot > base && dot + 1 < name.len() {
+    out = range_of(name, 0, dot);
+    out.push(45u8);
+    push_i64(&mut out, n as i64);
+    append(&mut out, &rest_from(name, dot));
+  } else {
+    out = clone_bytes(name);
+    out.push(46u8);
+    push_i64(&mut out, n as i64);
+  }
+  return out;
+}

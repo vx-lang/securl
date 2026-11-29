@@ -14,11 +14,11 @@ Fixed in Vx:
 - [#4172](https://github.com/vx-lang/Vx/issues/4172): code generation panicked on `match f()?`.
 - [#4244](https://github.com/vx-lang/Vx/issues/4244): `std::fs` could not read or set the time of a file, or make a folder.
 - [#4252](https://github.com/vx-lang/Vx/issues/4252): `std::net` had no local address of a connection and no bind before a connect.
+- [PR #3613](https://github.com/vx-lang/Vx/pull/3613): `std::fs` had no create that fails when the file is there, for `--no-clobber`.
 - [#4284](https://github.com/vx-lang/Vx/issues/4284): a name seen only through another import clashed with a module's own, so `core::ptr::find_byte` clashed with securl's `find_byte`.
 
 Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
-- [PR #3613](https://github.com/vx-lang/Vx/pull/3613): no create that fails when the file is there, for `--no-clobber`.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.

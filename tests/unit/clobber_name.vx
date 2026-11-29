@@ -1,0 +1,22 @@
+// Checks the numbered names of `--no-clobber`, as curl's `clobber_name` in tool_cb_wrt.c.
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::output;
+
+fn named(name : Vec<u8>, n : i32, want : Vec<u8>) -> bool {
+  return same_bytes(&clobber_name(&name, n), &want);
+}
+
+fn main() -> i32 {
+  assert(named(lit("save"), 1, lit("save.1")), "no extension: the number goes after a dot");
+  assert(named(lit("log/exist1681"), 1, lit("log/exist1681.1")), "a name in a folder");
+  assert(named(lit("a.txt"), 2, lit("a-2.txt")), "an extension: the number goes before it");
+  assert(named(lit("dir/a.tar.gz"), 1, lit("dir/a.tar-1.gz")), "the last dot counts");
+  assert(named(lit(".profile"), 1, lit(".profile.1")), "a dot that starts the name");
+  assert(named(lit("dir/.profile"), 1, lit("dir/.profile.1")), "the same after a folder");
+  assert(named(lit("a."), 3, lit("a..3")), "a dot that ends the name");
+  assert(named(lit("d.d/file"), 1, lit("d.d/file.1")), "a dot in the folder");
+  assert(named(lit("x"), 9998, lit("x.9998")), "the last number that curl tries");
+  return 0;
+}

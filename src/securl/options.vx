@@ -65,6 +65,11 @@ struct UrlNode {
   num : i32,
 }
 
+// The values of `Config.clobber`.
+const CLOBBER_DEFAULT : i32 = 0;
+const CLOBBER_NEVER : i32 = 1;
+const CLOBBER_ALWAYS : i32 = 2;
+
 /// What the command line asks for.
 struct Config {
   // The URLs, each with its output and upload.
@@ -269,6 +274,10 @@ struct Config {
   ip_version : i32,
   // `--skip-existing`: no transfer for an output file that is there.
   skip_existing : bool,
+  // `--clobber` and `--no-clobber`, as curl's `file_clobber_mode`: CLOBBER_DEFAULT writes over
+  // an output file but not one that `-J` names, CLOBBER_ALWAYS writes over both, and
+  // CLOBBER_NEVER writes over none and takes the next free numbered name.
+  clobber : i32,
   // `--expect100-timeout`: how long a request with `Expect: 100-continue` waits, in ms.
   expect100_ms : i64,
   // `--ignore-content-length`: the body goes to the end of the connection.
@@ -466,6 +475,7 @@ pub fn default_config() -> Config {
     http09 : false,
     ip_version : 0,
     skip_existing : false,
+    clobber : CLOBBER_DEFAULT,
     expect100_ms : 1000i64,
     ignore_content_length : false,
     has_proto_default : false,
@@ -950,11 +960,15 @@ fn done() -> Result<i32, Failure> {
   return Result<i32, Failure>::Ok(0);
 }
 
-/// curl's error for an option that does not go with another one: its `errorf` line, and then
-/// "is badly used here".
-fn bad_use(name : &Vec<u8>, why : *const i8) -> Failure {
-  let mut m = lit(why);
-  push_lit(&mut m, "\ncurl: option ");
+/// curl's error for an option that does not go with another one: its `errorf` line, which `-s`
+/// hides unless `-S` (`quiet`), and then "is badly used here".
+fn bad_use(quiet : bool, name : &Vec<u8>, why : *const i8) -> Failure {
+  let mut m = Vec<u8>::new();
+  if !quiet {
+    m = lit(why);
+    push_lit(&mut m, "\ncurl: ");
+  }
+  push_lit(&mut m, "option ");
   append(&mut m, name);
   push_lit(&mut m, ": is badly used here");
   return fail_with(FAILED_INIT, m);
@@ -1420,7 +1434,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
       version = 1;
     }
     if cfg.tls_max != 0 && cfg.tls_max < version {
-      return Result<i32, Failure>::Err(bad_use(shown, "Minimum TLS version set higher than max"));
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown, "Minimum TLS version set higher than max"));
     }
     cfg.tls_min = version;
     return done();
@@ -1442,7 +1456,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
       return Result<i32, Failure>::Err(option_error(shown, "is badly used here"));
     }
     if version < cfg.tls_min {
-      return Result<i32, Failure>::Err(bad_use(shown,
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
         "--tls-max set lower than minimum accepted version"));
     }
     cfg.tls_max = version;
@@ -1547,16 +1561,20 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     return done();
   }
   if id == OPT_CLOBBER {
-    // Writing over a file is what securl does. `--no-clobber` needs a create that fails when
-    // the file is there, which Vx's std::fs does not have yet.
-    if !enable {
-      return Result<i32, Failure>::Err(option_error(shown, "is unknown"));
+    if cfg.use_resume && !enable {
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
+        "--continue-at is mutually exclusive with --no-clobber"));
+    }
+    if enable {
+      cfg.clobber = CLOBBER_ALWAYS;
+    } else {
+      cfg.clobber = CLOBBER_NEVER;
     }
     return done();
   }
   if id == OPT_RANGE {
     if cfg.use_resume {
-      return Result<i32, Failure>::Err(bad_use(shown, "--continue-at is mutually exclusive with --range"));
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown, "--continue-at is mutually exclusive with --range"));
     }
     cfg.has_range = true;
     cfg.range = clone_bytes(value);
@@ -1609,7 +1627,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_ETAG_SAVE || id == OPT_ETAG_COMPARE {
     if cfg.num_urls > 1 {
-      return Result<i32, Failure>::Err(bad_use(shown,
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
         "The etag options only work on a single URL"));
     }
     if value.len() == 0 {
@@ -1826,11 +1844,15 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_CONTINUE_AT {
     if cfg.has_range {
-      return Result<i32, Failure>::Err(bad_use(shown, "--continue-at is mutually exclusive with --range"));
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown, "--continue-at is mutually exclusive with --range"));
     }
     if cfg.remove_on_error {
-      return Result<i32, Failure>::Err(bad_use(shown,
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
         "--continue-at is mutually exclusive with --remove-on-error"));
+    }
+    if cfg.clobber == CLOBBER_NEVER {
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
+        "--continue-at is mutually exclusive with --no-clobber"));
     }
     if eq_lit(value, "-") {
       cfg.resume_current = true;
@@ -2055,7 +2077,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_REMOVE_ON_ERROR {
     if cfg.use_resume && enable {
-      return Result<i32, Failure>::Err(bad_use(shown,
+      return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
         "--continue-at is mutually exclusive with --remove-on-error"));
     }
     cfg.remove_on_error = enable;
@@ -2170,7 +2192,7 @@ fn add_url(cfg : &mut Config, url : &Vec<u8>, shown : &Vec<u8>) -> Result<i32, F
 fn count_url(cfg : &mut Config, shown : &Vec<u8>) -> Result<i32, Failure> {
   cfg.num_urls = cfg.num_urls + 1;
   if cfg.num_urls > 1 && (cfg.has_etag_save || cfg.has_etag_compare) {
-    return Result<i32, Failure>::Err(bad_use(shown,
+    return Result<i32, Failure>::Err(bad_use(cfg.silent && !cfg.show_error, shown,
       "The etag options only work on a single URL"));
   }
   return done();

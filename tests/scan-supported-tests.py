@@ -38,9 +38,8 @@ socks5-gssapi-service service-name preproxy parallel parallel-immediate parallel
 parallel-max-host remote-time create-dirs interface local-port haproxy-protocol haproxy-clientip
 """.split())
 SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn461ZR")
-# The `--no-` forms of supported options that securl refuses: `--no-clobber` needs a create
-# that fails when the file is there, which Vx's std::fs does not have yet.
-UNSUPPORTED_NEGATIONS = {"no-clobber"}
+# The `--no-` forms of supported options that securl refuses: none now.
+UNSUPPORTED_NEGATIONS = set()
 # The short options that take a value: the rest of the word is that value.
 SHORT_WITH_VALUE = set("AbcdDeFHmorTuwXxUEKCz")
 

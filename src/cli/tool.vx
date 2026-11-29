@@ -783,6 +783,9 @@ struct OutputState {
   // transfer asked for the file at all.
   warning : Vec<u8>,
   asked : bool,
+  // The new file that a try made where no file may be written over (`--no-clobber`, or `-J`).
+  // curl keeps it open over the tries of `--retry`, so a retry writes it again.
+  made : Vec<u8>,
 }
 
 fn empty_output_state() -> OutputState {
@@ -797,7 +800,8 @@ fn empty_output_state() -> OutputState {
     resume : 0i64,
     resume_current : false,
     warning : Vec<u8>::new(),
-    asked : false
+    asked : false,
+    made : Vec<u8>::new()
   };
 }
 
@@ -888,7 +892,8 @@ info : &TransferInfo, sleep : &mut i64, left : i64, elapsed : i64) -> i64 {
 
 /// Open the output file of `plan` when the transfer needs it, and note it in `state`. With
 /// `-J` and a `-O` file, `name` from the response (when `from_server`) names the file in the
-/// output folder instead, and an existing file there stays: curl refuses to write over it.
+/// output folder instead. As curl, an existing file that `-J` names stays, unless `--clobber`,
+/// and with `--no-clobber` no file is written over.
 fn open_planned(files : &Files, cfg : &Config, state : &mut OutputState, plan : &OutputPlan,
 name : &Vec<u8>, from_server : bool) -> Result<File, Failure> {
   state.asked = true;
@@ -897,16 +902,66 @@ name : &Vec<u8>, from_server : bool) -> Result<File, Failure> {
   if server_name {
     path = in_output_dir(cfg, name);
   }
-  state.created = !file_exists(files, &path);
-  if server_name && !state.created {
-    state.warning = lit_then("Failed to open the file ", &lit_then_lit(&path, ": File exists"));
-    return Result<File, Failure>::Err(fail_lit(WRITE_ERROR, "Failed writing header"));
+  let exclusive = cfg.clobber == CLOBBER_NEVER || cfg.clobber == CLOBBER_DEFAULT && server_name;
+  if exclusive {
+    if state.made.len() == 0 {
+      return create_exclusive(files, cfg, state, &path, server_name);
+    }
+    path = clone_bytes(&state.made);
   }
+  state.created = !file_exists(files, &path);
   state.path = clone_bytes(&path);
   if state.keep || state.resume > 0i64 {
     return open_to_append(files, &path);
   }
   return create_file(files, &path);
+}
+
+/// Make a new output file at `path`, as curl's `tool_create_output_file` with `O_EXCL`. With
+/// `--no-clobber`, a name that a file or a folder has gives way to the next of curl's numbered
+/// names, for up to 9999 tries.
+fn create_exclusive(files : &Files, cfg : &Config, state : &mut OutputState, path : &Vec<u8>,
+server_name : bool) -> Result<File, Failure> {
+  let mut name = clone_bytes(path);
+  let mut next = 1;
+  loop {
+    match create_new_file(files, &name) {
+      Result<File, FileError>::Ok(f) => {
+        state.created = true;
+        state.path = clone_bytes(&name);
+        state.made = name;
+        return Result<File, Failure>::Ok(f);
+      },
+      Result<File, FileError>::Err(e) => {
+        let mut taken = false;
+        match e {
+          FileError::AlreadyExists() => {
+            taken = true;
+          },
+          FileError::Os(code) => {
+            // EISDIR
+            taken = code == 21;
+          },
+          _ => {}
+        }
+        if cfg.clobber == CLOBBER_NEVER && taken && next < 9999 {
+          name = clobber_name(path, next);
+          next = next + 1;
+          continue;
+        }
+        // curl names the first file in its warning.
+        if server_name {
+          let mut m = lit_then("Failed to open the file ", path);
+          push_lit(&mut m, ": ");
+          append(&mut m, &file_error_text(e));
+          state.warning = m;
+          return Result<File, Failure>::Err(fail_lit(WRITE_ERROR, "Failed writing header"));
+        }
+        return Result<File, Failure>::Err(fail_with(WRITE_ERROR,
+          lit_then("Failed to open the file ", path)));
+      }
+    }
+  }
 }
 
 /// Clean up the output file of a transfer that failed. curl opens its output file only when the
@@ -1816,6 +1871,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   let mut retries = 0;
   let mut created = false;
   let mut keep = false;
+  let mut made = Vec<u8>::new();
   // `-#`: curl's own progress bar, which goes on over the tries. curl does not draw it when
   // the output goes to a terminal, which securl cannot tell.
   let first_resume = source_resume(files, cfg, &plan, uploads);
@@ -1826,6 +1882,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     info = new_info();
     state = empty_output_state();
     state.keep = keep;
+    state.made = clone_bytes(&made);
     state.retrying = retries > 0;
     state.later_in_group = !group_first;
     code = 0;
@@ -1865,6 +1922,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
         &mut info, &mut state);
     }
     created = created || state.created;
+    made = clone_bytes(&state.made);
     match result {
       Result<i32, Failure>::Ok(_v) => {},
       Result<i32, Failure>::Err(f) => {
