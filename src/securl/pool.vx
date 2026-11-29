@@ -37,6 +37,13 @@ struct Proxy {
   // The Unix-domain socket of a SOCKS proxy given as `socks5h://localhost/PATH`, as in curl,
   // or empty for a proxy on TCP.
   unix_path : Vec<u8>,
+  // `--preproxy`: the SOCKS proxy that connects to this HTTP proxy, when `has_pre`, as the
+  // fields above say a proxy.
+  has_pre : bool,
+  pre_kind : i32,
+  pre_url : Url,
+  pre_credential : Credential,
+  pre_unix_path : Vec<u8>,
 }
 
 /// The TLS settings of one side of a connection: whether it checks the certificate of the
@@ -78,6 +85,10 @@ struct ConnKey {
   proxy_unix_path : Vec<u8>,
   // The credentials for the proxy. A SOCKS5 proxy checked them when the connection opened.
   proxy_credential : Credential,
+  // The SOCKS proxy of `--preproxy` before the proxy: its kind, host, port and Unix-domain
+  // socket, or empty, and its credentials.
+  pre : Vec<u8>,
+  pre_credential : Credential,
   // The connection is a CONNECT tunnel through the proxy.
   tunnel : bool,
   // `--http2-prior-knowledge` on plain TCP: only an HTTP/2 connection fits.
@@ -170,6 +181,18 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     proxy_port = proxy.url.port;
     proxy_credential = clone_credential(&proxy.credential);
   }
+  let mut pre = Vec<u8>::new();
+  let mut pre_credential = no_credential(u);
+  if proxy.used && proxy.has_pre {
+    push_u64(&mut pre, proxy.pre_kind as u64);
+    push_lit(&mut pre, " ");
+    append(&mut pre, &to_lower(&proxy.pre_url.host));
+    push_lit(&mut pre, ":");
+    push_u64(&mut pre, proxy.pre_url.port as u64);
+    push_lit(&mut pre, " ");
+    append(&mut pre, &proxy.pre_unix_path);
+    pre_credential = clone_credential(&proxy.pre_credential);
+  }
   return ConnKey {
     scheme : to_lower(&u.scheme),
     host : host,
@@ -182,6 +205,8 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     proxy_port : proxy_port,
     proxy_unix_path : clone_bytes(&proxy.unix_path),
     proxy_credential : proxy_credential,
+    pre : pre,
+    pre_credential : pre_credential,
     tunnel : tunnel,
     h2_prior_knowledge : cfg.h2_prior_knowledge && !secure && !forwards,
     server_tls : server_tls,
@@ -206,6 +231,7 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
     && same_bytes(&a.proxy_host, &b.proxy_host) && a.proxy_port == b.proxy_port
     && same_bytes(&a.proxy_unix_path, &b.proxy_unix_path)
     && same_credential(&a.proxy_credential, &b.proxy_credential)
+    && same_bytes(&a.pre, &b.pre) && same_credential(&a.pre_credential, &b.pre_credential)
     && a.tunnel == b.tunnel && a.h2_prior_knowledge == b.h2_prior_knowledge
     && same_tls(&a.server_tls, &b.server_tls) && same_tls(&a.proxy_tls, &b.proxy_tls);
 }

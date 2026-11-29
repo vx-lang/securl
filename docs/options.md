@@ -20,8 +20,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
 `--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
-`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter`, and
-`--proxy-service-name`
+`--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter` `--preproxy`,
+and `--proxy-service-name`
 `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl does not have).
 
 ## Notes
@@ -47,6 +47,6 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 - **`--variable`:** `NAME=TEXT`, `NAME@FILE`, `%ENV` and byte ranges, and the functions
   `trim`, `json`, `url`, `b64` and `64dec` in `{{NAME:...}}`.
 - **Proxies:** `-x`, the proxy variables of the environment, `--noproxy`, and SOCKS 4, 4a, 5
-  and 5h, also over a Unix-domain socket.
+  and 5h, also over a Unix-domain socket. `--preproxy` is a SOCKS proxy before the HTTP proxy.
 
 securl accepts all of the top 20 options of the 2025 curl user survey.

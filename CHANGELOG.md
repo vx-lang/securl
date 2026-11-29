@@ -18,6 +18,7 @@
 - **`--libcurl`:** writes the C source that curl writes, line for line.
 - **TLS versions:** `--tlsv1.0` to `--tlsv1.3`, `--tls-max` and `--proxy-tlsv1`.
 - **`-#`:** curl's progress bar. A Content-Length of 2^63 - 1 is no longer refused.
+- **`--preproxy`:** a SOCKS proxy before the HTTP proxy, as in curl.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

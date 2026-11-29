@@ -542,15 +542,21 @@ fn lookup_addresses(network : &Network, name : &Vec<u8>) -> Option<Vec<Vec<u8>>>
   }
 }
 
-/// What the SOCKS proxy `proxy` needs to connect to the server of `u`. SOCKS4 and SOCKS5 send
-/// the address of the server, so this looks it up: with `--resolve`, or as an address, or else
-/// with the network right.
+/// What the SOCKS proxy `proxy` needs to connect to the server of `u`.
 fn socks_request(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy)
 -> Result<SocksRequest, Failure> {
-  let target = connect_target(cfg, u)?;
+  return socks_request_to(network, cfg, connect_target(cfg, u)?, proxy.kind, &proxy.url,
+    &proxy.credential);
+}
+
+/// What a SOCKS proxy of `kind` at `proxy` needs to connect to `target`. SOCKS4 and SOCKS5 send
+/// the address of the target, so this looks it up: with `--resolve`, or as an address, or else
+/// with the network right.
+fn socks_request_to(network : &Network, cfg : &Config, target : Target, kind : i32, proxy : &Url,
+credential : &Credential) -> Result<SocksRequest, Failure> {
   let mut addresses = Vec<Vec<u8>>::new();
   let mut lookup_failed = false;
-  if socks_resolves_locally(proxy.kind) {
+  if socks_resolves_locally(kind) {
     let name = resolve_rule(cfg, &target.host, target.port)?;
     match parse_ipv4(&name) {
       Option<Vec<u8>>::Some(a) => {
@@ -580,13 +586,13 @@ fn socks_request(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy)
     }
   }
   return Result<SocksRequest, Failure>::Ok(SocksRequest {
-    kind : proxy.kind,
+    kind : kind,
     host : target.host,
     port : target.port,
     addresses : addresses,
     lookup_failed : lookup_failed,
-    proxy : clone_url(&proxy.url),
-    credential : clone_credential(&proxy.credential)
+    proxy : clone_url(proxy),
+    credential : clone_credential(credential)
   });
 }
 
@@ -985,7 +991,11 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
 
   // `--unix-socket` needs no address: `--connect-to` and `--resolve` do not apply to it.
   let mut address = Vec<u8>::new();
-  if proxy.used {
+  if proxy.used && proxy.has_pre {
+    // `--preproxy`: the connection goes to the SOCKS proxy, which connects to the proxy.
+    let pre_host = resolve_rule(cfg, &proxy.pre_url.host, proxy.pre_url.port)?;
+    address = address_of(&family_host(network, cfg, &pre_host, true)?, proxy.pre_url.port);
+  } else if proxy.used {
     // `--connect-to` is for the server, not for the proxy, as in curl.
     let proxy_host = resolve_rule(cfg, &proxy.url.host, proxy.url.port)?;
     address = address_of(&family_host(network, cfg, &proxy_host, true)?, proxy.url.port);
@@ -1549,6 +1559,16 @@ console : &mut Console) -> Result<Conn, Failure> {
     push_u64(&mut m, u.port as u64);
     verbose_info(console, &m);
   }
+  // `--preproxy`: the SOCKS proxy connects to the HTTP proxy.
+  if proxy.used && proxy.has_pre {
+    let to_proxy = Target {
+      host : clone_bytes(&proxy.url.host),
+      port : proxy.url.port
+    };
+    let request = socks_request_to(network, cfg, to_proxy, proxy.pre_kind, &proxy.pre_url,
+      &proxy.pre_credential)?;
+    let _pre = socks_connect(&mut c, &request)?;
+  }
   // An HTTPS proxy speaks TLS, with ALPN for HTTP/1.1 only, as curl does without
   // `--proxy-http2`.
   if proxy.used && proxy.kind == PROXY_HTTPS {
@@ -1585,6 +1605,10 @@ tunnel : bool, deadline : Instant, info : &mut TransferInfo, console : &mut Cons
       label : label
     };
     return open_unix_peer(network, cfg, &cfg.unix_socket, &names, deadline, info, console);
+  }
+  if proxy.has_pre && proxy.pre_unix_path.len() > 0 {
+    let names = conn_names(cfg, u, proxy, tunnel)?;
+    return open_unix_peer(network, cfg, &proxy.pre_unix_path, &names, deadline, info, console);
   }
   if proxy.unix_path.len() > 0 {
     let names = conn_names(cfg, u, proxy, tunnel)?;
@@ -1938,14 +1962,21 @@ fn proxy_env_value(console : &mut Console, cfg : &Config, a : *const i8, b : *co
 /// The proxy for a request to `u`, as libcurl chooses it. securl speaks only to HTTP proxies.
 /// `--noproxy`, or else `no_proxy` or `NO_PROXY`, names the hosts that go direct. Then `-x`,
 /// where an empty value means no proxy. Then the variables: `https_proxy` or `HTTPS_PROXY`
-/// for HTTPS, `http_proxy` for HTTP, and last `all_proxy` or `ALL_PROXY`.
+/// for HTTPS, `http_proxy` for HTTP, and last `all_proxy` or `ALL_PROXY`. `--preproxy` is a
+/// SOCKS proxy before the HTTP proxy, or the SOCKS proxy when there is no other, and with it
+/// curl reads no variables.
 fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, Failure> {
   let none = Proxy {
     used : false,
     kind : PROXY_HTTP,
     url : clone_url(u),
     credential : no_credential(u),
-    unix_path : Vec<u8>::new()
+    unix_path : Vec<u8>::new(),
+    has_pre : false,
+    pre_kind : PROXY_SOCKS4,
+    pre_url : clone_url(u),
+    pre_credential : no_credential(u),
+    pre_unix_path : Vec<u8>::new()
   };
   // A Unix-domain socket goes to no proxy, and curl reads no proxy variables for it.
   if cfg.has_unix_socket {
@@ -1959,7 +1990,7 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
     return Result<Proxy, Failure>::Ok(none);
   }
   let mut given = clone_bytes(&cfg.proxy);
-  if !cfg.proxy_set {
+  if !cfg.proxy_set && !cfg.has_preproxy {
     if eq_lit(&u.scheme, "https") {
       given = proxy_env_value(console, cfg, "https_proxy", "HTTPS_PROXY");
     } else {
@@ -1969,22 +2000,52 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
       given = proxy_env_value(console, cfg, "all_proxy", "ALL_PROXY");
     }
   }
+  if cfg.has_preproxy {
+    let pre = parse_proxy(cfg, &cfg.preproxy, PROXY_SOCKS4, true)?;
+    if given.len() == 0 {
+      return Result<Proxy, Failure>::Ok(pre);
+    }
+    let mut proxy = parse_proxy(cfg, &given, proxy_default_kind(cfg), false)?;
+    if is_socks(proxy.kind) {
+      let mut m = lit("Having a SOCKS pre-proxy and proxy is not supported with '");
+      append(&mut m, &given);
+      push_lit(&mut m, "'");
+      return Result<Proxy, Failure>::Err(fail_with(COULDNT_RESOLVE_PROXY, m));
+    }
+    proxy.has_pre = true;
+    proxy.pre_kind = pre.kind;
+    proxy.pre_url = pre.url;
+    proxy.pre_credential = pre.credential;
+    proxy.pre_unix_path = pre.unix_path;
+    return Result<Proxy, Failure>::Ok(proxy);
+  }
   if given.len() == 0 {
     return Result<Proxy, Failure>::Ok(none);
   }
-  let mut text = clone_bytes(&given);
-  // The kind of proxy comes from the scheme of its URL, or else from `--socks5` and the other
-  // options that name a SOCKS proxy. A proxy from the environment is HTTP by default.
-  let mut kind = PROXY_HTTP;
+  return parse_proxy(cfg, &given, proxy_default_kind(cfg), false);
+}
+
+/// The kind of a proxy with no scheme: from `--socks5` and the other options that name a SOCKS
+/// proxy, and HTTP for a proxy from the environment.
+fn proxy_default_kind(cfg : &Config) -> i32 {
   if cfg.proxy_set {
-    kind = cfg.proxy_kind;
+    return cfg.proxy_kind;
   }
+  return PROXY_HTTP;
+}
+
+/// The proxy `given`, as libcurl's `parse_proxy`: its kind comes from the scheme of its URL,
+/// or else is `kind`. A pre-proxy is only SOCKS, and its credentials are only in its URL.
+fn parse_proxy(cfg : &Config, given : &Vec<u8>, default_kind : i32, for_pre : bool)
+-> Result<Proxy, Failure> {
+  let mut text = clone_bytes(given);
+  let mut kind = default_kind;
   let sep = find_seq(&text, &lit("://"), 0);
   if sep >= 0 {
     kind = proxy_kind_of_scheme(&range_of(&text, 0, sep));
     if kind < 0 {
       let mut m = lit("Unsupported proxy scheme for '");
-      append(&mut m, &given);
+      append(&mut m, given);
       push_lit(&mut m, "'");
       return Result<Proxy, Failure>::Err(fail_with(COULDNT_CONNECT, m));
     }
@@ -1993,7 +2054,7 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
   } else {
     // With no scheme, a `/` at the start ends the host before it starts.
     if starts_lit(&text, "/") {
-      return Result<Proxy, Failure>::Err(proxy_syntax_failure(&given,
+      return Result<Proxy, Failure>::Err(proxy_syntax_failure(given,
         &fail_lit(URL_MALFORMAT, "URL rejected: No host present")));
     }
     text = lit_then("http://", &text);
@@ -2003,9 +2064,15 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
   let mut url = match parsed {
     Result<Url, Failure>::Ok(v) => { v },
     Result<Url, Failure>::Err(f) => {
-      return Result<Proxy, Failure>::Err(proxy_syntax_failure(&given, &f));
+      return Result<Proxy, Failure>::Err(proxy_syntax_failure(given, &f));
     }
   };
+  if for_pre && !is_socks(kind) {
+    let mut m = lit("Unsupported pre-proxy type for '");
+    append(&mut m, given);
+    push_lit(&mut m, "'");
+    return Result<Proxy, Failure>::Err(fail_with(COULDNT_RESOLVE_PROXY, m));
+  }
   if !has_port_in(&text) {
     // libcurl's default ports for a proxy: 443 over TLS, and else 1080.
     url.port = 1080;
@@ -2013,7 +2080,11 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
       url.port = 443;
     }
   }
-  let credential = proxy_credential(&url, cfg.has_proxy_user, &cfg.proxy_user);
+  let no_user = Vec<u8>::new();
+  let mut credential = proxy_credential(&url, false, &no_user);
+  if !for_pre {
+    credential = proxy_credential(&url, cfg.has_proxy_user, &cfg.proxy_user);
+  }
   // A SOCKS proxy on the host `localhost` with a path is the Unix-domain socket at that path.
   let mut unix_path = Vec<u8>::new();
   if is_socks(kind) && eq_lit_nocase(&url.host, "localhost") {
@@ -2022,12 +2093,19 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
       unix_path = path;
     }
   }
+  let pre_url = clone_url(&url);
+  let pre_credential = no_credential(&url);
   return Result<Proxy, Failure>::Ok(Proxy {
     used : true,
     kind : kind,
     url : url,
     credential : credential,
-    unix_path : unix_path
+    unix_path : unix_path,
+    has_pre : false,
+    pre_kind : PROXY_SOCKS4,
+    pre_url : pre_url,
+    pre_credential : pre_credential,
+    pre_unix_path : Vec<u8>::new()
   });
 }
 

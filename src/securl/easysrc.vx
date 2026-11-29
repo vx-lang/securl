@@ -518,6 +518,9 @@ forms : &Vec<FormPart>) -> bool {
     set_str(src, "CURLOPT_PROXYUSERPWD", &cfg.proxy_user);
   }
   set_flag(src, "CURLOPT_HTTPPROXYTUNNEL", cfg.proxytunnel);
+  if cfg.has_preproxy {
+    set_str(src, "CURLOPT_PRE_PROXY", &cfg.preproxy);
+  }
   // curl takes one method for the proxy, the first of these that was given.
   if (cfg.proxy_auth_type & 1073741824) != 0 {
     set_auth(src, "CURLOPT_PROXYAUTH", curl_auth_bits(cfg.proxy_auth_type));

@@ -886,4 +886,32 @@ check "--proxy-tlsv1 still reaches an HTTPS proxy" 0 "hello over tls" \
   -sS --proxy-tlsv1 --proxy-cacert "$certs/ca.pem" --cacert "$certs/ca.pem" \
   -x "https://localhost:$tlsproxy" "https://localhost:$https/"
 
+# --preproxy: a SOCKS proxy that connects to the HTTP proxy.
+s=127.0.0.1:$socks
+check "--preproxy, then a CONNECT tunnel" 0 "hello over tls" -sS --preproxy "socks5://$s" \
+  -x "127.0.0.1:$proxy" --cacert "$certs/ca.pem" "https://localhost:$https/"
+check "--preproxy to an HTTPS proxy" 0 "hello over tls" -sS --preproxy "socks5h://$s" \
+  -x "https://localhost:$tlsproxy" --proxy-cacert "$certs/ca.pem" --cacert "$certs/ca.pem" \
+  "https://localhost:$https/"
+check "--preproxy is SOCKS4 with no scheme" 0 "hello over tls" -sS --preproxy "$s" \
+  -x "127.0.0.1:$proxy" --cacert "$certs/ca.pem" "https://localhost:$https/"
+check "--preproxy over a Unix-domain socket" 0 "405" -sS -o /dev/null -w '%{http_code}' \
+  --preproxy "socks5h://localhost$usocks5" -x "127.0.0.1:$proxy" "http://localhost:$http/"
+check "--preproxy alone is the SOCKS proxy" 0 "hello over tls" -sS --preproxy "socks4://$s" \
+  "http://localhost:$http/"
+curl_env="https_proxy=http://127.0.0.1:1"
+check "  and the proxy variables do not count" 0 "hello over tls" -sS --preproxy "socks5h://$s" \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+curl_env=
+check "a --preproxy that does not listen" 7 "" -sS --preproxy socks5://127.0.0.1:1 \
+  -x "127.0.0.1:$proxy" --cacert "$certs/ca.pem" "https://localhost:$https/"
+check "an HTTP --preproxy" 5 "" -sS --preproxy "http://127.0.0.1:$proxy" \
+  -x "127.0.0.1:$proxy" "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: (5) Unsupported pre-proxy type for 'http://127.0.0.1:$proxy'"
+check "--preproxy and a SOCKS -x" 5 "" -sS --preproxy "socks5://$s" -x "socks5://$s" \
+  "https://localhost:$https/"
+stderr_has "  with curl's message" \
+  "curl: (5) Having a SOCKS pre-proxy and proxy is not supported with 'socks5://$s'"
+check "a blank --preproxy" 2 "" --preproxy '' "https://localhost:$https/"
+
 exit $fail
