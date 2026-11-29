@@ -36,7 +36,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 758 of 762 |
 | The ones that use only options securl has (`make test-supported`) | 679 of 679 |
 | TLS, proxy and limit tests (`make test-tls`) | 336 of 336 |
-| HTTP/2 tests (`make test-h2`) | 32 of 32 |
+| HTTP/2 tests (`make test-h2`) | 40 of 40 |
 | Unit tests (`make unit`) | 16 of 16 |
 | libFuzzer on 12 parsers (`make fuzz`) | no crash in 50 million inputs |
 
