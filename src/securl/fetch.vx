@@ -1021,6 +1021,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   info.expected_size = -1i64;
   let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, &key,
     deadline, auth, session, info, console, sinks)?;
+  console.request_connected();
   let mut c = link.conn;
   let mut h2 = link.h2;
   let mut use_h2 = false;
@@ -2567,11 +2568,14 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     if netrc_note.len() > 0 && cfg.verbose {
       verbose_info(console, &netrc_note);
     }
-    let hop = one_hop(network, tls, cfg, headers, &u, req_kind, ignore_custom, no_expect, body,
+    console.request_starts();
+    let done = one_hop(network, tls, cfg, headers, &u, req_kind, ignore_custom, no_expect, body,
       &creds,
       &scope, same_host,
       has_referer, &referer, deadline, form_boundary, &mut auth, session, console, sinks,
-      info, opener)?;
+      info, opener);
+    console.request_ends(done.is_ok());
+    let hop = done?;
     if hop.expect_failed && !no_expect {
       no_expect = true;
       continue;

@@ -682,3 +682,396 @@ impl ParallelMeter {
     return out;
   }
 }
+
+/// The progress meter that curl draws when no option asks for another, as libcurl's
+/// progress.c: a head of two lines, then a line when the connection of a request is up, a line
+/// a second while it goes, and a last line and a newline when it ends. The head goes once for
+/// all the tries and requests of a URL.
+struct ProgressMeter {
+  shown : bool,
+  header : bool,
+  // `-C`: where the transfer goes on from, which the head says.
+  resume_from : i64,
+  // When the try started, as libcurl's `Curl_pgrsStart`, and the time since then.
+  start : Instant,
+  spent_us : i64,
+  // The connection of the request is up: the request draws lines, and ends them.
+  connected : bool,
+  // The counts of the request, as libcurl's: a total that is not known is 0.
+  dl_now : i64,
+  dl_total : i64,
+  dl_known : bool,
+  ul_now : i64,
+  ul_total : i64,
+  ul_known : bool,
+  // The current speed, from the bytes and the times of the last 6 records, a second apart.
+  records : i32,
+  record_bytes : Vec<i64>,
+  record_us : Vec<i64>,
+  current_speed : i64,
+  // When the last line went, or -1 when the next one must go.
+  lastshow_us : i64,
+}
+
+// libcurl's CURL_SPEED_RECORDS: 5 seconds of records, and one more.
+const SPEED_RECORDS : i32 = 6;
+
+/// No progress meter: `-s`, `--no-progress-meter`, `-#`, `--parallel`, or output to a
+/// terminal.
+pub fn hidden_meter() -> ProgressMeter {
+  let mut m = ProgressMeter {
+    shown : false,
+    header : false,
+    resume_from : 0i64,
+    start : Instant::now(),
+    spent_us : 0i64,
+    connected : false,
+    dl_now : 0i64,
+    dl_total : 0i64,
+    dl_known : false,
+    ul_now : 0i64,
+    ul_total : 0i64,
+    ul_known : false,
+    records : 0,
+    record_bytes : Vec<i64>::new(),
+    record_us : Vec<i64>::new(),
+    current_speed : 0i64,
+    lastshow_us : 0i64
+  };
+  let mut i = 0;
+  while i < SPEED_RECORDS {
+    m.record_bytes.push(0i64);
+    m.record_us.push(0i64);
+    i = i + 1;
+  }
+  return m;
+}
+
+/// The progress meter of the transfer of a URL, which goes on from the byte `resume_from`.
+pub fn shown_meter(resume_from : i64) -> ProgressMeter {
+  let mut m = hidden_meter();
+  m.shown = true;
+  m.resume_from = resume_from;
+  return m;
+}
+
+/// `bytes` in 6 characters, as libcurl's `max6out`: `123456`, ` 1.99M` or `127.9k`.
+pub fn meter_size(bytes : i64) -> Vec<u8> {
+  if bytes < 100000i64 {
+    return padded_number(bytes, 6);
+  }
+  let units = lit("kMGTPE");
+  let mut b = bytes;
+  let mut k = 0;
+  let mut n = b / 1024i64;
+  while n >= 1000i64 && k + 1 < units.len() {
+    b = n;
+    k = k + 1;
+    n = b / 1024i64;
+  }
+  let rest = b % 1024i64;
+  let mut out = Vec<u8>::new();
+  if n <= 99i64 {
+    out = padded_number(n, 2);
+    out.push(46u8);
+    append(&mut out, &two_digits(rest * 100i64 / 1024i64));
+  } else {
+    out = padded_number(n, 3);
+    out.push(46u8);
+    push_i64(&mut out, rest * 10i64 / 1024i64);
+  }
+  out.push(units.get(k));
+  return out;
+}
+
+/// A time of 7 characters, as libcurl's `time2str`: `  MM:SS`, `H:MM:SS`, hours, days, months
+/// or years for a long time, and spaces for none.
+pub fn meter_time(seconds : i64) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  if seconds <= 0i64 {
+    return padded_left(&out, 7);
+  }
+  let h = seconds / 3600i64;
+  if h <= 99i64 {
+    let m = (seconds - h * 3600i64) / 60i64;
+    if h <= 9i64 {
+      let s = seconds - h * 3600i64 - m * 60i64;
+      if h > 0i64 {
+        push_i64(&mut out, h);
+        out.push(58u8);
+      } else {
+        push_lit(&mut out, "  ");
+      }
+      append(&mut out, &two_digits(m));
+      out.push(58u8);
+      append(&mut out, &two_digits(s));
+      return out;
+    }
+    push_i64(&mut out, h);
+    push_lit(&mut out, "h ");
+    append(&mut out, &two_digits(m));
+    out.push(109u8);
+    return out;
+  }
+  let d = seconds / 86400i64;
+  if d <= 99i64 {
+    out = padded_number(d, 2);
+    push_lit(&mut out, "d ");
+    append(&mut out, &two_digits((seconds - d * 86400i64) / 3600i64));
+    out.push(104u8);
+    return out;
+  }
+  if d <= 999i64 {
+    out = padded_number(d, 6);
+    out.push(100u8);
+    return out;
+  }
+  let months = d / 30i64;
+  if months <= 999i64 {
+    out = padded_number(months, 6);
+    out.push(109u8);
+    return out;
+  }
+  let y = d / 365i64;
+  if y <= 99999i64 {
+    out = padded_number(y, 6);
+    out.push(121u8);
+    return out;
+  }
+  return lit(">99999y");
+}
+
+/// The average speed of `size` bytes in `us` microseconds, as libcurl's `trspeed`.
+fn average_speed(size : i64, us : i64) -> i64 {
+  if us < 1i64 {
+    if size < BAR_OFFT_MAX / 1000000i64 {
+      return size * 1000000i64;
+    }
+    return BAR_OFFT_MAX;
+  }
+  if size < BAR_OFFT_MAX / 1000000i64 {
+    return size * 1000000i64 / us;
+  }
+  if us >= 1000000i64 {
+    return size / (us / 1000000i64);
+  }
+  return BAR_OFFT_MAX;
+}
+
+/// The percent of `now` in `total`, as libcurl's `pgrs_est_percent`.
+fn estimate_percent(total : i64, now : i64) -> i64 {
+  if total > 10000i64 {
+    return now / (total / 100i64);
+  }
+  if total > 0i64 {
+    return now * 100i64 / total;
+  }
+  return 0i64;
+}
+
+impl ProgressMeter {
+  /// A try of the transfer starts, as libcurl's `Curl_pgrsStart`.
+  pub fn start_try(self : &mut ProgressMeter) -> void {
+    self.start = Instant::now();
+    self.spent_us = 0i64;
+    self.start_request();
+  }
+
+  /// A request of the try starts, as libcurl's `Curl_pgrsReset`: each redirect, and each
+  /// request again with credentials, counts from 0.
+  pub fn start_request(self : &mut ProgressMeter) -> void {
+    self.connected = false;
+    self.dl_now = 0i64;
+    self.dl_total = 0i64;
+    self.dl_known = false;
+    self.ul_now = 0i64;
+    self.ul_total = 0i64;
+    self.ul_known = false;
+    self.records = 0;
+    self.current_speed = 0i64;
+  }
+
+  /// The connection of the request is up: the first line, and the head before it once.
+  pub fn connect_done(self : &mut ProgressMeter) -> Vec<u8> {
+    if !self.shown {
+      return Vec<u8>::new();
+    }
+    self.connected = true;
+    return self.update(false);
+  }
+
+  /// The counts of the download: the length of the body, or -1 when it is not known, and the
+  /// bytes so far. The text to write, which may be empty.
+  pub fn download(self : &mut ProgressMeter, total : i64, now : i64) -> Vec<u8> {
+    self.dl_known = total >= 0i64;
+    self.dl_total = 0i64;
+    if self.dl_known {
+      self.dl_total = total;
+    }
+    self.dl_now = now;
+    return self.update(false);
+  }
+
+  /// The counts of the upload, as `download`.
+  pub fn upload(self : &mut ProgressMeter, total : i64, now : i64) -> Vec<u8> {
+    self.ul_known = total >= 0i64;
+    self.ul_total = 0i64;
+    if self.ul_known {
+      self.ul_total = total;
+    }
+    self.ul_now = now;
+    return self.update(false);
+  }
+
+  /// The request ended, as libcurl's `Curl_pgrsDone`: a last line, and a newline. `complete`
+  /// says that all of the response came. A request that did not connect draws nothing.
+  pub fn request_done(self : &mut ProgressMeter, complete : bool) -> Vec<u8> {
+    if !self.shown || !self.connected {
+      return Vec<u8>::new();
+    }
+    self.lastshow_us = -1i64;
+    let mut out = self.update(complete);
+    out.push(10u8);
+    self.connected = false;
+    return out;
+  }
+
+  /// libcurl's `progress_calc`, and the line when it is time for one.
+  fn update(self : &mut ProgressMeter, done : bool) -> Vec<u8> {
+    if !self.shown || !self.connected || !self.time_to_show(done) {
+      return Vec<u8>::new();
+    }
+    return self.line();
+  }
+
+  /// Take a record of the bytes at most once a second, work out the current speed, and say
+  /// whether a line goes: the first time, when the request is done, and else a second after
+  /// the last line.
+  fn time_to_show(self : &mut ProgressMeter, done : bool) -> bool {
+    let elapsed = self.start.elapsed().as_micros() as i64;
+    self.spent_us = elapsed;
+    let bytes = add_capped(self.dl_now, self.ul_now);
+    if self.records == 0 {
+      self.record_bytes.set(0, bytes);
+      self.record_us.set(0, elapsed);
+      self.records = 1;
+      self.current_speed = add_capped(average_speed(self.dl_now, elapsed),
+        average_speed(self.ul_now, elapsed));
+      self.lastshow_us = elapsed;
+      return true;
+    }
+    let next = self.records % SPEED_RECORDS;
+    let mut latest = SPEED_RECORDS - 1;
+    if next > 0 {
+      latest = next - 1;
+    }
+    if elapsed - self.record_us.get(latest) >= 1000000i64 {
+      self.records = self.records + 1;
+      latest = next;
+      self.record_bytes.set(latest, bytes);
+      self.record_us.set(latest, elapsed);
+    } else if done {
+      // A request that ends keeps the speed it had, unless it had none.
+      if self.current_speed == 0i64 {
+        self.record_bytes.set(latest, bytes);
+        self.record_us.set(latest, elapsed);
+      }
+    } else {
+      return false;
+    }
+    let mut oldest = 0;
+    if self.records >= SPEED_RECORDS {
+      oldest = (latest + 1) % SPEED_RECORDS;
+    }
+    let amount = self.record_bytes.get(latest) - self.record_bytes.get(oldest);
+    let mut duration = self.record_us.get(latest) - self.record_us.get(oldest);
+    if duration <= 0i64 {
+      duration = 1i64;
+    }
+    if amount > BAR_OFFT_MAX / 1000000i64 {
+      self.current_speed = ((amount as f64) * 1000000.0 / (duration as f64)) as i64;
+    } else {
+      self.current_speed = amount * 1000000i64 / duration;
+    }
+    if self.lastshow_us >= 0i64 && !done && elapsed - self.lastshow_us < 1000000i64 {
+      return false;
+    }
+    self.lastshow_us = elapsed;
+    return true;
+  }
+
+  /// libcurl's `progress_meter`: the head the first time, and the line of the counts now.
+  fn line(self : &mut ProgressMeter) -> Vec<u8> {
+    let mut out = Vec<u8>::new();
+    if !self.header {
+      self.header = true;
+      if self.resume_from != 0i64 {
+        push_lit(&mut out, "** Resuming transfer from byte position ");
+        push_i64(&mut out, self.resume_from);
+        out.push(10u8);
+      }
+      push_lit(&mut out, "  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current\n");
+      push_lit(&mut out, "                                 Dload  Upload  Total   Spent   Left   Speed\n");
+    }
+    let spent = self.spent_us / 1000000i64;
+    let dl_speed = average_speed(self.dl_now, self.spent_us);
+    let ul_speed = average_speed(self.ul_now, self.spent_us);
+    // The time and the percent of each way, when its total and a speed are known.
+    let mut dl_secs = 0i64;
+    let mut dl_percent = 0i64;
+    if self.dl_known && dl_speed > 0i64 {
+      dl_secs = self.dl_total / dl_speed;
+      dl_percent = estimate_percent(self.dl_total, self.dl_now);
+    }
+    let mut ul_secs = 0i64;
+    let mut ul_percent = 0i64;
+    if self.ul_known && ul_speed > 0i64 {
+      ul_secs = self.ul_total / ul_speed;
+      ul_percent = estimate_percent(self.ul_total, self.ul_now);
+    }
+    let mut total_secs = dl_secs;
+    if ul_secs > total_secs {
+      total_secs = ul_secs;
+    }
+    let mut left = 0i64;
+    if total_secs > 0i64 {
+      left = total_secs - spent;
+    }
+    // A total that is not known counts as the bytes so far.
+    let mut total = self.ul_now;
+    if self.ul_known {
+      total = self.ul_total;
+    }
+    let mut dl_size = self.dl_now;
+    if self.dl_known {
+      dl_size = self.dl_total;
+    }
+    total = add_capped(total, dl_size);
+    let percent = estimate_percent(total, self.dl_now + self.ul_now);
+    out.push(13u8);
+    append(&mut out, &padded_number(percent, 3));
+    out.push(32u8);
+    append(&mut out, &meter_size(total));
+    out.push(32u8);
+    append(&mut out, &padded_number(dl_percent, 3));
+    out.push(32u8);
+    append(&mut out, &meter_size(self.dl_now));
+    out.push(32u8);
+    append(&mut out, &padded_number(ul_percent, 3));
+    out.push(32u8);
+    append(&mut out, &meter_size(self.ul_now));
+    out.push(32u8);
+    append(&mut out, &meter_size(dl_speed));
+    out.push(32u8);
+    append(&mut out, &meter_size(ul_speed));
+    out.push(32u8);
+    append(&mut out, &meter_time(total_secs));
+    out.push(32u8);
+    append(&mut out, &meter_time(spent));
+    out.push(32u8);
+    append(&mut out, &meter_time(left));
+    out.push(32u8);
+    append(&mut out, &meter_size(self.current_speed));
+    return out;
+  }
+}

@@ -22,3 +22,4 @@ Open:
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
+- `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.

@@ -42,8 +42,8 @@ does not have).
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
 - **`-Z`:** curl's meter and exit code of `--parallel`, but securl runs the transfers one after
   another. So `--parallel-max` changes nothing, and `--fail-early` stops before the next one.
-- **`-#`:** curl's progress bar, byte for byte. curl hides it when the output goes to a
-  terminal; securl cannot tell a terminal, so it shows it.
+- **Progress meter and `-#`:** curl's meter and bar, hidden when the output goes to a
+  terminal, as in curl. The meter draws a line when bytes move, not each second while none do.
 - **`-z`:** a date, or the time of a file.
 - **`--oauth2-bearer`:** the token goes where `-u` may go, and stops the `.netrc` as `-u` does.
 - **`.netrc`:** the entry for each host of a transfer, also after a redirect, goes only to

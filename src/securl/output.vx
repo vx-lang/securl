@@ -29,7 +29,9 @@ struct Console {
   err : Stderr,
   err_file : Option<File>,
   err_to_stdout : bool,
-  // `-#`: the progress bar of the transfer now, and the meter of `--parallel`.
+  // The progress meter of the transfer now, or its bar with `-#`, and the meter of
+  // `--parallel`.
+  progress : ProgressMeter,
   bar : ProgressBar,
   meter : ParallelMeter,
 }
@@ -77,20 +79,53 @@ impl Console {
   /// The counts of the download for the progress bar and the meter: the length of the body, or
   /// -1, and the bytes so far.
   pub fn progress_download(self : &mut Console, total : i64, now : i64) -> void {
+    let line = self.progress.download(total, now);
+    self.to_stderr_if_any(&line);
     let text = self.bar.download(total, now);
-    if text.len() > 0 {
-      self.to_stderr(&text);
-    }
+    self.to_stderr_if_any(&text);
     self.meter_counts();
   }
 
   /// The counts of the upload, as `progress_download`.
   pub fn progress_upload(self : &mut Console, total : i64, now : i64) -> void {
+    let line = self.progress.upload(total, now);
+    self.to_stderr_if_any(&line);
     let text = self.bar.upload(total, now);
-    if text.len() > 0 {
-      self.to_stderr(&text);
-    }
+    self.to_stderr_if_any(&text);
     self.meter_counts();
+  }
+
+  fn to_stderr_if_any(self : &mut Console, bytes : &Vec<u8>) -> void {
+    if bytes.len() > 0 {
+      self.to_stderr(bytes);
+    }
+  }
+
+  /// Draw the progress meter `m` for the transfer of a URL that starts.
+  pub fn progress_start(self : &mut Console, m : ProgressMeter) -> void {
+    self.progress = m;
+  }
+
+  /// The transfer of the URL ended: no meter until the next one starts.
+  pub fn progress_end(self : &mut Console) -> void {
+    self.progress = hidden_meter();
+  }
+
+  /// A request of the transfer starts: the first, a redirect, or one again with credentials.
+  pub fn request_starts(self : &mut Console) -> void {
+    self.progress.start_request();
+  }
+
+  /// The connection of the request is up, and the progress meter draws its first line.
+  pub fn request_connected(self : &mut Console) -> void {
+    let line = self.progress.connect_done();
+    self.to_stderr_if_any(&line);
+  }
+
+  /// The request ended. `complete` says that all of the response came.
+  pub fn request_ends(self : &mut Console, complete : bool) -> void {
+    let line = self.progress.request_done(complete);
+    self.to_stderr_if_any(&line);
   }
 
   /// The counts that the bar took, to the meter of `--parallel`.
@@ -109,6 +144,7 @@ impl Console {
 
   /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
   pub fn meter_try(self : &mut Console, kept : i64) -> void {
+    self.progress.start_try();
     self.bar.forget_counts();
     self.meter.start_try(kept);
   }

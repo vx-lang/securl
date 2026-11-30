@@ -1,11 +1,13 @@
-// The handling of SIGPIPE.
+// The handling of SIGPIPE, and whether standard output is a terminal.
 //
-// TRUSTED CODE. `std` cannot ignore a signal yet, so this file calls `signal` of the C library.
-// Writes to standard output and standard error, and reads of standard input, need the rights
-// of `std::io` that `main` gets in its `Root`, and are in `securl::output` and `disk::files`.
+// TRUSTED CODE. `std` cannot ignore a signal or tell a terminal yet, so this file calls `signal`
+// and `isatty` of the C library. Writes to standard output and standard error, and reads of
+// standard input, need the rights of `std::io` that `main` gets in its `Root`, and are in
+// `securl::output` and `disk::files`.
 
 extern "C" {
   fn signal(signum : i32, handler : u64) -> u64;
+  fn isatty(fd : i32) -> i32;
 }
 
 /// Ignore SIGPIPE, as curl does, so that a write to a closed socket or pipe gives an error and
@@ -13,4 +15,9 @@ extern "C" {
 pub fn ignore_sigpipe() -> void {
   // SIGPIPE is 13 and SIG_IGN is 1 on Linux and on macOS.
   let _old = unsafe { signal(13, 1u64) };
+}
+
+/// Whether standard output goes to a terminal. curl then draws no progress meter.
+pub fn stdout_is_terminal() -> bool {
+  return unsafe { isatty(1) } == 1;
 }

@@ -29,6 +29,9 @@
   the open connection, as in curl. A refused stream goes again on a new connection.
 - **`-v`:** curl's line `Established connection to H (IP port P) from IP port P` once the
   connection, any proxy and TLS are ready, in place of `Connected to H port P`.
+- **Progress meter:** curl's meter on standard error, with its head, columns and speeds. As
+  in curl, `-s`, `--no-progress-meter` and output to a terminal hide it; a terminal hides `-#`
+  too.
 - **`%{size_download}`:** the body of the last request only, as in curl, not the sum over the
   redirects.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free

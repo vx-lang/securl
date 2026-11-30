@@ -125,6 +125,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     err : root.stderr,
     err_file : Option<File>::None(),
     err_to_stdout : false,
+    progress : hidden_meter(),
     bar : no_bar(),
     meter : no_meter()
   };
@@ -1872,11 +1873,16 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   let mut created = false;
   let mut keep = false;
   let mut made = Vec<u8>::new();
-  // `-#`: curl's own progress bar, which goes on over the tries. curl does not draw it when
-  // the output goes to a terminal, which securl cannot tell.
+  // The progress meter, or with `-#` curl's own progress bar, goes on over the tries. curl
+  // draws neither when the output goes to a terminal.
   let first_resume = source_resume(files, cfg, &plan, uploads);
-  if cfg.progress_bar && !cfg.no_progress_meter && !cfg.silent && !cfg.parallel {
-    console.bar_start(new_bar(cfg.columns, first_resume));
+  let to_terminal = plan.to_stdout && stdout_is_terminal();
+  if !cfg.no_progress_meter && !cfg.silent && !cfg.parallel && !to_terminal {
+    if cfg.progress_bar {
+      console.bar_start(new_bar(cfg.columns, first_resume));
+    } else {
+      console.progress_start(shown_meter(first_resume));
+    }
   }
   loop {
     info = new_info();
@@ -1957,6 +1963,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   }
   // After the error message of the transfer, as curl.
   console.bar_end();
+  console.progress_end();
   console.meter_done();
   info.num_retries = retries;
   state.created = created;
