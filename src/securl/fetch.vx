@@ -64,9 +64,8 @@ struct TransferInfo {
   referer : Vec<u8>,
   // The header bytes of all responses of the transfer, for curl's limit.
   size_header_total : i64,
-  // `size_download` when the last request started, and the length of its body when the
-  // response says it (else -1). The message of a timeout gives both.
-  hop_start_download : i64,
+  // The length of the body when the response says it, else -1. The message of a timeout
+  // gives it with `size_download`.
   expected_size : i64,
   // A response of the transfer said HTTP/1.0, so the next requests of the transfer use 1.0.
   received_http10 : bool,
@@ -125,7 +124,6 @@ pub fn new_info() -> TransferInfo {
     local_address : Vec<u8>::new(),
     referer : Vec<u8>::new(),
     size_header_total : 0i64,
-    hop_start_download : 0i64,
     expected_size : -1i64,
     received_http10 : false,
     retry_after : 0i64,
@@ -887,8 +885,10 @@ has_referer : bool,
 referer : &Vec<u8>, deadline : Instant, form_boundary : &Vec<u8>, auth : &mut AuthContext,
 session : &mut Session, console : &mut Console, sinks : &mut Sinks, info : &mut TransferInfo,
 opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
-  // Each request of the transfer starts its timers again, as libcurl's TIMER_STARTSINGLE.
+  // Each request of the transfer starts its timers again, as libcurl's TIMER_STARTSINGLE, and
+  // counts its body from 0, as libcurl's `Curl_pgrsReset`.
   info.hop_started_us = since_start_us(info);
+  info.size_download = 0i64;
   info.starttransfer_added = false;
   let secure = eq_lit(&u.scheme, "https");
   let resume = sinks.resume_from;
@@ -1018,7 +1018,6 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   let via = via_target(cfg, u)?;
   let key = conn_key(cfg, u, &proxy, tunnel, &via);
-  info.hop_start_download = info.size_download;
   info.expected_size = -1i64;
   let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, &key,
     deadline, auth, session, info, console, sinks)?;
@@ -2513,7 +2512,7 @@ fn timeout_message(f : Failure, started : &Instant, info : &TransferInfo) -> Fai
   let mut m = lit("Operation timed out after ");
   push_u64(&mut m, started.elapsed().as_millis());
   push_lit(&mut m, " milliseconds with ");
-  push_i64(&mut m, info.size_download - info.hop_start_download);
+  push_i64(&mut m, info.size_download);
   if info.expected_size >= 0i64 {
     push_lit(&mut m, " out of ");
     push_i64(&mut m, info.expected_size);
