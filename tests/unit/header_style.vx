@@ -1,0 +1,84 @@
+// Checks the header lines of `-i` on a terminal against curl's tool_cb_hdr.c: a bold name, and
+// a Location as an OSC 8 link to the URL that it resolves to.
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::failure;
+import securl::terminal;
+import securl::url;
+
+fn esc(rest : *const i8) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  out.push(27u8);
+  push_lit(&mut out, rest);
+  return out;
+}
+
+/// curl's bold name, then `: ` is up to the caller.
+fn bold(name : *const i8) -> Vec<u8> {
+  let mut out = esc("[1m");
+  push_lit(&mut out, name);
+  append(&mut out, &esc("[0m"));
+  out.push(58u8);
+  return out;
+}
+
+/// `before`, the link to `url` around `text`, and the empty link that ends it.
+fn linked(before : *const i8, url : *const i8, text : *const i8) -> Vec<u8> {
+  let mut out = lit(before);
+  append(&mut out, &esc("]8;;"));
+  push_lit(&mut out, url);
+  append(&mut out, &esc("\\"));
+  push_lit(&mut out, text);
+  append(&mut out, &esc("]8;;"));
+  append(&mut out, &esc("\\"));
+  return out;
+}
+
+fn styled(line : *const i8, links : bool) -> Vec<u8> {
+  match parse_url(&lit("http://127.0.0.1:8080/dir/page?x=1"), false) {
+    Result<Url, Failure>::Ok(base) => {
+      return styled_line(&lit(line), &base, links);
+    },
+    Result<Url, Failure>::Err(_f) => {
+      return Vec<u8>::new();
+    }
+  }
+}
+
+fn then(a : Vec<u8>, b : Vec<u8>) -> Vec<u8> {
+  let mut out = a;
+  append(&mut out, &b);
+  return out;
+}
+
+fn main() -> i32 {
+  assert(same_bytes(&styled("Server: x\r\n", true), &then(bold("Server"), lit(" x\r\n"))),
+    "a bold name");
+  assert(same_bytes(&styled("HTTP/1.1 200 OK\r\n", true), &lit("HTTP/1.1 200 OK\r\n")),
+    "no colon, no style");
+  assert(same_bytes(&styled("Location: /there?q=1\r\n", true),
+    &then(bold("Location"), linked(" ", "http://127.0.0.1:8080/there?q=1", "/there?q=1\r\n"))),
+    "a path that resolves against the URL, with the newline inside the link");
+  assert(same_bytes(&styled("Location: /there\r\n", false),
+    &then(bold("Location"), lit(" /there\r\n"))), "no link with an old VTE");
+  assert(same_bytes(&styled("Location:   http://example.com:80/x\r\n", true),
+    &then(bold("Location"), linked("   ", "http://example.com/x", "http://example.com:80/x\r\n"))),
+    "the blanks before the URL stay out of the link, and the default port goes");
+  assert(same_bytes(&styled("location: next\r\n", true),
+    &then(bold("location"), linked(" ", "http://127.0.0.1:8080/dir/next", "next\r\n"))),
+    "any case, and a relative path");
+  assert(same_bytes(&styled("Loc: /short\r\n", true),
+    &then(bold("Loc"), linked(" ", "http://127.0.0.1:8080/short", "/short\r\n"))),
+    "curl compares only as many bytes as the name has");
+  assert(same_bytes(&styled("Locations: /x\r\n", true), &then(bold("Locations"), lit(" /x\r\n"))),
+    "a longer name is no Location");
+  assert(same_bytes(&styled("Location: mailto:a@b\r\n", true),
+    &then(bold("Location"), lit(" mailto:a@b\r\n"))), "another scheme gets no link");
+  assert(same_bytes(&styled("Location: localhost:8080/x\r\n", true),
+    &then(bold("Location"), lit(" localhost:8080/x\r\n"))), "a name before a colon is a scheme");
+  assert(same_bytes(&styled("Location: /a b\r\n", true), &then(bold("Location"), lit(" /a b\r\n"))),
+    "libcurl's parser takes no space");
+  return 0;
+}

@@ -290,10 +290,14 @@ struct Config {
   http_version : i32,
   // `--expect100-timeout` was given. For `--libcurl`.
   expect100_given : bool,
-  // `--no-progress-meter` and `-#`, global options. securl draws no progress meter, but
-  // `--libcurl` writes what curl sets for them.
+  // `--no-progress-meter` and `-#`, global options.
   no_progress_meter : bool,
   progress_bar : bool,
+  // `--styled-output`, a global option: with `-i` to a terminal, the names of the headers are
+  // bold. `vte_links`, from the environment: a Location then is a link, as curl's
+  // `write_linked_location` allows.
+  styled_output : bool,
+  vte_links : bool,
   // `--parallel`, which securl runs one transfer after another.
   parallel : bool,
   // `--libcurl FILE`: write the C source of the transfers to FILE. A global option.
@@ -484,6 +488,8 @@ pub fn default_config() -> Config {
     expect100_given : false,
     no_progress_meter : false,
     progress_bar : false,
+    styled_output : true,
+    vte_links : true,
     parallel : false,
     has_libcurl : false,
     libcurl : Vec<u8>::new(),
@@ -669,6 +675,7 @@ const OPT_INTERFACE : i32 = 152;
 const OPT_LOCAL_PORT : i32 = 153;
 const OPT_HAPROXY_PROTOCOL : i32 = 154;
 const OPT_HAPROXY_CLIENTIP : i32 = 155;
+const OPT_STYLED_OUTPUT : i32 = 156;
 const OPT_REMOTE_TIME : i32 = 145;
 const OPT_CREATE_DIRS : i32 = 146;
 // Options with a value that came after the booleans.
@@ -730,6 +737,7 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "trace-time") { return OPT_TRACE_TIME; }
   if eq_lit(name, "progress-bar") { return OPT_PROGRESS_BAR; }
   if eq_lit(name, "no-progress-meter") { return OPT_NO_PROGRESS_METER; }
+  if eq_lit(name, "styled-output") { return OPT_STYLED_OUTPUT; }
   if eq_lit(name, "buffer") { return OPT_NO_BUFFER; }
   if eq_lit(name, "raw") { return OPT_RAW; }
   if eq_lit(name, "compressed") { return OPT_COMPRESSED; }
@@ -2088,9 +2096,9 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     return done();
   }
   // OPT_DISABLE,
-  // OPT_TRACE_TIME, OPT_PROGRESS_BAR, OPT_NO_PROGRESS_METER and OPT_NO_BUFFER change nothing
-  // that securl does. OPT_TRACE_CONFIG names the parts of libcurl to trace, which securl
-  // does not have.
+  // OPT_TRACE_TIME, OPT_PROGRESS_BAR, OPT_NO_PROGRESS_METER, OPT_STYLED_OUTPUT and
+  // OPT_NO_BUFFER change nothing in a group: they are global, or securl does nothing for them.
+  // OPT_TRACE_CONFIG names the parts of libcurl to trace, which securl does not have.
   return Result<i32, Failure>::Ok(0);
 }
 
@@ -2229,6 +2237,7 @@ struct Globals {
   rate_ms : i64,
   no_progress_meter : bool,
   progress_bar : bool,
+  styled_output : bool,
   // `--parallel`, which securl runs one transfer after another.
   parallel : bool,
   has_libcurl : bool,
@@ -2291,6 +2300,7 @@ pub fn new_arg_parser() -> ArgParser {
       rate_ms : 0i64,
       no_progress_meter : false,
       progress_bar : false,
+      styled_output : true,
       parallel : false,
       has_libcurl : false,
       libcurl : Vec<u8>::new()
@@ -2500,6 +2510,9 @@ impl ArgParser {
     }
     if id == OPT_NO_PROGRESS_METER {
       self.globals.no_progress_meter = enable;
+    }
+    if id == OPT_STYLED_OUTPUT {
+      self.globals.styled_output = enable;
     }
     let _applied = apply(&mut self.current, id, value, enable, shown)?;
     if id == OPT_SILENT {
@@ -2802,6 +2815,7 @@ impl ArgParser {
       g.fail_early = self.globals.fail_early;
       g.rate_ms = self.globals.rate_ms;
       g.no_progress_meter = self.globals.no_progress_meter;
+      g.styled_output = self.globals.styled_output;
       g.progress_bar = self.globals.progress_bar;
       g.parallel = self.globals.parallel;
       g.has_libcurl = self.globals.has_libcurl;

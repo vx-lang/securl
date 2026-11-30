@@ -100,6 +100,26 @@ fn columns_of(env : &Environment) -> i32 {
   return 79;
 }
 
+/// Whether a Location of `-i` on a terminal may be a link, as curl's `write_linked_location`:
+/// not when `VTE_VERSION` says VTE 0.48.1 (4801) or older, whose links had bugs, or is no
+/// number.
+fn vte_links(env : &Environment) -> bool {
+  let v = env_var(env, "VTE_VERSION");
+  if v.len() == 0 {
+    return true;
+  }
+  let mut n = 0i64;
+  let mut i = 0;
+  while i < v.len() && is_digit(v.get(i)) {
+    if n > 92233720368547758i64 {
+      return false;
+    }
+    n = n * 10i64 + ((v.get(i) - 48u8) as i64);
+    i = i + 1;
+  }
+  return i > 0 && n > 4801i64;
+}
+
 /// The proxy variables of the environment that libcurl reads for HTTP and HTTPS. Only the
 /// lower-case `http_proxy`, as in libcurl: a CGI program gets `HTTP_PROXY` from the `Proxy:`
 /// header of a request, which anyone can send.
@@ -127,7 +147,9 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     err_to_stdout : false,
     progress : hidden_meter(),
     bar : no_bar(),
-    meter : no_meter()
+    meter : no_meter(),
+    data_notes : false,
+    noted_data : false
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -152,9 +174,11 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     return FAILED_INIT;
   }
   let env_vars = proxy_env(&root.env);
+  let links = vte_links(&root.env);
   for cfg in groups.iter_mut() {
     cfg.proxy_env = clone_env(&env_vars);
     cfg.columns = columns;
+    cfg.vte_links = links;
     if cfg.has_time_cond_file {
       time_of_file(&mut console, &root.files, cfg);
     }
@@ -703,6 +727,8 @@ struct OutputPlan {
   remote : bool,
   // `--out-null`: the output goes nowhere.
   null : bool,
+  // `-o -`, which lets binary bytes go to a terminal.
+  dash : bool,
 }
 
 /// The output of a transfer of the URL node `node` for `url_text`: the `-o` file `name`, whose
@@ -718,13 +744,16 @@ url_text : &Vec<u8>) -> Result<OutputPlan, Failure> {
   if node.has_out && !node.remote {
     // `-o -`, or `--no-remote-name` after `--remote-name-all`, which leaves no name.
     if eq_lit(name, "-") || name.len() == 0 {
-      return Result<OutputPlan, Failure>::Ok(stdout_plan());
+      let mut plan = stdout_plan();
+      plan.dash = name.len() > 0;
+      return Result<OutputPlan, Failure>::Ok(plan);
     }
     return Result<OutputPlan, Failure>::Ok(OutputPlan {
       to_stdout : false,
       path : in_output_dir(cfg, name),
       remote : false,
-      null : false
+      null : false,
+      dash : false
     });
   }
   if node.remote {
@@ -738,7 +767,8 @@ url_text : &Vec<u8>) -> Result<OutputPlan, Failure> {
       to_stdout : false,
       path : in_output_dir(cfg, &name),
       remote : true,
-      null : false
+      null : false,
+      dash : false
     });
   }
   return Result<OutputPlan, Failure>::Ok(stdout_plan());
@@ -749,7 +779,8 @@ fn stdout_plan() -> OutputPlan {
     to_stdout : true,
     path : Vec<u8>::new(),
     remote : false,
-    null : false
+    null : false,
+    dash : false
   };
 }
 
@@ -1877,6 +1908,8 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   // draws neither when the output goes to a terminal.
   let first_resume = source_resume(files, cfg, &plan, uploads);
   let to_terminal = plan.to_stdout && stdout_is_terminal();
+  // `-v` notes data only when the data does not show on the terminal.
+  console.note_data(cfg.verbose && !to_terminal);
   if !cfg.no_progress_meter && !cfg.silent && !cfg.parallel && !to_terminal {
     if cfg.progress_bar {
       console.bar_start(new_bar(cfg.columns, first_resume));
@@ -2094,6 +2127,13 @@ info : &mut TransferInfo, state : &mut OutputState) -> Result<i32, Failure> {
     }
   }
   let mut body_output = stdout_output();
+  if plan.to_stdout && stdout_is_terminal() {
+    let mut warning = Vec<u8>::new();
+    if !cfg.silent {
+      warning = message_lines("Warning: ", &lit("Binary output can mess up your terminal. Use \"--output -\" to tell curl to output it to your terminal anyway, or consider \"--output <FILE>\" to save to a file."), cfg.columns);
+    }
+    body_output.on_terminal(plan.dash, warning, cfg.styled_output, cfg.vte_links);
+  }
   if plan.null {
     body_output = null_output();
   } else if !plan.to_stdout {

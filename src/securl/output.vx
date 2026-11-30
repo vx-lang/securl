@@ -34,6 +34,10 @@ struct Console {
   progress : ProgressMeter,
   bar : ProgressBar,
   meter : ParallelMeter,
+  // `-v`: curl's `{ [N bytes data]` notes, which it writes when the output of the transfer does
+  // not go to a terminal, for the first data after each other line of `-v`.
+  data_notes : bool,
+  noted_data : bool,
 }
 
 impl Console {
@@ -69,6 +73,43 @@ impl Console {
   pub fn stderr_to_stdout(self : &mut Console) -> void {
     self.err_file = Option<File>::None();
     self.err_to_stdout = true;
+  }
+
+  /// A line of `-v`, such as `* text` or `< header`. The next data gets a note again.
+  pub fn verbose_text(self : &mut Console, text : &Vec<u8>) -> void {
+    self.noted_data = false;
+    self.to_stderr(text);
+  }
+
+  /// Whether `-v` notes the data of the transfer that starts.
+  pub fn note_data(self : &mut Console, notes : bool) -> void {
+    self.data_notes = notes;
+  }
+
+  /// Whether `-v` notes data now.
+  pub fn notes_data(self : &Console) -> bool {
+    return self.data_notes;
+  }
+
+  /// `n` bytes of a body came: curl's `{ [n bytes data]`, once after each line of `-v`.
+  pub fn data_in(self : &mut Console, n : i64) -> void {
+    self.data_note("{ [", n);
+  }
+
+  /// `n` bytes of the body of the request went: curl's `} [n bytes data]`.
+  pub fn data_out(self : &mut Console, n : i64) -> void {
+    self.data_note("} [", n);
+  }
+
+  fn data_note(self : &mut Console, start : *const i8, n : i64) -> void {
+    if !self.data_notes || self.noted_data || n <= 0i64 {
+      return;
+    }
+    self.noted_data = true;
+    let mut m = lit(start);
+    push_i64(&mut m, n);
+    push_lit(&mut m, " bytes data]\n");
+    self.to_stderr(&m);
   }
 
   /// Draw `bar` for the transfer that starts, in the place of the bar before.
@@ -201,6 +242,15 @@ struct Output {
   // names it. Until then the bytes wait in `held`.
   pending : bool,
   held : Vec<u8>,
+  // Standard output is a terminal. As curl: with `-i` the names of the headers are bold
+  // (`styled`), and a Location is a link (`links`), and unless `-o -` asked for it
+  // (`binary_ok`), a NUL byte in the first 2000 bytes of the body fails the transfer, after
+  // `binary_warning`.
+  terminal : bool,
+  styled : bool,
+  links : bool,
+  binary_ok : bool,
+  binary_warning : Vec<u8>,
 }
 
 // libcurl hands the body to the output in pieces of at most this size (CURL_MAX_WRITE_SIZE),
@@ -221,7 +271,12 @@ pub fn stdout_output() -> Output {
     delivered : 0i64,
     limit : 0i64,
     pending : false,
-    held : Vec<u8>::new()
+    held : Vec<u8>::new(),
+    terminal : false,
+    styled : false,
+    links : false,
+    binary_ok : false,
+    binary_warning : Vec<u8>::new()
   };
 }
 
@@ -253,7 +308,12 @@ pub fn file_output(file : File) -> Output {
     delivered : 0i64,
     limit : 0i64,
     pending : false,
-    held : Vec<u8>::new()
+    held : Vec<u8>::new(),
+    terminal : false,
+    styled : false,
+    links : false,
+    binary_ok : false,
+    binary_warning : Vec<u8>::new()
   };
 }
 
@@ -271,7 +331,12 @@ pub fn null_output() -> Output {
     delivered : 0i64,
     limit : 0i64,
     pending : false,
-    held : Vec<u8>::new()
+    held : Vec<u8>::new(),
+    terminal : false,
+    styled : false,
+    links : false,
+    binary_ok : false,
+    binary_warning : Vec<u8>::new()
   };
 }
 
@@ -393,6 +458,28 @@ impl Output {
     return Result<Vec<u8>, Failure>::Ok(data);
   }
 
+  /// This output to standard output goes to a terminal: `binary_ok` with `-o -`, the text of
+  /// the warning for binary bytes (empty with `-s`), and whether the header names of `-i`
+  /// are bold and a Location a link.
+  pub fn on_terminal(self : &mut Output, binary_ok : bool, warning : Vec<u8>, styled : bool,
+  links : bool) -> void {
+    self.terminal = true;
+    self.binary_ok = binary_ok;
+    self.binary_warning = warning;
+    self.styled = styled;
+    self.links = styled && links;
+  }
+
+  /// Whether the header lines of `-i` get bold names.
+  pub fn styles_headers(self : &Output) -> bool {
+    return self.terminal && self.styled;
+  }
+
+  /// Whether a Location header of `-i` becomes a link.
+  pub fn links_locations(self : &Output) -> bool {
+    return self.terminal && self.links;
+  }
+
   /// Whether this output is a file that is not open yet.
   pub fn is_pending(self : &Output) -> bool {
     return self.pending;
@@ -462,7 +549,8 @@ impl Output {
     if bytes.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
-    if self.in_body && self.limit > 0i64 && bytes.len() > DELIVER_PIECE {
+    let checks_binary = self.terminal && !self.binary_ok && self.in_body;
+    if self.in_body && (self.limit > 0i64 || checks_binary) && bytes.len() > DELIVER_PIECE {
       // Decoded bytes go in pieces, each checked against the limit before it goes.
       let mut at = 0;
       while at < bytes.len() {
@@ -479,6 +567,16 @@ impl Output {
        && (bytes.len() as i64) > self.limit - self.delivered {
       return Result<i32, Failure>::Err(fail_lit(FILESIZE_EXCEEDED,
         "Would have exceeded max file size"));
+    }
+    if checks_binary && self.delivered < 2000i64 && find_byte(bytes, 0u8, 0) >= 0 {
+      // curl's `tool_write_cb`: binary output to a terminal.
+      if self.binary_warning.len() > 0 {
+        console.to_stderr(&self.binary_warning);
+      }
+      let mut m = lit("client returned ERROR on write of ");
+      push_i64(&mut m, bytes.len() as i64);
+      push_lit(&mut m, " bytes");
+      return Result<i32, Failure>::Err(fail_with(WRITE_ERROR, m));
     }
     self.written = self.written + (bytes.len() as i64);
     if self.in_body {

@@ -32,6 +32,9 @@
 - **Progress meter:** curl's meter on standard error, with its head, columns and speeds. As
   in curl, `-s`, `--no-progress-meter` and output to a terminal hide it; a terminal hides `-#`
   too.
+- **Output to a terminal:** as in curl, binary bytes fail with its warning and exit 23 unless
+  `-o -`, and `-i` writes bold header names and a Location as a link (`--styled-output`).
+  Elsewhere, `-v` writes curl's `{ [N bytes data]` and `} [N bytes data]` lines.
 - **`%{size_download}`:** the body of the last request only, as in curl, not the sum over the
   redirects.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free

@@ -1,0 +1,112 @@
+// What curl writes differently to a terminal, as its tool_cb_hdr.c: the header lines of `-i`
+// with bold names, and the URL of a Location as an OSC 8 link.
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::failure;
+import securl::url;
+
+fn is_alpha(b : u8) -> bool {
+  return (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8);
+}
+
+/// The escape byte, then `rest`.
+fn escape(rest : *const i8) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  out.push(27u8);
+  push_lit(&mut out, rest);
+  return out;
+}
+
+/// ESC \, which ends an OSC sequence.
+fn string_end() -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  out.push(27u8);
+  out.push(92u8);
+  return out;
+}
+
+/// The header line `line` with its name in bold, when it has a colon.
+pub fn styled_line(line : &Vec<u8>, base : &Url, links : bool) -> Vec<u8> {
+  let colon = find_byte(line, 58u8, 0);
+  if colon < 0 {
+    return clone_bytes(line);
+  }
+  let name = range_of(line, 0, colon);
+  let value = rest_from(line, colon + 1);
+  let mut out = escape("[1m");
+  append(&mut out, &name);
+  append(&mut out, &escape("[0m"));
+  out.push(58u8);
+  // As curl, which compares the name with as many bytes of `Location` as the name has.
+  let location = lit("Location");
+  let is_location = name.len() <= location.len()
+    && eq_nocase(&name, &range_of(&location, 0, name.len()));
+  if links && is_location {
+    append(&mut out, &linked_location(&value, base));
+  } else {
+    append(&mut out, &value);
+  }
+  return out;
+}
+
+/// The value of a Location header as curl's `write_linked_location` writes it to a terminal:
+/// the URL that it resolves to, against `base`, goes in an OSC 8 link around the text, when it
+/// is an HTTP, HTTPS, FTP or FTPS URL. Else the value as it came.
+fn linked_location(value : &Vec<u8>, base : &Url) -> Vec<u8> {
+  let mut skipped = 0;
+  while skipped < value.len() && is_blank(value.get(skipped)) {
+    skipped = skipped + 1;
+  }
+  let mut end = value.len();
+  while end > skipped && (value.get(end - 1) == 10u8 || value.get(end - 1) == 13u8) {
+    end = end - 1;
+  }
+  let target = range_of(value, skipped, end);
+  // libcurl's URL parser, which curl uses here, takes no blank or control byte.
+  for b in target.iter() {
+    if *b <= 32u8 || *b >= 127u8 {
+      return clone_bytes(value);
+    }
+  }
+  // As libcurl's `Curl_is_absolute_url` when it guesses no scheme: letters, digits, `+`, `-`
+  // and `.` up to a colon make a scheme, and curl links no other scheme than these.
+  let mut i = 0;
+  while i < target.len() && i < 40 && (is_alpha(target.get(i))
+    || (i > 0 && (is_digit(target.get(i)) || target.get(i) == 43u8 || target.get(i) == 45u8
+      || target.get(i) == 46u8))) {
+    i = i + 1;
+  }
+  if i > 0 && i < target.len() && target.get(i) == 58u8 {
+    let scheme = to_lower(&range_of(&target, 0, i));
+    if !eq_lit(&scheme, "http") && !eq_lit(&scheme, "https") && !eq_lit(&scheme, "ftp")
+       && !eq_lit(&scheme, "ftps") {
+      return clone_bytes(value);
+    }
+  }
+  match resolve_location(base, &target) {
+    Result<Url, Failure>::Ok(u) => {
+      if !eq_lit(&u.scheme, "http") && !eq_lit(&u.scheme, "https") && !eq_lit(&u.scheme, "ftp")
+         && !eq_lit(&u.scheme, "ftps") {
+        return clone_bytes(value);
+      }
+      let mut shown = clone_url(&u);
+      if shown.port == default_port(&shown.scheme) {
+        shown.port_given = false;
+      }
+      // OSC 8: ESC ] 8 ; ; URL ESC \, the text, and an empty link that ends it.
+      let mut out = range_of(value, 0, skipped);
+      append(&mut out, &escape("]8;;"));
+      append(&mut out, &url_text(&shown));
+      append(&mut out, &string_end());
+      append(&mut out, &rest_from(value, skipped));
+      append(&mut out, &escape("]8;;"));
+      append(&mut out, &string_end());
+      return out;
+    },
+    Result<Url, Failure>::Err(_e) => {
+      return clone_bytes(value);
+    }
+  }
+}
