@@ -623,6 +623,18 @@ hsts_is "  stays, and an expired one goes" "$hsts" 'localhost "unlimited"|'
 python3 -c 'print("a.example \"20391001 04:47:41\"\n" + "x" * 4094)' > "$hsts"
 check "a line of 4095 bytes in the HSTS file" 100 "" -s --hsts "$hsts" "http://127.0.0.1:$http/"
 hsts_is "  ends the file there" "$hsts" 'a.example "DATE"|'
+# Without --hsts, curl keeps the cache for the run, in the data its transfers share.
+check "without --hsts, a header holds for the rest of the run" 0 \
+  "https://localhost:$https/sts?max-age=1000;https://localhost:$https/;" -sv \
+  --cacert "$certs/ca.pem" -o /dev/null -o /dev/null -w '%{url_effective};' \
+  "https://localhost:$https/sts?max-age=1000" "http://localhost:$https/"
+stderr_has "  and -v says so" \
+  "Switched from HTTP to HTTPS due to HSTS => https://localhost:$https/"
+check "  and in the next group of --next" 0 "https://localhost:$https/" -s \
+  --cacert "$certs/ca.pem" -o /dev/null "https://localhost:$https/sts?max-age=1000" --next \
+  --cacert "$certs/ca.pem" -o /dev/null -w '%{url_effective}' "http://localhost:$https/"
+check "  and for a redirect" 0 "https://localhost:$https/" -sL --cacert "$certs/ca.pem" \
+  -o /dev/null -w '%{url_effective}' "https://localhost:$https/sts-to?http://localhost:$https/"
 
 # The output file of a transfer that fails. curl makes the file at the first byte, so a failed
 # connect leaves none. --remove-on-error removes a file that got bytes, but only a regular one.

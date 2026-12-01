@@ -131,7 +131,7 @@ CVE-2022-42915	2022-10-26	Medium	CWE-415	memory	not in securl		other schemes thr
 CVE-2022-42916	2022-10-26	Medium	CWE-319	cleartext	not in securl		IDN	HSTS bypass via IDN
 CVE-2022-43551	2022-12-21	Medium	CWE-319	cleartext	not in securl		IDN	Another HSTS bypass via IDN
 CVE-2022-43552	2022-12-21	Low	CWE-416	memory	not in securl		SMB, TELNET	HTTP Proxy deny use after free
-CVE-2023-23914	2023-02-15	Low	CWE-319	cleartext	securl	not affected	one HSTS cache for the run: https then http in one command line goes to https, as in curl 8.23	HSTS ignored on multiple requests
+CVE-2023-23914	2023-02-15	Low	CWE-319	cleartext	securl	not affected	one HSTS cache for the run, with or without --hsts: https then http in one command line goes to https, as in curl 8.23 (tests/tls/run.sh)	HSTS ignored on multiple requests
 CVE-2023-23915	2023-02-15	Low	CWE-319	cleartext	securl	not affected	-Z runs the transfers in turn into one cache; both hosts saved, as in curl 8.23	HSTS amnesia with --parallel
 CVE-2023-23916	2023-02-15	Medium	CWE-770	resource	securl	not affected	curl test 418	HTTP multi-header compression denial of service
 CVE-2023-27533	2023-03-20	Low	CWE-75	input	not in securl		TELNET	TELNET option IAC injection

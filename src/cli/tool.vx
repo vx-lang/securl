@@ -1168,7 +1168,7 @@ groups : &Vec<Config>) -> i32 {
   }
   let mut session = Session {
     jar : new_jar(false),
-    hsts : new_hsts(false),
+    hsts : new_hsts(),
     pool : new_pool(),
     transfers : 0,
     ran_any : false,
@@ -1383,11 +1383,10 @@ cfg : &Config, session : &mut Session) -> i32 {
   }
   start_jar(&mut session.jar);
 
-  // The HSTS cache of `--hsts`, which `main` reads and writes with its file right too. libcurl
-  // skips a file that it cannot read.
+  // The file of `--hsts`, which `main` reads and writes with its file right too. libcurl skips a
+  // file that it cannot read.
   // A line that is too long fails the first transfer. libcurl reads the file again before
   // each transfer, and by then the first one saved it without that line.
-  session.hsts.enabled = cfg.has_hsts;
   let mut hsts_too_long = false;
   if cfg.hsts.len() > 0 {
     match read_path(files, &cfg.hsts) {

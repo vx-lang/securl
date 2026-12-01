@@ -63,6 +63,9 @@
 - **A trailing dot:** `https://localhost./` passes the certificate check for `localhost`, as in
   curl.
 - **Cookies:** a cookie that the jar refuses does not count in the 50 of one response.
+- **HSTS without `--hsts`:** as in curl, which shares one HSTS cache between all the transfers
+  of a run, a Strict-Transport-Security header over HTTPS holds for the rest of the run, also
+  without `--hsts`.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free
   numbered name, such as `a-1.txt` or `a.1`, as in curl. `-J` writes over a file only with
   `--clobber`.

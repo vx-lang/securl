@@ -191,7 +191,7 @@ struct Config {
   key_type : Vec<u8>,
   has_pass : bool,
   pass : Vec<u8>,
-  // `--hsts`: the HSTS cache is on, and its file, which may be empty for none.
+  // `--hsts`: the file of the HSTS cache, which may be empty for none. The cache is on without it.
   has_hsts : bool,
   // `--suppress-connect-headers`: `-i` and `-D` leave out the reply of a CONNECT proxy.
   suppress_connect_headers : bool,

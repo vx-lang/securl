@@ -32,16 +32,15 @@ struct HstsEntry {
   live : bool,
 }
 
-/// The HSTS cache of a run. `enabled` is false without `--hsts`.
+/// The HSTS cache of a run. As in curl's tool, which shares one between all its transfers, it
+/// is on with or without `--hsts`; `--hsts` only gives it a file.
 struct Hsts {
-  enabled : bool,
   entries : Vec<HstsEntry>,
 }
 
 /// An empty cache.
-pub fn new_hsts(enabled : bool) -> Hsts {
+pub fn new_hsts() -> Hsts {
   return Hsts {
-    enabled : enabled,
     entries : Vec<HstsEntry>::new()
   };
 }
@@ -181,7 +180,7 @@ fn check(h : &mut Hsts, hostname : &Vec<u8>, subdomain : bool) -> i32 {
 
 /// Whether a request to `host` must go over HTTPS.
 pub fn hsts_applies(h : &mut Hsts, host : &Vec<u8>) -> bool {
-  return h.enabled && check(h, host, true) >= 0;
+  return check(h, host, true) >= 0;
 }
 
 /// Add a host of the file with its expiry text, as libcurl's `hsts_add_host_expire`. A name

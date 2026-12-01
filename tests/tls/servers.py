@@ -30,11 +30,11 @@ On both HTTP servers, `/stall` sends 10 of the 100 bytes of its body and then wa
 time limits of reads, and `/huge-chunk` sends a chunk size too large for 64 bits. The paths of
 `ENDLESS` send a status line, a header, a chunk-size line or a trailer that never ends, and
 `/chunk-junk` a chunk with no CRLF after its data. `/endless-1xx` sends `100 Continue` heads
-for ever, and `/cookies-50-bad` 50 Set-Cookie headers for another domain and then `ok=1`. The paths of `ENCODED` send a body with a
-Content-Encoding for `--compressed`; with Python 3.14 or later, which has `compression.zstd`,
-they include zstd bodies, and with the brotli library of the system (libbrotlienc), brotli bodies.
-`/sts?VALUE` sends a Strict-Transport-Security header with
-the decoded VALUE, for `--hsts`. A path under `/flaky/` answers 503 the first time and 200 after
+for ever, and `/cookies-50-bad` 50 Set-Cookie headers for another domain and then `ok=1`. The
+paths of `ENCODED` send a body with a Content-Encoding for `--compressed`; with Python 3.14 or
+later, which has `compression.zstd`, they include zstd bodies, and with the brotli library of the
+system (libbrotlienc), brotli bodies. `/sts?VALUE` sends a Strict-Transport-Security header with
+the decoded VALUE, for `--hsts`, and `/sts-to?URL` sends one with a redirect to URL. A path under `/flaky/` answers 503 the first time and 200 after
 that, for `--retry`. `/ranged` and `/no-ranges` send the text of `ENCODED` with and without
 Range requests, for `-C`. A path under `/cd/` names its file in a Content-Disposition, for `-J`.
 
@@ -210,6 +210,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "5")
                 self.end_headers()
                 self.wfile.write(b"busy\n")
+        elif self.path.startswith("/sts-to?"):
+            # A redirect to the URL after the "?", with a Strict-Transport-Security header.
+            self.send_response(302)
+            self.send_header("Strict-Transport-Security", "max-age=1000")
+            self.send_header("Location", self.path[8:])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path.startswith("/sts?"):
             # The query, decoded, is the value of a Strict-Transport-Security header.
             self.send_response(200)

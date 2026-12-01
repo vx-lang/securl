@@ -57,6 +57,9 @@ does not have).
   that host, as in curl.
 - **`--variable`:** `NAME=TEXT`, `NAME@FILE`, `%ENV` and byte ranges, and the functions
   `trim`, `json`, `url`, `b64` and `64dec` in `{{NAME:...}}`.
+- **HSTS:** as in curl, one cache for the whole run, also without `--hsts`, so an HTTPS
+  response's Strict-Transport-Security header holds for the later URLs and redirects of the run.
+  `--hsts` reads and writes the cache with a file.
 - **Proxies:** `-x`, the proxy variables of the environment, `--noproxy`, and SOCKS 4, 4a, 5
   and 5h, also over a Unix-domain socket. `--preproxy` is a SOCKS proxy before the HTTP proxy.
 - **`--interface`:** a host name or an address. securl cannot read the addresses of an

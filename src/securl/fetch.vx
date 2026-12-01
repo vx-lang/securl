@@ -1461,7 +1461,7 @@ secure : bool, count : i32) -> i32 {
 /// came over HTTPS. libcurl skips a header that it cannot read, and says so with `-v`.
 fn take_hsts(console : &mut Console, cfg : &Config, hsts : &mut Hsts, head : &ResponseHead, u : &Url,
 secure : bool) -> void {
-  if !hsts.enabled || !secure {
+  if !secure {
     return;
   }
   for line in head.headers.iter() {
