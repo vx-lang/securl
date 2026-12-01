@@ -1524,7 +1524,7 @@ fn save_hsts(files : &Files, cfg : &Config, hsts : &Hsts) -> void {
 fn effective_url(text : &Vec<u8>, path_as_is : bool) -> Vec<u8> {
   match parse_url(text, path_as_is) {
     Result<Url, Failure>::Ok(u) => {
-      return url_text(&u);
+      return url_text_without_login(&u);
     },
     Result<Url, Failure>::Err(_f) => {
       return clone_bytes(text);

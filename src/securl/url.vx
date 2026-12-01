@@ -224,6 +224,21 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     auth_end = auth_end + 1;
   }
   let authority = range_of(text, i, auth_end);
+  // As libcurl, no part may hold a control byte or a space, which would go into the request
+  // as they are (CVE-2014-8150). A redirect gets them encoded first, in `resolve_location`.
+  let mut query_at = find_byte(text, 63u8, auth_end);
+  if query_at < 0 || query_at > end {
+    query_at = end;
+  }
+  if has_bad_octet(&rest_from(text, end)) {
+    return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad fragment"));
+  }
+  if has_bad_octet(&range_of(text, query_at, end)) {
+    return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad query"));
+  }
+  if has_bad_octet(&range_of(text, auth_end, query_at)) {
+    return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad path"));
+  }
 
   let mut has_user = false;
   let mut user = Vec<u8>::new();
@@ -237,13 +252,21 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     host_port = rest_from(&authority, at + 1);
     has_user = true;
     let colon = find_byte(&info, 58u8, 0);
+    let mut raw_user = clone_bytes(&info);
     if colon >= 0 {
-      user = percent_decode(&range_of(&info, 0, colon));
-      password = percent_decode(&rest_from(&info, colon + 1));
+      raw_user = range_of(&info, 0, colon);
+      let raw_password = rest_from(&info, colon + 1);
+      if !has_bad_octet(&raw_user) && has_bad_octet(&raw_password) {
+        return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT,
+          "URL rejected: Bad password"));
+      }
+      password = percent_decode(&raw_password);
       has_password = true;
-    } else {
-      user = percent_decode(&info);
     }
+    if has_bad_octet(&raw_user) {
+      return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad user"));
+    }
+    user = percent_decode(&raw_user);
   }
 
   let mut host = Vec<u8>::new();
@@ -285,8 +308,19 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     } else {
       host = clone_bytes(&host_port);
     }
-    if host.len() > 0 && !valid_host_name(&percent_decode(&host)) {
-      return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad hostname"));
+    // As libcurl, the name is used decoded: `ex%61mple.com` is example.com, for the request
+    // and for the checks that go by the name, such as HSTS and --noproxy.
+    host = percent_decode(&host);
+    match ipv4_normalize(&host) {
+      Option<Vec<u8>>::Some(address) => {
+        host = address;
+      },
+      Option<Vec<u8>>::None() => {
+        if host.len() > 0 && !valid_host_name(&host) {
+          return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT,
+            "URL rejected: Bad hostname"));
+        }
+      }
     }
   }
   if host.len() == 0 {
@@ -338,6 +372,128 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     port_given : has_port && port_text.len() > 0,
     path : path
   });
+}
+
+/// The value of the digit `b` in `base` (8, 10 or 16), or -1.
+fn digit_in(b : u8, base : u64) -> i64 {
+  if base == 16u64 {
+    return hex_value(b) as i64;
+  }
+  if b >= 48u8 && (b as u64) < 48u64 + base {
+    return (b - 48u8) as i64;
+  }
+  return -1i64;
+}
+
+/// The largest last part of an IPv4 address in `n` parts: it fills 5 - `n` bytes.
+fn last_part_limit(n : i32) -> u64 {
+  if n == 1 {
+    return 4294967295u64;
+  }
+  if n == 2 {
+    return 16777215u64;
+  }
+  if n == 3 {
+    return 65535u64;
+  }
+  return 255u64;
+}
+
+/// As libcurl's `ipv4_normalize`: an IPv4 address in any form that `inet_aton` takes, such as
+/// `0177.0.0.1`, `0x7f.1`, `127.1` or `2130706433`, written as plain dotted decimal, so that
+/// the certificate check sees an address (CVE-2014-0139). One dot at the end is dropped. None
+/// for a host that is a name.
+fn ipv4_normalize(host : &Vec<u8>) -> Option<Vec<u8>> {
+  if host.len() == 0 || !is_digit(host.get(0)) {
+    return Option<Vec<u8>>::None();
+  }
+  let mut parts = Vec<u64>::new();
+  let mut at = 0;
+  loop {
+    let mut base = 10u64;
+    if host.get(at) == 48u8 {
+      base = 8u64;
+      if at + 1 < host.len() && (host.get(at + 1) | 32u8) == 120u8 {
+        base = 16u64;
+        at = at + 2;
+      }
+    }
+    let start = at;
+    let mut value = 0u64;
+    while at < host.len() && digit_in(host.get(at), base) >= 0i64 {
+      value = value * base + (digit_in(host.get(at), base) as u64);
+      if value > 4294967295u64 {
+        return Option<Vec<u8>>::None();
+      }
+      at = at + 1;
+    }
+    if at == start {
+      // A part with no digits: only the one after a final dot, and not in hexadecimal.
+      if base == 16u64 || parts.len() == 0 || at < host.len() {
+        return Option<Vec<u8>>::None();
+      }
+      break;
+    }
+    parts.push(value);
+    if at == host.len() {
+      break;
+    }
+    if host.get(at) != 46u8 {
+      return Option<Vec<u8>>::None();
+    }
+    at = at + 1;
+    if parts.len() == 4 {
+      if at < host.len() {
+        return Option<Vec<u8>>::None();
+      }
+      break;
+    }
+    if at == host.len() {
+      break;
+    }
+  }
+  let mut bytes = Vec<u64>::new();
+  let n = parts.len();
+  let last = parts.get(n - 1);
+  // The last part fills the bytes that the others leave.
+  let mut i = 0;
+  while i < n - 1 {
+    if parts.get(i) > 255u64 {
+      return Option<Vec<u8>>::None();
+    }
+    bytes.push(parts.get(i));
+    i = i + 1;
+  }
+  if last > last_part_limit(n) {
+    return Option<Vec<u8>>::None();
+  }
+  let mut shift = 8u64 * ((4 - n) as u64);
+  while bytes.len() < 4 {
+    bytes.push((last >> shift) & 255u64);
+    if shift >= 8u64 {
+      shift = shift - 8u64;
+    }
+  }
+  let mut out = Vec<u8>::new();
+  let mut k = 0;
+  while k < 4 {
+    if k > 0 {
+      out.push(46u8);
+    }
+    push_u64(&mut out, bytes.get(k));
+    k = k + 1;
+  }
+  return Option<Vec<u8>>::Some(out);
+}
+
+/// Whether `part` holds a byte that libcurl's `badoctets` refuses: one up to space, or DEL.
+fn has_bad_octet(part : &Vec<u8>) -> bool {
+  for b in part.iter() {
+    if *b <= 32u8 || *b == 127u8 {
+      return true;
+    }
+  }
+  return false;
 }
 
 fn bad_port() -> Failure {

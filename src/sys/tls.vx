@@ -818,6 +818,21 @@ struct PeerIdentity {
 }
 
 /// What the handshake with `host` checks: the name or the address of the server, unless `-k`.
+/// The name that goes in SNI and that the certificate must hold for `host`: as curl does, a
+/// host name with a trailing dot is the same name without it (`example.com.` is example.com).
+fn name_to_check(host : &Vec<u8>, host_is_ip : bool) -> Vec<u8> {
+  if host_is_ip || host.len() < 2 || host.get(host.len() - 1) != 46u8 {
+    return clone_of(host);
+  }
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < host.len() - 1 {
+    out.push(host.get(i));
+    i = i + 1;
+  }
+  return out;
+}
+
 fn check_identity(config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool) -> PeerIdentity {
   return PeerIdentity {
     checked : config.verify,
@@ -836,15 +851,16 @@ fn check_peer_name(ssl : *mut i8, identity : &PeerIdentity) -> Result<i32, TlsEr
   }
   let mut matched = false;
   let cert = unsafe { SSL_get1_peer_certificate(ssl as *const i8) };
+  let wanted = name_to_check(&identity.host, identity.host_is_ip);
   if !is_null(cert as *const i8) {
-    match c_string(&identity.host) {
+    match c_string(&wanted) {
       Option<Vec<i8>>::Some(name) => {
         let mut cname = name;
         if identity.host_is_ip {
           matched = unsafe { X509_check_ip_asc(cert, cname.as_mut_ptr() as *const i8, 0u32) } == 1;
         } else {
           matched = unsafe {
-            X509_check_host(cert, cname.as_mut_ptr() as *const i8, identity.host.len() as u64,
+            X509_check_host(cert, cname.as_mut_ptr() as *const i8, wanted.len() as u64,
               HOST_CHECK_FLAGS, 0 as *mut u64)
           } == 1;
         }
@@ -1226,7 +1242,7 @@ impl NetStream {
 fn prepare(ssl : *mut i8, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
 offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
   let mut name = Vec<i8>::new();
-  match c_string(host) {
+  match c_string(&name_to_check(host, host_is_ip)) {
     Option<Vec<i8>>::Some(c) => {
       name = c;
     },
@@ -1677,7 +1693,8 @@ impl NetStream {
       report.levels = cert_levels(unsafe { SSL_get_peer_cert_chain(c) });
     }
     if checks {
-      match c_string(host) {
+      let wanted = name_to_check(host, host_is_ip);
+      match c_string(&wanted) {
         Option<Vec<i8>>::Some(name) => {
           let mut cname = name;
           if host_is_ip {
@@ -1688,7 +1705,7 @@ impl NetStream {
             let mut peer = Vec<u64>::new();
             peer.push(0u64);
             let found = unsafe {
-              X509_check_host(cert, cname.as_mut_ptr() as *const i8, host.len() as u64,
+              X509_check_host(cert, cname.as_mut_ptr() as *const i8, wanted.len() as u64,
                 HOST_CHECK_FLAGS, peer.as_mut_ptr())
             };
             if found == 1 && peer.get(0) != 0u64 {

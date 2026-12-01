@@ -52,6 +52,17 @@
   A file that does not load gives curl's message.
 - **Reads:** up to 102400 bytes at a time, as curl's tool, so `-v` notes body pieces of the
   same sizes.
+- **curl's security advisories:** [docs/advisories.md](docs/advisories.md) sorts all 239 by
+  bug class, and gives for each one in securl's features what rules it out or the check that
+  shows securl behaves as fixed curl. Four were bugs in securl too, now fixed: a CR or LF in a
+  URL went into the request (CVE-2014-8150), `0177.0.0.1` and `127.1` were host names for the
+  certificate check (CVE-2014-0139), a connection was reused for another range of TLS versions
+  (CVE-2022-27782), and 1xx responses for ever had no limit (CVE-2023-38039).
+- **URLs as in curl:** a percent-encoded host name is decoded, an IPv4 address in another form
+  is written as `127.0.0.1`, and `%{url_effective}` never shows the user name and password.
+- **A trailing dot:** `https://localhost./` passes the certificate check for `localhost`, as in
+  curl.
+- **Cookies:** a cookie that the jar refuses does not count in the 50 of one response.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free
   numbered name, such as `a-1.txt` or `a.1`, as in curl. `-J` writes over a file only with
   `--clobber`.

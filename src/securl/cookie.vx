@@ -685,9 +685,9 @@ fn accept_cookie(jar : &CookieJar, co : &Cookie, flags : i32, live : bool) -> i3
 
 /// Add the cookie of `line` to the jar (libcurl's `Curl_cookie_add`). With `COOKIE_HTTPHEADER`
 /// the line is the value of a `Set-Cookie` header from `host` for `path`; else it is a line of
-/// a cookie file. `has_host` is false for a header line in a file.
+/// a cookie file. `has_host` is false for a header line in a file. Gives whether the jar took it.
 pub fn add_cookie(jar : &mut CookieJar, line : &Vec<u8>, has_host : bool, host : &Vec<u8>,
-path : &Vec<u8>, flags : i32) -> void {
+path : &Vec<u8>, flags : i32) -> bool {
   let mut c = empty_cookie();
   let secure_origin = (flags & COOKIE_SECURE) != 0;
   let mut ok = false;
@@ -697,19 +697,19 @@ path : &Vec<u8>, flags : i32) -> void {
     ok = parse_netscape(&mut c, line, secure_origin, jar.running);
   }
   if !ok {
-    return;
+    return false;
   }
   if c.prefix_secure && !c.secure {
-    return;
+    return false;
   }
   let ip_only = c.domain.len() > 0 && host_is_ip(&c.domain);
   if c.prefix_host {
     if !(c.secure && eq_lit(&c.path, "/") && !c.tailmatch) {
-      return;
+      return false;
     }
   }
   if !jar.running && (flags & COOKIE_NOSESSION) != 0 && c.expires == 0i64 {
-    return;
+    return false;
   }
   if jar.running {
     remove_expired(jar);
@@ -720,7 +720,7 @@ path : &Vec<u8>, flags : i32) -> void {
   let live = jar.running;
   let replace = accept_cookie(jar, &c, flags, live);
   if replace == -2 {
-    return;
+    return false;
   }
   c.live = live;
   if replace >= 0 {
@@ -742,6 +742,7 @@ path : &Vec<u8>, flags : i32) -> void {
     c.creation = jar.last_creation;
   }
   jar.cookies.push(c);
+  return true;
 }
 
 /// Load the text of a cookie file: Netscape lines, and `Set-Cookie:` header lines.
@@ -764,10 +765,10 @@ pub fn load_cookie_text(jar : &mut CookieJar, text : &Vec<u8>, no_session : bool
       while at < line.len() && is_blank(line.get(at)) {
         at = at + 1;
       }
-      add_cookie(jar, &rest_from(&line, at), false, &Vec<u8>::new(), &Vec<u8>::new(),
+      let _added = add_cookie(jar, &rest_from(&line, at), false, &Vec<u8>::new(), &Vec<u8>::new(),
         flags | COOKIE_HTTPHEADER);
     } else {
-      add_cookie(jar, &line, false, &Vec<u8>::new(), &Vec<u8>::new(), flags);
+      let _added = add_cookie(jar, &line, false, &Vec<u8>::new(), &Vec<u8>::new(), flags);
     }
     start = end + 1;
   }

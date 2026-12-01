@@ -647,8 +647,31 @@ const MAX_TRAILER_LINE : i32 = 4095;
 
 const MAX_HEADER_COUNT : i32 = 5000;
 
-/// Read one response head: the status line and the headers, up to the empty line. `total`
-/// counts the header bytes of all responses of the transfer, which libcurl also limits.
+/// libcurl's check of the bytes of response heads: `request` counts all the heads of one
+/// request, a `100 Continue` and other 1xx ones too, and `total` those of the whole transfer,
+/// which may have 20 times as many. So a server cannot send heads forever (CVE-2023-38039).
+fn header_limit(request : i64, total : i64) -> Result<i32, Failure> {
+  let mut bad = 0i64;
+  let mut max = MAX_HEADERS_SIZE;
+  if request > MAX_HEADERS_SIZE {
+    bad = request;
+  } else if total > MAX_HEADERS_SIZE * 20i64 {
+    bad = total;
+    max = MAX_HEADERS_SIZE * 20i64;
+  }
+  if bad == 0i64 {
+    return Result<i32, Failure>::Ok(0);
+  }
+  let mut m = lit("Too large response headers: ");
+  push_i64(&mut m, bad);
+  push_lit(&mut m, " > ");
+  push_i64(&mut m, max);
+  return Result<i32, Failure>::Err(fail_with(RECV_ERROR, m));
+}
+
+/// Read one response head: the status line and the headers, up to the empty line. `before`
+/// counts the bytes of the heads that the request got already, and `total` those of all
+/// responses of the transfer, which libcurl both limits.
 ///
 /// A status line or header line longer than 100 KiB fails with the text of CURLE_TOO_LARGE, as
 /// in curl, where libcurl gives that error with no message of its own. `bad_status` is the
@@ -657,8 +680,8 @@ const MAX_HEADER_COUNT : i32 = 5000;
 /// As in libcurl, a line that starts with a blank continues the header line before it, and
 /// each whole header line is checked before it counts: `head.raw` holds the lines before a bad
 /// one, which curl writes with `-i` before it stops.
-fn read_head(c : &mut Conn, raw : bool, tr_encoding : bool, total : &mut i64, bad_status : Failure,
-allow09 : bool) -> Result<ResponseHead, Failure> {
+fn read_head(c : &mut Conn, raw : bool, tr_encoding : bool, total : &mut i64, before : i64,
+bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
   let mut head = empty_head();
   head.tr_encoding = tr_encoding;
   // As libcurl's `checkprotoprefix`, the first bytes tell an HTTP response from HTTP/0.9, before
@@ -691,7 +714,9 @@ allow09 : bool) -> Result<ResponseHead, Failure> {
     return Result<ResponseHead, Failure>::Ok(head);
   }
   append(&mut head.raw, &line);
-  let mut size : i64 = line.len() as i64;
+  let mut size : i64 = before + (line.len() as i64);
+  *total = *total + (line.len() as i64);
+  let _fits = header_limit(size, *total)?;
   let mut index = 1;
   // The header line that the next line may continue, and its number.
   let mut pending = Vec<u8>::new();
@@ -724,12 +749,7 @@ allow09 : bool) -> Result<ResponseHead, Failure> {
       return Result<ResponseHead, Failure>::Err(fail_lit(TOO_LARGE,
         "Too many response headers, 5000 is max"));
     }
-    if size > MAX_HEADERS_SIZE || *total > MAX_HEADERS_SIZE * 20i64 {
-      let mut m = lit("Too large response headers: ");
-      push_i64(&mut m, size);
-      push_lit(&mut m, " > 307200");
-      return Result<ResponseHead, Failure>::Err(fail_with(RECV_ERROR, m));
-    }
+    let _fits = header_limit(size, *total)?;
     if last {
       append(&mut head.raw, &h);
       return Result<ResponseHead, Failure>::Ok(head);
@@ -1079,6 +1099,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let mut set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
     secure_context, 0);
   take_hsts(console, cfg, &mut session.hsts, &head, u, secure);
+  // The bytes of the heads of this request, for libcurl's limit of all of them.
+  let mut request_heads = head.raw.len() as i64;
   while head.error_code == 0 && head.status >= 100 && head.status < 200 && head.status != 101 {
     info.size_header = info.size_header + (head.raw.len() as i64);
     if cfg.verbose {
@@ -1086,7 +1108,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
     let _w = write_head(console, sinks, cfg.include, &head.raw, false, u)?;
     head = next_head(&mut c, &mut h2, use_h2, cfg.raw, cfg.tr_encoding,
-      &mut info.size_header_total, true, cfg.http09)?;
+      &mut info.size_header_total, request_heads, true, cfg.http09)?;
+    request_heads = request_heads + (head.raw.len() as i64);
     set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
       secure_context, set_cookies);
     take_hsts(console, cfg, &mut session.hsts, &head, u, secure);
@@ -1410,8 +1433,9 @@ fn path_of(target : &Vec<u8>) -> Vec<u8> {
   return clone_bytes(target);
 }
 
-/// Give each Set-Cookie header of `head` to the jar, up to libcurl's 50 for one request.
-/// `count` is how many the request had so far. Gives the new count.
+/// Give each Set-Cookie header of `head` to the jar, until it took libcurl's 50 for one
+/// request. As libcurl, a cookie that the jar refuses does not count. `count` is how many the
+/// request had so far. Gives the new count.
 fn take_cookies(jar : &mut CookieJar, head : &ResponseHead, host : &Vec<u8>, path : &Vec<u8>,
 secure : bool, count : i32) -> i32 {
   let mut n = count;
@@ -1425,8 +1449,9 @@ secure : bool, count : i32) -> i32 {
   for line in head.headers.iter() {
     let colon = find_byte(line, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Set-Cookie") && n < 50 {
-      add_cookie(jar, &trim_blanks(&rest_from(line, colon + 1)), true, host, path, flags);
-      n = n + 1;
+      if add_cookie(jar, &trim_blanks(&rest_from(line, colon + 1)), true, host, path, flags) {
+        n = n + 1;
+      }
     }
   }
   return n;
@@ -2440,7 +2465,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     if waits {
       if c.wait_readable(cfg.expect100_ms)? {
         let head = next_head(c, h2, false, cfg.raw, cfg.tr_encoding,
-          &mut info.size_header_total, false, cfg.http09)?;
+          &mut info.size_header_total, 0i64, false, cfg.http09)?;
         if head.status < 100 || head.status >= 200 {
           send_body = false;
           req_info.held_body = true;
@@ -2481,8 +2506,8 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   let head = match early {
     Option<ResponseHead>::Some(h) => { h },
     Option<ResponseHead>::None() => {
-      next_head(c, h2, *use_h2, cfg.raw, cfg.tr_encoding, &mut info.size_header_total, false,
-        cfg.http09)?
+      next_head(c, h2, *use_h2, cfg.raw, cfg.tr_encoding, &mut info.size_header_total, 0i64,
+        false, cfg.http09)?
     }
   };
   // The first byte of the response came. A 1xx counts, and the heads after it do not.
@@ -2938,7 +2963,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     // A reply that is no HTTP/1 status line is curl's "Invalid response header" (test 750). As
     // libcurl's CONNECT, a Transfer-Encoding only says whether the body is chunked: the head is
     // read as with `--raw`.
-    let head = read_head(c, true, false, &mut info.size_header_total,
+    let head = read_head(c, true, false, &mut info.size_header_total, 0i64,
       fail_lit(WEIRD_SERVER_REPLY, "Invalid response header"), false)?;
     if cfg.verbose {
       verbose_lines(console, "< ", &head.raw);
@@ -3097,7 +3122,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   let mut referer = clone_bytes(&cfg.referer);
   let mut redirects = 0;
   loop {
-    info.url_effective = url_text(&u);
+    // As libcurl, never with the user name and password of the URL (CVE-2026-94266's fix).
+    info.url_effective = url_text_without_login(&u);
     if !eq_lit(&u.scheme, "http") && !eq_lit(&u.scheme, "https") {
       let mut m = lit("Protocol \"");
       append(&mut m, &u.scheme);
@@ -3214,10 +3240,13 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
 /// The next response head, over HTTP/2 or HTTP/1. `informational` says that a 1xx response
 /// came before it.
 fn next_head(c : &mut Conn, h2 : &mut H2, use_h2 : bool, raw : bool, tr_encoding : bool,
-total : &mut i64, informational : bool, http09 : bool)
+total : &mut i64, before : i64, informational : bool, http09 : bool)
 -> Result<ResponseHead, Failure> {
   if use_h2 {
-    return h2_read_head(h2, c);
+    let head = h2_read_head(h2, c)?;
+    *total = *total + (head.raw.len() as i64);
+    let _fits = header_limit(before + (head.raw.len() as i64), *total)?;
+    return Result<ResponseHead, Failure>::Ok(head);
   }
   // A response that is no HTTP/1 response may be HTTP/0.9, which curl refuses. After a 1xx
   // response, or on a reused connection, it cannot be, so it is a bad response (curl's tests
@@ -3228,7 +3257,7 @@ total : &mut i64, informational : bool, http09 : bool)
   }
   // `--http0.9` allows a response with no status line where one could be.
   let allow09 = http09 && !informational && !c.reused;
-  let head = read_head(c, raw, tr_encoding, total, bad_status, allow09)?;
+  let head = read_head(c, raw, tr_encoding, total, before, bad_status, allow09)?;
   c.version_seen = head.version;
   return Result<ResponseHead, Failure>::Ok(head);
 }

@@ -145,6 +145,39 @@ check "a trailer with no end" 100 "" -sS "http://127.0.0.1:$http/endless-trailer
 stderr_has "  with curl's message" "Out of memory in chunked-encoding"
 check "chunk data with no CRLF after it" 56 "hello" -sS "http://127.0.0.1:$http/chunk-junk"
 stderr_has "  with curl's message" "Malformed encoding found in chunked-encoding"
+
+# The bugs of curl's security advisories that securl had (docs/advisories.md).
+# CVE-2023-38039: `100 Continue` heads for ever count in the limit of the heads of a request.
+check "heads of 1xx responses for ever" 56 "" -sS -i -o /dev/null \
+  "http://127.0.0.1:$http/endless-1xx"
+stderr_has "  with curl's message" "Too large response headers: 307223 > 307200"
+# CVE-2014-8150: a control byte or a space in a URL, which would go into the request.
+crlf=$(printf '\r\nx')
+crlf=${crlf%x}
+check "CR and LF in the path of a URL" 3 "" -sS \
+  "http://127.0.0.1:$http/a${crlf}X-Injected: yes"
+stderr_has "  with curl's message" "URL rejected: Bad path"
+check "CR and LF in the query of a URL" 3 "" -sS -x "http://127.0.0.1:$http" \
+  "http://example.com/?a=1${crlf}X-Injected: yes"
+stderr_has "  with curl's message" "URL rejected: Bad query"
+check "a space in the user of a URL" 3 "" -sS "http://us er@127.0.0.1:$http/"
+stderr_has "  with curl's message" "URL rejected: Bad user"
+# CVE-2014-0139: an IPv4 address in another form is an address for the certificate check.
+check "0177.0.0.1 is the address 127.0.0.1" 0 "hello over tls" -sS \
+  --cacert "$certs/ca.pem" "https://0177.0.0.1:$https/"
+check "127.1 is the address 127.0.0.1" 0 "http://127.0.0.1:$http/" -s -o /dev/null \
+  -w '%{url_effective}' "http://127.1:$http/"
+# As curl: a percent-encoded host name is decoded, and a trailing dot is no part of the name
+# that the certificate must hold.
+check "a percent-encoded host name" 0 "localhost:$http" -sS "http://loc%61lhost:$http/host"
+check "a host name with a trailing dot" 0 "hello over tls" -sS --cacert "$certs/ca.pem" \
+  --resolve "localhost.:$https:127.0.0.1" "https://localhost.:$https/"
+# CVE-2026-94266's fix: %{url_effective} never shows the user and password of the URL.
+check "no login in %{url_effective}" 0 "http://127.0.0.1:$http/host" -s -o /dev/null \
+  -w '%{url_effective}' "http://joe:secret@127.0.0.1:$http/host"
+# As libcurl, a cookie that the jar refuses does not count in the 50 of one response.
+check "refused cookies do not count in 50" 0 "auth= cookie=ok=1" -s -b "" -o /dev/null \
+  "http://127.0.0.1:$http/cookies-50-bad" "http://127.0.0.1:$http/secrets"
 # A body that ends when the connection closes is whole only when TLS ends it with its close
 # message. A plain TCP close or a reset could cut it, so they fail, as in curl.
 check "a body that TLS ends with close_notify" 0 "body until close" \
@@ -778,6 +811,13 @@ check "no reuse: another host name for the same server" 0 "$(two 1 1)" -s -o /de
 check "no reuse: other TLS settings" 0 "$(two 1 1)" -s -k -o /dev/null -w "$nc" \
   "https://localhost:$https/" --next --cacert "$certs/ca.pem" -o /dev/null -w "$nc" \
   "https://localhost:$https/"
+# CVE-2022-27782: a connection made for one range of TLS versions does not serve another.
+check "no reuse: another range of TLS versions" 0 "$(two 1 1)" -s --cacert "$certs/ca.pem" \
+  -o /dev/null -w "$nc" "https://localhost:$https/" --next --tls-max 1.2 \
+  --cacert "$certs/ca.pem" -o /dev/null -w "$nc" "https://localhost:$https/"
+check "  and --tlsv1.3 refuses a TLS 1.2 connection that is open" 35 "TLSv1.2" -s \
+  --cacert "$certs/ca.pem" "https://localhost:$tls12/tls-version" --next --tlsv1.3 \
+  --cacert "$certs/ca.pem" "https://localhost:$tls12/tls-version"
 check "no reuse: other credentials of the proxy" 0 "$(two 1 1)" -s -k \
   -x "http://127.0.0.1:$proxy" -U a:b -o /dev/null -w "$nc" "https://localhost:$https/" \
   --next -k -x "http://127.0.0.1:$proxy" -U c:d -o /dev/null -w "$nc" "https://localhost:$https/"

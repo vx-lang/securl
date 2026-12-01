@@ -52,6 +52,10 @@ struct Proxy {
 /// peer, the certificate authorities that it trusts, and the client certificate that it shows.
 struct TlsKey {
   verify : bool,
+  // The versions of TLS that the connection may use, as `--tlsv1.x` and `--tls-max` (or
+  // `--proxy-tlsv1`) give them: libcurl compares them too.
+  version_min : i32,
+  version_max : i32,
   ca_file : Vec<u8>,
   ca_dir : Vec<u8>,
   cert : Vec<u8>,
@@ -114,6 +118,8 @@ struct ConnKey {
 fn no_tls() -> TlsKey {
   return TlsKey {
     verify : false,
+    version_min : 0,
+    version_max : 0,
     ca_file : Vec<u8>::new(),
     ca_dir : Vec<u8>::new(),
     cert : Vec<u8>::new(),
@@ -150,6 +156,8 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
   if secure {
     server_tls = TlsKey {
       verify : !cfg.insecure,
+      version_min : cfg.tls_min,
+      version_max : cfg.tls_max,
       ca_file : clone_bytes(&cfg.cacert),
       ca_dir : clone_bytes(&cfg.capath),
       cert : clone_bytes(&cfg.cert),
@@ -167,8 +175,14 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     if ca_dir.len() == 0 {
       ca_dir = clone_bytes(&cfg.capath);
     }
+    let mut proxy_min = 0;
+    if cfg.proxy_tlsv1 {
+      proxy_min = 1;
+    }
     proxy_tls = TlsKey {
       verify : !cfg.proxy_insecure,
+      version_min : proxy_min,
+      version_max : 0,
       ca_file : clone_bytes(&cfg.proxy_cacert),
       ca_dir : ca_dir,
       cert : Vec<u8>::new(),
@@ -230,7 +244,8 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
 }
 
 fn same_tls(a : &TlsKey, b : &TlsKey) -> bool {
-  return a.verify == b.verify && same_bytes(&a.ca_file, &b.ca_file)
+  return a.verify == b.verify && a.version_min == b.version_min
+    && a.version_max == b.version_max && same_bytes(&a.ca_file, &b.ca_file)
     && same_bytes(&a.ca_dir, &b.ca_dir) && same_bytes(&a.cert, &b.cert)
     && same_bytes(&a.cert_type, &b.cert_type) && same_bytes(&a.key, &b.key)
     && same_bytes(&a.key_type, &b.key_type) && a.has_pass == b.has_pass

@@ -29,7 +29,8 @@ their ports and the paths of the sockets to PORT_FILE as
 On both HTTP servers, `/stall` sends 10 of the 100 bytes of its body and then waits, for the
 time limits of reads, and `/huge-chunk` sends a chunk size too large for 64 bits. The paths of
 `ENDLESS` send a status line, a header, a chunk-size line or a trailer that never ends, and
-`/chunk-junk` a chunk with no CRLF after its data. The paths of `ENCODED` send a body with a
+`/chunk-junk` a chunk with no CRLF after its data. `/endless-1xx` sends `100 Continue` heads
+for ever, and `/cookies-50-bad` 50 Set-Cookie headers for another domain and then `ok=1`. The paths of `ENCODED` send a body with a
 Content-Encoding for `--compressed`; with Python 3.14 or later, which has `compression.zstd`,
 they include zstd bodies, and with the brotli library of the system (libbrotlienc), brotli bodies.
 `/sts?VALUE` sends a Strict-Transport-Security header with
@@ -276,6 +277,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif self.path == "/close-reset":
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
             sock.close()
+        elif self.path == "/endless-1xx":
+            # 1 MiB of `100 Continue` heads, and then the server waits: securl must stop at
+            # its limit for the heads of a request (CVE-2023-38039).
+            try:
+                for _ in range(40000):
+                    self.wfile.write(b"HTTP/1.1 100 Continue\r\n\r\n")
+                self.wfile.flush()
+                time.sleep(30)
+            except ConnectionError:
+                pass
+        elif self.path == "/cookies-50-bad":
+            # 50 cookies that the jar refuses, which do not count in the 50 that libcurl takes
+            # from one response, and then one that it takes.
+            self.send_response(200)
+            for i in range(50):
+                self.send_header("Set-Cookie", f"bad{i}=1; domain=elsewhere.example")
+            self.send_header("Set-Cookie", "ok=1")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path == "/chunk-junk":
             # A chunk whose data does not end with CRLF.
             self.send_response(200)

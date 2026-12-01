@@ -1,0 +1,240 @@
+advisory	published	severity	cwe	class	scope	outcome	evidence	summary
+CVE-2000-0973	2000-10-13	Critical	CWE-121	memory	not in securl		FTP	FTP Server Response Buffer Overflow
+CVE-2003-1605	2003-08-03	High	CWE-201	leak	securl	not affected	curl tests 80, 83, 95, 275; tests/tls/run.sh "credentials: those of a proxy do not go to the server"	Proxy Authentication Header Information Leakage
+CVE-2005-0490	2005-02-21	High	CWE-121	memory	not in securl		NTLM, Kerberos 4	Authentication Buffer Overflows
+CVE-2005-3185	2005-10-13	High	CWE-121	memory	not in securl		NTLM	NTLM Buffer Overflow
+CVE-2005-4077	2005-12-07	High	CWE-122	memory	securl	ruled out	url.vx; fuzz-url	URL Buffer Overflow
+CVE-2006-1061	2006-03-20	High	CWE-122	memory	not in securl		TFTP	TFTP Packet Buffer Overflow
+CVE-2007-3564	2007-07-10	Low	CWE-298	tls	not in securl		another TLS library	GnuTLS insufficient cert verification
+CVE-2009-0037	2009-03-03	Medium	CWE-142	input	not in securl		FTP	Arbitrary File Access
+CVE-2009-2417	2009-08-12	High	CWE-187	tls	securl	not affected	a certificate for localhost\0.evil.test fails for localhost, as in curl 8.23	embedded zero in cert name
+CVE-2010-0734	2010-02-09	High	CWE-628	other	not in securl		libcurl API	data callback excessive length
+CVE-2010-3842	2010-10-13	High	CWE-30	files	not in securl		Windows	local file overwrite
+CVE-2011-2192	2011-06-23	Medium	CWE-281	leak	not in securl		Kerberos, GSS-API, Negotiate	inappropriate GSSAPI delegation
+CVE-2011-3389	2012-01-24	High	CWE-924	tls	securl	not affected	TLS 1.2 and up unless asked; securl does not set SSL_OP_ALL	SSL CBC IV vulnerability
+CVE-2012-0036	2012-01-24	High	CWE-93	input	not in securl		SMTP, IMAP, POP3	URL sanitization vulnerability
+CVE-2013-0249	2013-02-06	Critical	CWE-121	memory	not in securl		SMTP, IMAP, POP3	SASL buffer overflow
+CVE-2013-1944	2013-04-12	High	CWE-201	leak	securl	not affected	curl tests 1216, 1218	cookie domain tailmatch
+CVE-2013-2174	2013-06-22	High	CWE-126	memory	not in securl		libcurl API	URL decode buffer boundary flaw
+CVE-2013-4545	2013-11-15	Medium	CWE-297	tls	not in securl		libcurl API	cert name check ignore OpenSSL
+CVE-2013-6422	2013-12-17	Medium	CWE-297	tls	not in securl		another TLS library	cert name check ignore with GnuTLS
+CVE-2014-0015	2014-01-29	Medium	CWE-305	leak	not in securl		NTLM	reuse of wrong HTTP NTLM connection
+CVE-2014-0138	2014-03-26	Medium	CWE-305	leak	not in securl		SCP, SFTP, SMTP, IMAP, POP3, LDAP	wrong reuse of connections
+CVE-2014-0139	2014-03-26	Medium	CWE-297	tls	securl	affected	fixed: url.vx took 0177.0.0.1 or 127.1 for a host name, so a wildcard name could match an address; now written as 127.0.0.1, as in curl; tests/tls/run.sh "0177.0.0.1 is the address 127.0.0.1"	IP address wildcard certificate validation
+CVE-2014-1263	2014-03-26	Medium	CWE-297	tls	not in securl		another TLS library	not verifying certs for TLS to IP address / Secure Transport
+CVE-2014-2522	2014-03-26	Medium	CWE-297	tls	not in securl		another TLS library	not verifying certs for TLS to IP address / Schannel
+CVE-2014-3613	2014-09-10	Medium	CWE-201	leak	securl	not affected	curl tests 8, 31, 1105	cookie leak with IP address as domain
+CVE-2014-3620	2014-09-10	High	CWE-201	leak	securl	not affected	curl test 61	cookie leak for TLDs
+CVE-2014-3707	2014-11-05	Medium	CWE-126	memory	not in securl		libcurl API	duphandle read out of bounds
+CVE-2014-8150	2015-01-08	High	CWE-444	input	securl	affected	fixed: url.vx let a control byte or a space through to the request; now "URL rejected: Bad path" and so on, as in curl; tests/tls/run.sh "CR and LF in the path of a URL"	URL request injection
+CVE-2014-8151	2015-01-08	Medium	CWE-297	tls	not in securl		another TLS library	Secure Transport certificate check bypass
+CVE-2015-3143	2015-04-22	Medium	CWE-305	leak	not in securl		NTLM	Reusing authenticated connection when unauthenticated
+CVE-2015-3144	2015-04-22	Medium	CWE-124	memory	securl	ruled out	url.vx; fuzz-url	hostname out of boundary memory access
+CVE-2015-3145	2015-04-22	Medium	CWE-124	memory	securl	ruled out	cookie.vx; fuzz-cookie	cookie parser out of boundary memory access
+CVE-2015-3148	2015-04-22	Medium	CWE-305	leak	not in securl		NTLM	Negotiate not treated as connection-oriented
+CVE-2015-3153	2015-04-29	High	CWE-201	leak	securl	not affected	curl test 287	sensitive HTTP server headers also sent to proxies
+CVE-2015-3236	2015-06-17	High	CWE-305	leak	securl	not affected	-u in one --next group sends no Authorization in the next	lingering HTTP credentials in connection reuse
+CVE-2015-3237	2015-06-17	High	CWE-126	memory	not in securl		SMB	SMB send off unrelated memory contents
+CVE-2016-0754	2016-01-27	High	CWE-22	files	not in securl		Windows	remote filename path traversal in curl tool for Windows
+CVE-2016-0755	2016-01-27	Medium	CWE-305	leak	not in securl		NTLM	NTLM credentials not-checked for proxy connection reuse
+CVE-2016-3739	2016-05-18	High	CWE-297	tls	not in securl		another TLS library	TLS certificate check bypass with mbedTLS/PolarSSL
+CVE-2016-4802	2016-05-30	High	CWE-94	files	not in securl		Windows	Windows DLL hijacking
+CVE-2016-5419	2016-08-03	High	CWE-305	leak	securl	not affected	securl never resumes a TLS session	TLS session resumption client cert bypass
+CVE-2016-5420	2016-08-03	Medium	CWE-305	leak	securl	not affected	pool.vx keys on --cert, --key, their types and --pass; cert A, none, cert B make 3 connections, as in curl 8.23	Reusing connections with wrong client cert
+CVE-2016-5421	2016-08-03	High	CWE-416	memory	not in securl		libcurl API	use of connection struct after free
+CVE-2016-7141	2016-09-07	High	CWE-305	leak	not in securl		another TLS library	Incorrect reuse of client certificates
+CVE-2016-7167	2016-09-14	Medium	CWE-131	memory	not in securl		libcurl API	curl escape and unescape integer overflows
+CVE-2016-8615	2016-11-02	High	CWE-187	input	securl	not affected	cookie.vx reads whole lines, never cuts one; injected text after byte 5000 or 8192 of a jar line is not a cookie, as in curl 8.23	cookie injection for other servers
+CVE-2016-8616	2016-11-02	Medium	CWE-178	leak	securl	not affected	pool.vx compares proxy and SOCKS credentials byte for byte; proxy:PROXY after proxy:proxy makes a new connection, as in curl 8.23	case insensitive password comparison
+CVE-2016-8617	2016-11-02	Medium	CWE-131	memory	securl	ruled out	encode.vx, base64	OOB write via unchecked multiplication
+CVE-2016-8618	2016-11-02	Medium	CWE-415	memory	not in securl		libcurl API	double free in curl_maprintf
+CVE-2016-8619	2016-11-02	High	CWE-415	memory	not in securl		Kerberos, GSS-API, Negotiate	double free in krb5 code
+CVE-2016-8620	2016-11-02	Medium	CWE-122	memory	securl	ruled out	glob.vx; fuzz-glob	glob parser write/read out of bounds
+CVE-2016-8621	2016-11-02	Medium	CWE-126	memory	securl	ruled out	date.vx; fuzz-date	curl_getdate read out of bounds
+CVE-2016-8622	2016-11-02	Medium	CWE-122	memory	securl	ruled out	url.vx, percent decoding	URL unescape heap overflow via integer truncation
+CVE-2016-8623	2016-11-02	High	CWE-416	memory	not in securl		libcurl API	Use after free via shared cookies
+CVE-2016-8624	2016-11-02	Medium	CWE-172	input	securl	not affected	curl test 1246	invalid URL parsing with '#'
+CVE-2016-8625	2016-11-02	High	CWE-838	input	not in securl		IDN	IDNA 2003 makes curl use wrong host
+CVE-2016-9586	2016-12-21	Medium	CWE-121	memory	not in securl		libcurl API	printf floating point buffer overflow
+CVE-2016-9952	2016-12-21	Medium	CWE-295	tls	not in securl		another TLS library	Win CE Schannel cert wildcard matches too much
+CVE-2016-9953	2016-12-21	Medium	CWE-126	memory	not in securl		another TLS library	Win CE Schannel cert name out of buffer read
+CVE-2016-9594	2016-12-23	High	CWE-330	other	securl	not affected	hash.vx takes OpenSSL's RAND_bytes; 20 runs gave 20 different Digest cnonces and form boundaries	uninitialized random
+CVE-2017-2629	2017-02-22	Medium	CWE-304	tls	not in securl		OCSP stapling	SSL_VERIFYSTATUS ignored
+CVE-2017-7407	2017-04-03	Medium	CWE-126	memory	securl	ruled out	writeout.vx	--write-out out of buffer read
+CVE-2017-7468	2017-04-19	High	CWE-305	leak	securl	not affected	securl never resumes a TLS session	TLS session resumption client cert bypass (again)
+CVE-2017-9502	2017-06-14	High	CWE-122	memory	not in securl		Windows	URL file scheme drive letter buffer overflow
+CVE-2017-1000099	2017-08-09	Medium	CWE-170	memory	not in securl		FILE	FILE buffer read out of bounds
+CVE-2017-1000100	2017-08-09	High	CWE-126	memory	not in securl		TFTP	TFTP sends more than buffer size
+CVE-2017-1000101	2017-08-09	Medium	CWE-126	memory	securl	ruled out	glob.vx; fuzz-glob; curl test 1289	URL globbing out of bounds read
+CVE-2017-1000254	2017-10-04	Medium	CWE-126	memory	not in securl		FTP	FTP PWD response parser out of bounds read
+CVE-2017-1000257	2017-10-23	Medium	CWE-126	memory	not in securl		SMTP, IMAP, POP3	IMAP FETCH response out of bounds read
+CVE-2017-8816	2017-11-29	Medium	CWE-131	memory	not in securl		NTLM	NTLM buffer overflow via integer overflow
+CVE-2017-8817	2017-11-29	Medium	CWE-126	memory	not in securl		FTP	FTP wildcard out of bounds read
+CVE-2017-8818	2017-11-29	High	CWE-125	memory	securl	ruled out	Vx lays out the structs of tls.vx; OpenSSL allocates its own	SSL out of buffer access
+CVE-2018-1000005	2018-01-24	Low	CWE-126	memory	securl	ruled out	h2.vx, trailers	HTTP/2 trailer out-of-bounds read
+CVE-2018-1000007	2018-01-24	Low	CWE-522	leak	securl	not affected	curl tests 317, 318	HTTP authentication leak in redirects
+CVE-2018-1000120	2018-03-14	High	CWE-122	memory	not in securl		FTP	FTP path trickery leads to NIL byte out of bounds write
+CVE-2018-1000121	2018-03-14	Low	CWE-476	memory	not in securl		LDAP	LDAP NULL pointer dereference
+CVE-2018-1000122	2018-03-14	Medium	CWE-126	memory	not in securl		RTSP	RTSP RTP buffer over-read
+CVE-2018-1000300	2018-05-16	High	CWE-122	memory	not in securl		FTP	FTP shutdown response buffer overflow
+CVE-2018-1000301	2018-05-16	Medium	CWE-126	memory	not in securl		RTSP	RTSP bad headers buffer over-read
+CVE-2018-0500	2018-07-11	High	CWE-122	memory	not in securl		SMTP, IMAP, POP3	SMTP send heap buffer overflow
+CVE-2018-14618	2018-09-05	High	CWE-131	memory	not in securl		NTLM	NTLM password overflow via integer overflow
+CVE-2018-16839	2018-10-31	Low	CWE-131	memory	not in securl		SASL	SASL password overflow via integer overflow
+CVE-2018-16840	2018-10-31	Low	CWE-416	memory	securl	ruled out	fetch.vx: a transfer owns its state, Vx frees it	use after free in handle close
+CVE-2018-16842	2018-10-31	Low	CWE-125	memory	securl	ruled out	options.vx and tool.vx, warnings	warning message out-of-buffer read
+CVE-2018-16890	2019-02-06	Medium	CWE-125	memory	not in securl		NTLM	NTLM type-2 out-of-bounds buffer read
+CVE-2019-3822	2019-02-06	High	CWE-121	memory	not in securl		NTLM	NTLMv2 type-3 header stack buffer overflow
+CVE-2019-3823	2019-02-06	Low	CWE-125	memory	not in securl		SMTP, IMAP, POP3	SMTP end-of-response out-of-bounds read
+CVE-2019-5435	2019-05-22	Low	CWE-131	memory	securl	ruled out	url.vx; fuzz-url	Integer overflows in URL parser
+CVE-2019-5436	2019-05-22	Low	CWE-122	memory	not in securl		TFTP	TFTP receive buffer overflow
+CVE-2019-5443	2019-06-24	High	CWE-94	files	not in securl		Windows	Windows OpenSSL engine code injection
+CVE-2019-5481	2019-09-11	Medium	CWE-415	memory	not in securl		FTP	FTP-KRB double free
+CVE-2019-5482	2019-09-11	Medium	CWE-122	memory	not in securl		TFTP	TFTP small blocksize heap buffer overflow
+CVE-2020-8169	2020-06-24	Medium	CWE-200	leak	securl	not affected	curl test 1168	Partial password leak over DNS on HTTP redirect
+CVE-2020-8177	2020-06-24	Medium	CWE-641	files	securl	not affected	-J with -i keeps an existing file (exit 23), as in curl 8.23	curl overwrite local file with -J
+CVE-2020-8231	2020-08-19	Low	CWE-825	memory	not in securl		libcurl API	wrong connect-only connection
+CVE-2020-8284	2020-12-09	Low	CWE-200	leak	not in securl		FTP	trusting FTP PASV responses
+CVE-2020-8285	2020-12-09	Medium	CWE-674	resource	not in securl		FTP	FTP wildcard stack overflow
+CVE-2020-8286	2020-12-09	Medium	CWE-299	tls	not in securl		OCSP stapling	Inferior OCSP verification
+CVE-2021-22876	2021-03-31	Low	CWE-359	leak	securl	not affected	curl test 2081	Automatic referer leaks credentials
+CVE-2021-22890	2021-03-31	Low	CWE-290	tls	securl	not affected	securl never resumes a TLS session	TLS 1.3 session ticket proxy host mix-up
+CVE-2021-22897	2021-05-26	Low	CWE-488	leak	not in securl		another TLS library	Schannel cipher selection surprise
+CVE-2021-22898	2021-05-26	Medium	CWE-457	memory	not in securl		TELNET	TELNET stack contents disclosure
+CVE-2021-22901	2021-05-26	High	CWE-416	memory	securl	not affected	securl never resumes a TLS session or keeps one	TLS session caching disaster
+CVE-2021-22922	2021-07-21	Medium	CWE-20	input	not in securl		Metalink	Wrong content via Metalink not discarded
+CVE-2021-22923	2021-07-21	Medium	CWE-522	leak	not in securl		Metalink	Metalink download sends credentials
+CVE-2021-22924	2021-07-21	Medium	CWE-295	tls	securl	not affected	pool.vx compares --cacert and --capath byte for byte; ca.pem then CA.pem makes a new connection, as in curl 8.23; securl has no --issuer or --crlfile	Bad connection reuse due to flawed path name checks
+CVE-2021-22925	2021-07-21	Medium	CWE-457	memory	not in securl		TELNET	TELNET stack contents disclosure again
+CVE-2021-22926	2021-07-21	Medium	CWE-295	tls	not in securl		another TLS library	CURLOPT_SSLCERT mix-up with Secure Transport
+CVE-2021-22945	2021-09-15	Medium	CWE-415	memory	not in securl		MQTT	UAF and double free in MQTT sending
+CVE-2021-22946	2021-09-15	Medium	CWE-325	cleartext	not in securl		--ssl-reqd for FTP and mail	Protocol downgrade required TLS bypassed
+CVE-2021-22947	2021-09-15	Medium	CWE-349	input	not in securl		SMTP, IMAP, POP3	STARTTLS protocol injection via MITM
+CVE-2022-22576	2022-04-27	Medium	CWE-305	leak	not in securl		SASL	OAUTH2 bearer bypass in connection reuse
+CVE-2022-27774	2022-04-27	Medium	CWE-522	leak	securl	not affected	curl tests 974, 976; -u goes neither to another port nor to another scheme after -L, as in curl 8.23	Credential leak on redirect
+CVE-2022-27775	2022-04-27	Low	CWE-200	leak	securl	not affected	securl connects with no zone id, so a zone never changes where a connection goes	Bad local IPv6 connection reuse
+CVE-2022-27776	2022-04-27	Low	CWE-522	leak	securl	not affected	-H Authorization, -H Cookie and -b go neither to another port nor to another scheme after -L, as in curl 8.23	Auth/cookie leak on redirect
+CVE-2022-27778	2022-05-11	Medium	CWE-706	files	securl	not affected	curl test 379	curl removes wrong file on error
+CVE-2022-27779	2022-05-11	Medium	CWE-201	leak	securl	not affected	curl test 977	cookie for trailing dot TLD
+CVE-2022-27780	2022-05-11	Medium	CWE-177	input	securl	not affected	%2F and the other separators in a host give "URL rejected: Bad hostname", as in curl 8.23	percent-encoded path separator in URL host
+CVE-2022-27781	2022-05-11	Low	CWE-835	resource	not in securl		another TLS library	CERTINFO never-ending busy-loop
+CVE-2022-27782	2022-05-11	Medium	CWE-305	leak	securl	affected	fixed: pool.vx left the TLS version range out of the key; tests/tls/run.sh "no reuse: another range of TLS versions"	TLS and SSH connection too eager reuse
+CVE-2022-30115	2022-05-11	Medium	CWE-319	cleartext	securl	not affected	curl tests 440, 441; hsts.vx drops a trailing dot on both sides	HSTS bypass via trailing dot
+CVE-2022-32205	2022-06-27	Low	CWE-770	resource	securl	not affected	curl tests 427, 442, 443, 444	Set-Cookie denial of service
+CVE-2022-32206	2022-06-27	Medium	CWE-770	resource	securl	not affected	curl test 387	HTTP compression denial of service
+CVE-2022-32207	2022-06-27	Medium	CWE-281	files	securl	not affected	securl rewrites the jar and the HSTS file in place, so a file of mode 0600 stays 0600	Non-preserved file permissions
+CVE-2022-32208	2022-06-27	Low	CWE-924	tls	not in securl		FTP	FTP-KRB bad message verification
+CVE-2022-35252	2022-08-31	Low	CWE-1286	input	securl	not affected	curl tests 8, 2311; every control byte refused in names, values and attributes, as in curl 8.23	control code in cookie denial of service
+CVE-2022-32221	2022-10-26	Medium	CWE-440	input	not in securl		libcurl API	POST following PUT confusion
+CVE-2022-35260	2022-10-26	Low	CWE-121	memory	securl	ruled out	netrc.vx; fuzz-netrc	.netrc parser out-of-bounds access
+CVE-2022-42915	2022-10-26	Medium	CWE-415	memory	not in securl		other schemes through a proxy	HTTP proxy double free
+CVE-2022-42916	2022-10-26	Medium	CWE-319	cleartext	not in securl		IDN	HSTS bypass via IDN
+CVE-2022-43551	2022-12-21	Medium	CWE-319	cleartext	not in securl		IDN	Another HSTS bypass via IDN
+CVE-2022-43552	2022-12-21	Low	CWE-416	memory	not in securl		SMB, TELNET	HTTP Proxy deny use after free
+CVE-2023-23914	2023-02-15	Low	CWE-319	cleartext	securl	not affected	one HSTS cache for the run: https then http in one command line goes to https, as in curl 8.23	HSTS ignored on multiple requests
+CVE-2023-23915	2023-02-15	Low	CWE-319	cleartext	securl	not affected	-Z runs the transfers in turn into one cache; both hosts saved, as in curl 8.23	HSTS amnesia with --parallel
+CVE-2023-23916	2023-02-15	Medium	CWE-770	resource	securl	not affected	curl test 418	HTTP multi-header compression denial of service
+CVE-2023-27533	2023-03-20	Low	CWE-75	input	not in securl		TELNET	TELNET option IAC injection
+CVE-2023-27534	2023-03-20	Low	CWE-22	files	not in securl		SSH, SCP, SFTP	SFTP path ~ resolving discrepancy
+CVE-2023-27535	2023-03-20	Medium	CWE-305	leak	not in securl		FTP	FTP too eager connection reuse
+CVE-2023-27536	2023-03-20	Low	CWE-305	leak	not in securl		Kerberos, GSS-API, Negotiate	GSS delegation too eager connection reuse
+CVE-2023-27537	2023-03-20	Low	CWE-415	memory	not in securl		libcurl API	HSTS double free
+CVE-2023-27538	2023-03-20	Low	CWE-305	leak	not in securl		SSH, SCP, SFTP	SSH connection too eager reuse still
+CVE-2023-28319	2023-05-17	Medium	CWE-416	memory	not in securl		SSH, SCP, SFTP	UAF in SSH sha256 fingerprint check
+CVE-2023-28320	2023-05-17	Low	CWE-662	other	not in securl		libcurl API	siglongjmp race condition
+CVE-2023-28321	2023-05-17	Low	CWE-295	tls	not in securl		curl's own name check, IDN	IDN wildcard match
+CVE-2023-28322	2023-05-17	Low	CWE-440	input	not in securl		libcurl API	more POST-after-PUT confusion
+CVE-2023-38039	2023-09-13	Medium	CWE-770	resource	securl	affected	fixed: 1xx heads for ever were not counted in the limit of a request's heads; tests/tls/run.sh "heads of 1xx responses for ever"	HTTP headers eat all memory
+CVE-2023-38545	2023-10-11	High	CWE-122	memory	securl	ruled out	socks.vx; curl test 728	SOCKS5 heap buffer overflow
+CVE-2023-38546	2023-10-11	Low	CWE-73	files	not in securl		libcurl API	cookie injection with none file
+CVE-2023-46218	2023-12-06	Medium	CWE-201	leak	not in securl		Public Suffix List	cookie mixed case PSL bypass
+CVE-2023-46219	2023-12-06	Low	CWE-311	cleartext	securl	not affected	securl writes the file in place, with no temporary name; names of 255 bytes and paths of 4079 keep the entries	HSTS long filename clears contents
+CVE-2024-0853	2024-01-31	Low	CWE-299	tls	not in securl		OCSP stapling	OCSP verification bypass with TLS session reuse
+CVE-2024-2004	2024-03-27	Low	CWE-115	input	not in securl		--proto	Usage of disabled protocol
+CVE-2024-2379	2024-03-27	Low	CWE-295	tls	not in securl		HTTP/3	QUIC certificate check bypass with wolfSSL
+CVE-2024-2398	2024-03-27	Medium	CWE-772	resource	not in securl		libcurl API	HTTP/2 push headers memory-leak
+CVE-2024-2466	2024-03-27	Medium	CWE-297	tls	not in securl		another TLS library	TLS certificate check bypass with mbedTLS
+CVE-2024-6197	2024-07-24	Medium	CWE-590	memory	not in securl		curl's ASN.1 parser	freeing stack buffer in utf8asn1str
+CVE-2024-6874	2024-07-24	Low	CWE-126	memory	not in securl		IDN	macidn punycode buffer overread
+CVE-2024-7264	2024-07-31	Low	CWE-125	memory	not in securl		curl's ASN.1 parser	ASN.1 date parser overread
+CVE-2024-8096	2024-09-11	Medium	CWE-295	tls	not in securl		another TLS library	OCSP stapling bypass with GnuTLS
+CVE-2024-9681	2024-11-06	Low	CWE-1025	cleartext	securl	not affected	the files of curl tests 780 to 783 (which need curl's debug build): same results as curl 8.23	HSTS subdomain overwrites parent cache entry
+CVE-2024-11053	2024-12-11	Low	CWE-200	leak	securl	not affected	curl tests 478, 479	netrc and redirect credential leak
+CVE-2025-0167	2025-02-05	Low	CWE-200	leak	securl	not affected	curl test 486	netrc and default credential leak
+CVE-2025-0665	2025-02-05	Low	CWE-1341	memory	not in securl		threaded resolver	eventfd double close
+CVE-2025-0725	2025-02-05	Low	CWE-680	memory	securl	ruled out	inflate.vx, securl's own inflate, no zlib; fuzz-decode	gzip integer overflow
+CVE-2025-4947	2025-05-28	Medium	CWE-295	tls	not in securl		HTTP/3	QUIC certificate check skip with wolfSSL
+CVE-2025-5025	2025-05-28	Medium	CWE-295	tls	not in securl		HTTP/3	No QUIC certificate pinning with wolfSSL
+CVE-2025-5399	2025-06-04	Low	CWE-835	resource	not in securl		WebSocket	WebSocket endless loop
+CVE-2025-10148	2025-09-10	Low	CWE-340	other	not in securl		WebSocket	predictable WebSocket mask
+CVE-2025-9086	2025-09-10	Low	CWE-125	memory	securl	ruled out	cookie.vx; fuzz-cookie	Out of bounds read for cookie path
+CVE-2025-10966	2025-11-05	Low	CWE-322	tls	not in securl		SSH, SCP, SFTP	missing SFTP host verification with wolfSSH
+CVE-2025-13034	2026-01-07	Medium	CWE-295	tls	not in securl		HTTP/3	No QUIC certificate pinning with GnuTLS
+CVE-2025-14017	2026-01-07	Medium	CWE-567	other	not in securl		LDAP	broken TLS options for threaded LDAPS
+CVE-2025-14524	2026-01-07	Low	CWE-522	leak	not in securl		redirects to IMAP, LDAP, POP3, SMTP	bearer token leak on cross-protocol redirect
+CVE-2025-14819	2026-01-07	Low	CWE-295	tls	not in securl		libcurl API	OpenSSL partial chain store policy bypass
+CVE-2025-15079	2026-01-07	Low	CWE-297	tls	not in securl		SSH, SCP, SFTP	libssh global known_hosts override
+CVE-2025-15224	2026-01-07	Low	CWE-287	leak	not in securl		SSH, SCP, SFTP	libssh key passphrase bypass without agent set
+CVE-2026-1965	2026-03-11	Medium	CWE-305	leak	not in securl		Kerberos, GSS-API, Negotiate	bad reuse of HTTP Negotiate connection
+CVE-2026-3783	2026-03-11	Medium	CWE-522	leak	securl	not affected	curl test 2006	token leak with redirect and netrc
+CVE-2026-3784	2026-03-11	Low	CWE-305	leak	securl	not affected	the proxy credentials are in the key for CONNECT tunnels too; curl's test_13_10 case and tests/tls/run.sh "no reuse: other credentials of the proxy"	wrong proxy connection reuse with credentials
+CVE-2026-3805	2026-03-11	Medium	CWE-416	memory	not in securl		SMB	use after free in SMB connection reuse
+CVE-2026-4873	2026-04-29	Low	CWE-319	cleartext	not in securl		SMTP, IMAP, POP3	connection reuse ignores TLS requirement
+CVE-2026-5545	2026-04-29	Medium	CWE-305	leak	not in securl		Kerberos, GSS-API, Negotiate	wrong reuse of HTTP Negotiate connection
+CVE-2026-5773	2026-04-29	Low	CWE-488	leak	not in securl		SMB	wrong reuse of SMB connection
+CVE-2026-6253	2026-04-29	Medium	CWE-522	leak	securl	not affected	curl tests 2009, 2010, 2011	proxy credentials leak over redirect-to proxy
+CVE-2026-6276	2026-04-29	Low	CWE-346	leak	not in securl		libcurl API	stale custom cookie host causes cookie leak
+CVE-2026-6429	2026-04-29	Medium	CWE-200	leak	not in securl		libcurl API	netrc credential leak with reused proxy connection
+CVE-2026-7009	2026-04-29	Medium	CWE-295	tls	not in securl		another TLS library	OCSP stapling bypass with Apple SecTrust
+CVE-2026-7168	2026-04-29	Medium	CWE-294	leak	not in securl		libcurl API	cross-proxy Digest auth state leak
+CVE-2026-10536	2026-06-24	Low	CWE-416	memory	not in securl		libcurl API	HTTP/2 stream-dependency tree UAF
+CVE-2026-11352	2026-06-24	Low	CWE-835	resource	not in securl		HTTP/3	QUIC zero-length UDP datagrams busy-loop
+CVE-2026-11564	2026-06-24	Low	CWE-295	tls	not in securl		libcurl API	Native CA trust persist
+CVE-2026-11586	2026-06-24	Low	CWE-770	resource	not in securl		WebSocket	WS Auto-PONG memory exhaustion
+CVE-2026-11856	2026-06-24	Medium	CWE-294	leak	not in securl		libcurl API	cross-origin Digest auth state leak
+CVE-2026-12064	2026-06-24	Low	CWE-297	tls	not in securl		SSH, SCP, SFTP	proto-default skips SSH verification
+CVE-2026-8286	2026-06-24	Low	CWE-295	tls	not in securl		SMTP, IMAP, POP3	wrong STARTTLS connection reuse
+CVE-2026-8458	2026-06-24	Low	CWE-488	leak	not in securl		Kerberos, GSS-API, Negotiate	wrong reuse for different services
+CVE-2026-8924	2026-06-24	Low	CWE-201	leak	not in securl		Public Suffix List	trailing dot domain super cookie
+CVE-2026-8925	2026-06-24	Medium	CWE-415	memory	not in securl		SASL	SASL double-free
+CVE-2026-8926	2026-06-24	Low	CWE-522	leak	securl	not affected	the .netrc of curl test 1646: a user of the URL that the file does not have gets no password, as in curl 8.23	password leak with netrc and user in URL
+CVE-2026-8927	2026-06-24	Medium	CWE-294	leak	not in securl		libcurl API	env-set cross-proxy Digest auth state leak
+CVE-2026-8932	2026-06-24	Low	CWE-305	leak	not in securl		libcurl API	incomplete mTLS config matching in conn reuse
+CVE-2026-9079	2026-06-24	Medium	CWE-522	leak	not in securl		libcurl API	stale proxy password leak
+CVE-2026-9080	2026-06-24	Low	CWE-416	memory	not in securl		libcurl API	UAF after pause in socket callback
+CVE-2026-9545	2026-06-24	Low	CWE-200	leak	not in securl		HTTP/3	exposing HTTP/3 early data
+CVE-2026-9546	2026-06-24	Low	CWE-200	leak	not in securl		libcurl API	sending old referer
+CVE-2026-9547	2026-06-24	Low	CWE-297	tls	not in securl		SSH, SCP, SFTP	SSH improper host validation
+CVE-2026-13608	2026-09-02	Low	CWE-923	leak	not in securl		LDAP	OpenLDAP SASL authentication bypass
+CVE-2026-18924	2026-09-02	Low	CWE-416	memory	not in securl		libcurl API	HTTP/2 server push UAF
+CVE-2026-19931	2026-09-02	Medium	CWE-488	leak	not in securl		Kerberos, GSS-API, Negotiate	Negotiate ambient user conn reuse
+CVE-2026-80229	2026-09-02	Low	CWE-416	memory	not in securl		OpenSSL providers	OpenSSL provider use-after-free
+CVE-2026-80230	2026-09-02	Low	CWE-295	tls	not in securl		--pinnedpubkey	OpenSSL pinning bypass
+CVE-2026-80231	2026-09-02	Low	CWE-488	leak	not in securl		native CA store	native CA store conn reuse
+CVE-2026-80255	2026-09-02	Low	CWE-201	leak	securl	not affected	curl test 2885	secure cookie attribute bypass with tab
+CVE-2026-82208	2026-09-02	Low	CWE-295	tls	not in securl		another TLS library	wolfSSL CA-cache hit overrides callback
+CVE-2026-82209	2026-09-02	Low	CWE-201	leak	not in securl		Public Suffix List	domain-scoped PSL domain cookie
+CVE-2026-107928	2026-10-14	Low	CWE-126	memory	not in securl		WebSocket	info leak uploading over WebSockets with GnuTLS
+CVE-2026-107929	2026-10-14	Low	CWE-488	leak	securl	not affected	the whole --interface text is in the key; host!127.0.0.2 then host!127.0.0.3 make 2 connections, as in curl 8.23	local interface connection reuse mixup
+CVE-2026-86409	2026-10-14	Low	CWE-201	leak	not in securl		AWS SigV4	stale SigV4 headers sent unintended
+CVE-2026-86410	2026-10-14	Low	CWE-297	tls	not in securl		SSH, SCP, SFTP	redirect to SFTP or SCP bypasses host verification
+CVE-2026-86411	2026-10-14	Low	CWE-488	leak	not in securl		FTP	FTP connection reuse inherits client-certificate
+CVE-2026-86412	2026-10-14	Low	CWE-754	input	securl	not affected	a jar line that cannot be read is skipped, and the load never fails the run; with the same file for -b and -c every good cookie stays	server-set cookie erases cookie jar
+CVE-2026-86413	2026-10-14	Low	CWE-201	leak	not in securl		Kerberos, GSS-API, Negotiate	Negotiate credentials sent to redirected origin
+CVE-2026-86414	2026-10-14	Low	CWE-201	leak	securl	not affected	curl test 2173	leaking host credentials to HTTP proxy
+CVE-2026-86415	2026-10-14	Low	CWE-201	leak	not in securl		another TLS library	auto client cert connection reuse mixup
+CVE-2026-87861	2026-10-14	Low	CWE-201	leak	not in securl		Kerberos, GSS-API, Negotiate	cross-origin reuse of a Negotiate connection
+CVE-2026-87862	2026-10-14	Low	CWE-201	cleartext	securl	not affected	the input of curl test 3109: both entries kept and used, as in curl 8.23	HSTS cache import drops longer-lived child
+CVE-2026-87863	2026-10-14	Low	CWE-201	cleartext	securl	not affected	max-age is cut to two years (tests/tls/run.sh); the inputs of curl test 1862 keep every entry	HSTS response erases persisted entries
+CVE-2026-87864	2026-10-14	Low	CWE-130	input	not in securl		SMTP, IMAP, POP3	IMAP APPEND plus CRLF conversion command injection
+CVE-2026-87865	2026-10-14	Low	CWE-295	tls	not in securl		SSH, SCP, SFTP	knownhost callback mismatches key as missing
+CVE-2026-87866	2026-10-14	Low	CWE-295	tls	not in securl		another TLS library	wolfSSL public-key pinning bypass
+CVE-2026-92386	2026-10-14	Low	CWE-1284	input	securl	not affected	cookie.vx has no line limit; a long line does not stop the load, as in curl 8.23	server-set cookie aborts cookie jar load
+CVE-2026-92387	2026-10-14	Low	CWE-835	resource	not in securl		FTP	never-ending loop via server response omission
+CVE-2026-92388	2026-10-14	Low	CWE-416	memory	not in securl		FTP	FTP wildcard write callback mixup
+CVE-2026-92389	2026-10-14	Low	CWE-200	leak	not in securl		TFTP	TFTP direction confusion
+CVE-2026-92390	2026-10-14	Low	CWE-73	files	securl	not affected	curl tests 3037, 3038	-J no-clobber guarantee bypassed with 103 early hints
+CVE-2026-92391	2026-10-14	Low	CWE-674	resource	not in securl		libcurl API	curl_mime_free stack overflow by recursion
+CVE-2026-92392	2026-10-14	High	CWE-416	memory	securl	ruled out	h2.vx, uploads	HTTP/2 upload Use-After-Free
+CVE-2026-94265	2026-10-14	Low	CWE-200	leak	not in securl		Kerberos, GSS-API, Negotiate	Authorization: Negotiate sent to foreign origin
+CVE-2026-94266	2026-10-14	Low	CWE-522	leak	securl	not affected	the case of curl test 1876: no credentials in %{url_effective}; and now, as in curl 8.23, not those of the URL either	password leak in CURLINFO_EFFECTIVE_URL
