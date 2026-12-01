@@ -71,6 +71,14 @@ pub fn new_decoder(coding : i32) -> Decoder {
   };
 }
 
+/// A failure that libcurl gives with no message of its own: curl prints the text of the code,
+/// unless a later message of libcurl comes first.
+fn quiet_failure(code : i32, text : *const i8) -> Failure {
+  let mut f = fail_lit(code, text);
+  f.quiet = true;
+  return f;
+}
+
 impl Decoder {
   /// Decode `piece`, the next part of the body, and give the bytes that came out.
   pub fn feed(self : &mut Decoder, piece : &Vec<u8>) -> Result<Vec<u8>, Failure> {
@@ -81,7 +89,7 @@ impl Decoder {
         },
         Result<Vec<u8>, i32>::Err(_e) => {
           // libcurl gives no text of its own for a zstd error, so curl shows the one of the code.
-          return Result<Vec<u8>, Failure>::Err(fail_lit(BAD_CONTENT_ENCODING,
+          return Result<Vec<u8>, Failure>::Err(quiet_failure(BAD_CONTENT_ENCODING,
             "Unrecognized or bad HTTP Content or Transfer-Encoding"));
         }
       }
@@ -95,10 +103,10 @@ impl Decoder {
           // libcurl gives no text of its own for a brotli error either. An error that it does
           // not list, and bytes after the end of the stream, give its write error.
           if code == WRITE_ERROR {
-            return Result<Vec<u8>, Failure>::Err(fail_lit(WRITE_ERROR,
+            return Result<Vec<u8>, Failure>::Err(quiet_failure(WRITE_ERROR,
               "Failed writing received data to disk/application"));
           }
-          return Result<Vec<u8>, Failure>::Err(fail_lit(BAD_CONTENT_ENCODING,
+          return Result<Vec<u8>, Failure>::Err(quiet_failure(BAD_CONTENT_ENCODING,
             "Unrecognized or bad HTTP Content or Transfer-Encoding"));
         }
       }

@@ -82,24 +82,42 @@ check "100-byte DATA frames" 0 "5000" -sS $ca -o /dev/null -w '%{size_download}'
 check "PING before the response" 0 "after a ping" -sS $ca "$base/ping"
 check "GOAWAY after the response" 0 "then goaway" -sS $ca "$base/goaway"
 check "RST_STREAM" 92 "" -sS $ca "$base/reset"
-has "  with curl's message" "HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)" "$work/stderr"
-check "CONTINUATION frames with no end" 16 "" -sS $ca "$base/endless-continuation"
-own "  stop at the limit" "HTTP/2: header block too large" "$work/stderr"
+has "  with curl's message" "HTTP/2 stream 1 reset by server (error 0x2 INTERNAL_ERROR)" \
+  "$work/stderr"
+# nghttp2 takes 8 CONTINUATION frames, and ignores each field of no name in them, which libcurl
+# reports.
+check "CONTINUATION frames with no end" 56 "" -sS $ca "$base/endless-continuation"
+has "  stop at nghttp2's limit" \
+  "Ignoring received invalid HTTP header field: frame type: 1, stream: 1, name: [], value: []" \
+  "$work/stderr"
 check "WINDOW_UPDATE of 0 on the connection" 16 "" -sS $ca "$base/window-zero-conn"
-own "  is a connection error" "HTTP/2: WINDOW_UPDATE with an increment of 0" "$work/stderr"
+has "  is a connection error" "nghttp2 shuts down connection with error 1: PROTOCOL_ERROR" \
+  "$work/stderr"
 check "WINDOW_UPDATE of 0 on the stream" 92 "" -sS $ca "$base/window-zero-stream"
-own "  is a stream error" "PROTOCOL_ERROR (err 1)" "$work/stderr"
+has "  is an invalid frame" \
+  "received invalid frame: FRAME[WINDOW_UPDATE, incr=0], error -505: Protocol error" \
+  "$work/stderr"
 check "connection window above 2^31 - 1" 16 "" -sS $ca "$base/window-overflow-conn"
+has "  is a connection error" "nghttp2 shuts down connection with error 3: FLOW_CONTROL_ERROR" \
+  "$work/stderr"
 check "stream window above 2^31 - 1" 92 "" -sS $ca "$base/window-overflow-stream"
-own "  is a stream error" "FLOW_CONTROL_ERROR (err 3)" "$work/stderr"
+has "  is an invalid frame" \
+  "received invalid frame: FRAME[WINDOW_UPDATE, incr=2147483647], error -524: Flow control error" \
+  "$work/stderr"
 check "redirect with -L" 0 "hello over h2
 1" -sSL $ca -w '%{num_redirects}' "$base/redirect"
 "$curl" -sS $ca -i "$base/trailers" > "$work/trailers" 2>&1
 has "trailers with -i" "x-checksum: abc123" "$work/trailers"
 has "  after the body" "body before trailers" "$work/trailers"
+"$curl" -sSv $ca -o /dev/null "$base/trailers" 2> "$work/trailers-v"
+has "  and in -v" "< x-checksum: abc123" "$work/trailers-v"
 "$curl" -sS $ca -I "$base/long-headers" > "$work/long" 2>&1
 has "a head in CONTINUATION frames" "x-long-119: $(printf 'v%.0s' $(seq 200))" "$work/long"
 has "  and the status line of curl" "HTTP/2 200 " "$work/long"
+# The server sends a body after the head anyway, which nghttp2 refuses for a HEAD.
+"$curl" -sSv $ca -I -o /dev/null "$base/long-headers" 2> "$work/long-v"
+has "  and DATA after it" "received invalid frame: FRAME[DATA, len=18, eos=0, padlen=0]" \
+  "$work/long-v"
 "$curl" -sS $ca -H "X-Foo: bar" -A "tester/1" "$base/headers" > "$work/headers" 2>&1
 has "request fields: :authority" ":authority: localhost:$tls" "$work/headers"
 has "  :path" ":path: /headers" "$work/headers"

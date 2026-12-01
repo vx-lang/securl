@@ -7,11 +7,13 @@
 // setting that decides about reuse is in that one function, or left out of it where a reviewer
 // sees that. libcurl compares the settings in many places of `url_match_conn`, and most of its
 // advisories of 2026 are a connection reused although such a setting differed.
+import core::mem;
 import core::option;
 import core::time;
 import std::time;
 import std::vec;
 import sys::text;
+import sys::tls;
 import securl::auth;
 import securl::bytes;
 import securl::conn;
@@ -133,6 +135,239 @@ fn no_tls() -> TlsKey {
   };
 }
 
+/// The TLS settings of a connection to the server.
+fn server_tls_key(cfg : &Config) -> TlsKey {
+  return TlsKey {
+    verify : !cfg.insecure,
+    version_min : cfg.tls_min,
+    version_max : cfg.tls_max,
+    ca_file : clone_bytes(&cfg.cacert),
+    ca_dir : clone_bytes(&cfg.capath),
+    cert : clone_bytes(&cfg.cert),
+    cert_type : clone_bytes(&cfg.cert_type),
+    key : clone_bytes(&cfg.key),
+    key_type : clone_bytes(&cfg.key_type),
+    has_pass : cfg.has_pass,
+    pass : clone_bytes(&cfg.pass)
+  };
+}
+
+/// The TLS settings of a connection to an HTTPS proxy. As the tool does, `--capath` counts for
+/// the proxy when there is no `--proxy-capath`.
+fn proxy_tls_key(cfg : &Config) -> TlsKey {
+  let mut ca_dir = clone_bytes(&cfg.proxy_capath);
+  if ca_dir.len() == 0 {
+    ca_dir = clone_bytes(&cfg.capath);
+  }
+  let mut proxy_min = 0;
+  if cfg.proxy_tlsv1 {
+    proxy_min = 1;
+  }
+  return TlsKey {
+    verify : !cfg.proxy_insecure,
+    version_min : proxy_min,
+    version_max : 0,
+    ca_file : clone_bytes(&cfg.proxy_cacert),
+    ca_dir : ca_dir,
+    cert : Vec<u8>::new(),
+    cert_type : Vec<u8>::new(),
+    key : Vec<u8>::new(),
+    key_type : Vec<u8>::new(),
+    has_pass : false,
+    pass : Vec<u8>::new()
+  };
+}
+
+/// The peer of a TLS session, as libcurl's peer key: the server or the HTTPS proxy, its host and
+/// port, and the TLS settings that a session must have been made with to be resumed.
+struct SessionPeer {
+  proxy : bool,
+  host : Vec<u8>,
+  port : i32,
+  tls : TlsKey,
+}
+
+/// The peer of the TLS sessions of the server of `u`.
+pub fn server_peer(cfg : &Config, u : &Url) -> SessionPeer {
+  return SessionPeer {
+    proxy : false,
+    host : to_lower(&u.host),
+    port : u.port,
+    tls : server_tls_key(cfg)
+  };
+}
+
+/// The peer of the TLS sessions of the HTTPS proxy `proxy`.
+pub fn proxy_peer(cfg : &Config, proxy : &Proxy) -> SessionPeer {
+  return SessionPeer {
+    proxy : true,
+    host : to_lower(&proxy.url.host),
+    port : proxy.url.port,
+    tls : proxy_tls_key(cfg)
+  };
+}
+
+fn same_peer(a : &SessionPeer, b : &SessionPeer) -> bool {
+  return a.proxy == b.proxy && same_bytes(&a.host, &b.host) && a.port == b.port
+    && same_tls(&a.tls, &b.tls);
+}
+
+fn copy_peer(p : &SessionPeer) -> SessionPeer {
+  let mut tls = no_tls();
+  tls.verify = p.tls.verify;
+  tls.version_min = p.tls.version_min;
+  tls.version_max = p.tls.version_max;
+  tls.ca_file = clone_bytes(&p.tls.ca_file);
+  tls.ca_dir = clone_bytes(&p.tls.ca_dir);
+  tls.cert = clone_bytes(&p.tls.cert);
+  tls.cert_type = clone_bytes(&p.tls.cert_type);
+  tls.key = clone_bytes(&p.tls.key);
+  tls.key_type = clone_bytes(&p.tls.key_type);
+  tls.has_pass = p.tls.has_pass;
+  tls.pass = clone_bytes(&p.tls.pass);
+  return SessionPeer {
+    proxy : p.proxy,
+    host : clone_bytes(&p.host),
+    port : p.port,
+    tls : tls
+  };
+}
+
+/// One TLS session of the cache, and its peer.
+struct CachedSession {
+  peer : SessionPeer,
+  session : TlsSession,
+}
+
+/// The TLS sessions of a run, which curl's tool shares between its transfers, as libcurl's
+/// session cache: at most two TLS 1.3 tickets for a peer, each for one connection (RFC 8446,
+/// C.4), or one TLS 1.2 session, which each connection may resume.
+struct TlsSessions {
+  cached : Vec<CachedSession>,
+}
+
+pub fn no_sessions() -> TlsSessions {
+  return TlsSessions {
+    cached : Vec<CachedSession>::new()
+  };
+}
+
+/// Each of `all` for which `keep` holds, in the same order.
+fn kept_sessions(all : Vec<CachedSession>, keep : |&CachedSession| -> bool) -> Vec<CachedSession> {
+  let mut reversed = Vec<CachedSession>::new();
+  let mut rest = all;
+  loop {
+    match rest.pop() {
+      Option<CachedSession>::Some(c) => {
+        if keep(&c) {
+          reversed.push(c);
+        }
+      },
+      Option<CachedSession>::None() => {
+        break;
+      }
+    }
+  }
+  let mut out = Vec<CachedSession>::new();
+  loop {
+    match reversed.pop() {
+      Option<CachedSession>::Some(c) => {
+        out.push(c);
+      },
+      Option<CachedSession>::None() => {
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+impl TlsSessions {
+  /// Take the oldest session of `peer` out of the cache, as libcurl's `Curl_ssl_scache_take`.
+  pub fn take(self : &mut TlsSessions, peer : &SessionPeer) -> Option<TlsSession> {
+    let mut at = -1;
+    let mut i = 0;
+    for c in self.cached.iter() {
+      if at < 0 && same_peer(&c.peer, peer) {
+        at = i;
+      }
+      i = i + 1;
+    }
+    if at < 0 {
+      return Option<TlsSession>::None();
+    }
+    let mut taken = Option<TlsSession>::None();
+    let mut reversed = Vec<CachedSession>::new();
+    let mut k = self.cached.len() - 1;
+    loop {
+      match self.cached.pop() {
+        Option<CachedSession>::Some(c) => {
+          if k == at {
+            taken = Option<TlsSession>::Some(c.session);
+          } else {
+            reversed.push(c);
+          }
+        },
+        Option<CachedSession>::None() => {
+          break;
+        }
+      }
+      k = k - 1;
+    }
+    loop {
+      match reversed.pop() {
+        Option<CachedSession>::Some(c) => {
+          self.cached.push(c);
+        },
+        Option<CachedSession>::None() => {
+          break;
+        }
+      }
+    }
+    return taken;
+  }
+
+  /// Keep `session` of `peer`, as libcurl's `cf_scache_peer_add_session`: a TLS 1.2 session
+  /// takes the place of the others of the peer, and a TLS 1.3 one joins those of TLS 1.3, of
+  /// which the peer keeps the last two. A session that the cache has already stays once.
+  pub fn put(self : &mut TlsSessions, peer : &SessionPeer, session : TlsSession) -> void {
+    if session.der.len() == 0 {
+      return;
+    }
+    for c in self.cached.iter() {
+      if same_peer(&c.peer, peer) && same_bytes(&c.session.der, &session.der) {
+        return;
+      }
+    }
+    let tls13 = session.tls13;
+    let all = replace(&mut self.cached, Vec<CachedSession>::new());
+    self.cached = kept_sessions(all, |c : &CachedSession| -> bool {
+      return !same_peer(&c.peer, peer) || (tls13 && c.session.tls13);
+    });
+    self.cached.push(CachedSession {
+      peer : copy_peer(peer),
+      session : session
+    });
+    let mut count = 0;
+    for c in self.cached.iter() {
+      if same_peer(&c.peer, peer) {
+        count = count + 1;
+      }
+    }
+    if count > 2 {
+      let _oldest = self.take(peer);
+    }
+  }
+
+  /// Give back `session` of `peer` after a connection used it, as libcurl's
+  /// `Curl_ssl_scache_return`: a TLS 1.2 session stays, a TLS 1.3 ticket goes.
+  pub fn give_back(self : &mut TlsSessions, peer : &SessionPeer, session : TlsSession) -> void {
+    if !session.tls13 {
+      self.put(peer, session);
+    }
+  }
+}
+
 /// The key of a request for `u` through `proxy`, with `tunnel` when it goes through a CONNECT
 /// tunnel and `via` the place of `--connect-to`.
 pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &Option<Target>)
@@ -156,44 +391,11 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
   }
   let mut server_tls = no_tls();
   if secure {
-    server_tls = TlsKey {
-      verify : !cfg.insecure,
-      version_min : cfg.tls_min,
-      version_max : cfg.tls_max,
-      ca_file : clone_bytes(&cfg.cacert),
-      ca_dir : clone_bytes(&cfg.capath),
-      cert : clone_bytes(&cfg.cert),
-      cert_type : clone_bytes(&cfg.cert_type),
-      key : clone_bytes(&cfg.key),
-      key_type : clone_bytes(&cfg.key_type),
-      has_pass : cfg.has_pass,
-      pass : clone_bytes(&cfg.pass)
-    };
+    server_tls = server_tls_key(cfg);
   }
   let mut proxy_tls = no_tls();
   if proxy.used && proxy.kind == PROXY_HTTPS {
-    // As the tool does, `--capath` counts for the proxy when there is no `--proxy-capath`.
-    let mut ca_dir = clone_bytes(&cfg.proxy_capath);
-    if ca_dir.len() == 0 {
-      ca_dir = clone_bytes(&cfg.capath);
-    }
-    let mut proxy_min = 0;
-    if cfg.proxy_tlsv1 {
-      proxy_min = 1;
-    }
-    proxy_tls = TlsKey {
-      verify : !cfg.proxy_insecure,
-      version_min : proxy_min,
-      version_max : 0,
-      ca_file : clone_bytes(&cfg.proxy_cacert),
-      ca_dir : ca_dir,
-      cert : Vec<u8>::new(),
-      cert_type : Vec<u8>::new(),
-      key : Vec<u8>::new(),
-      key_type : Vec<u8>::new(),
-      has_pass : false,
-      pass : Vec<u8>::new()
-    };
+    proxy_tls = proxy_tls_key(cfg);
   }
   let mut unix_socket = Vec<u8>::new();
   if cfg.has_unix_socket {

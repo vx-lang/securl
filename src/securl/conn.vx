@@ -834,10 +834,11 @@ impl Conn {
 
   /// Start TLS for the server `host`, and offer HTTP/2 with ALPN when `offer_h2`. A response
   /// must not be half read. When `trace` records, it gets each message of the connection.
+  /// `session`, the DER form of a session, is resumed when it is not empty.
   pub fn start_tls(self : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool, trace : &TlsTrace) -> Result<i32, Failure> {
+  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>) -> Result<i32, Failure> {
     assert(self.start == self.end, "start_tls with bytes in the read buffer");
-    match self.stream.start_tls(config, host, host_is_ip, offer_h2, trace) {
+    match self.stream.start_tls(config, host, host_is_ip, offer_h2, trace, session) {
       Result<i32, TlsError>::Ok(_v) => {
         return Result<i32, Failure>::Ok(0);
       },
@@ -845,6 +846,12 @@ impl Conn {
         return Result<i32, Failure>::Err(failure_of(e));
       }
     }
+  }
+
+  /// The session of the TLS connection to the server, or with `of_proxy` of the one to an HTTPS
+  /// proxy, for a later connection to resume.
+  pub fn tls_session(self : &Conn, of_proxy : bool) -> TlsSession {
+    return self.stream.tls_session(of_proxy);
   }
 
   /// What `-v` shows of the TLS connection after its handshake with `host`. `checks` is whether

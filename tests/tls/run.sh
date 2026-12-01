@@ -457,9 +457,10 @@ if python3 -I -c 'import compression.zstd' 2> /dev/null && "$curl" -V | grep -q 
   check "a zstd body cut short" 61 "" -sS --compressed -o /dev/null \
     "http://127.0.0.1:$http/zstd-cut"
   stderr_has "  with curl's message" "Zstd stream ended before completion"
+  # libcurl's zstd decoder has no message for the error, and then says the stream ended.
   check "a zstd body with a bad checksum" 61 "" -sS --compressed -o /dev/null \
     "http://127.0.0.1:$http/zstd-bad-sum"
-  stderr_has "  with curl's message" "Unrecognized or bad HTTP Content or Transfer-Encoding"
+  stderr_has "  with curl's message" "Zstd stream ended before completion"
 else
   echo "skip zstd: python3 has no compression.zstd, or $curl has no zstd"
 fi

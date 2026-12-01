@@ -40,6 +40,9 @@ struct Console {
   // not go to a terminal, for the first data after each other line of `-v`.
   data_notes : bool,
   noted_data : bool,
+  // The last text of `-v` did not end its line, so the next one goes on it with no prefix, as
+  // the `newl` of curl's tool.
+  line_open : bool,
   // `-v`: the messages of the TLS connections, which come out before the next line of `-v`,
   // and curl's lines about the trust anchors, for the place in the next handshake where curl
   // loads them.
@@ -89,7 +92,21 @@ impl Console {
   pub fn verbose_text(self : &mut Console, text : &Vec<u8>) -> void {
     self.show_tls();
     self.noted_data = false;
-    self.to_stderr(text);
+    self.open_text(text);
+  }
+
+  /// `text`, which starts with the prefix of a line of `-v` such as `* ` or `< `. On a line that
+  /// is open, it goes on that line without its prefix.
+  fn open_text(self : &mut Console, text : &Vec<u8>) -> void {
+    if text.len() == 0 {
+      return;
+    }
+    if self.line_open && text.len() >= 2 {
+      self.to_stderr(&rest_from(text, 2));
+    } else {
+      self.to_stderr(text);
+    }
+    self.line_open = text.get(text.len() - 1) != 10u8;
   }
 
   /// Whether the TLS connections of the transfer that starts report their messages to `-v`.
@@ -148,7 +165,7 @@ impl Console {
     append(&mut out, text);
     push_lit(&mut out, "\n");
     self.noted_data = false;
-    self.to_stderr(&out);
+    self.open_text(&out);
   }
 
   /// Whether `-v` notes the data of the transfer that starts.
@@ -184,7 +201,7 @@ impl Console {
     let mut m = lit(start);
     push_i64(&mut m, n);
     push_lit(&mut m, " bytes data]\n");
-    self.to_stderr(&m);
+    self.open_text(&m);
   }
 
   /// Draw `bar` for the transfer that starts, in the place of the bar before.

@@ -18,6 +18,11 @@ struct Failure {
   quiet : bool,
   // `-v` showed what became of the connection already.
   conn_done : bool,
+  // The connection may stay for another request: only the stream of an HTTP/2 request failed.
+  conn_ok : bool,
+  // The bytes of a response that was no response, which curl's `-v` shows after the message as
+  // a header line, with no line end of its own.
+  head_tail : Vec<u8>,
 }
 
 /// A failure with exit code `code` and the message `message`.
@@ -29,7 +34,9 @@ pub fn fail_with(code : i32, message : Vec<u8>) -> Failure {
     notes : Vec<Vec<u8>>::new(),
     shown : false,
     quiet : false,
-    conn_done : false
+    conn_done : false,
+    conn_ok : false,
+    head_tail : Vec<u8>::new()
   };
 }
 
@@ -42,7 +49,9 @@ pub fn fail_lit(code : i32, message : *const i8) -> Failure {
     notes : Vec<Vec<u8>>::new(),
     shown : false,
     quiet : false,
-    conn_done : false
+    conn_done : false,
+    conn_ok : false,
+    head_tail : Vec<u8>::new()
   };
 }
 

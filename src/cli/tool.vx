@@ -165,6 +165,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     meter : no_meter(),
     data_notes : false,
     noted_data : false,
+    line_open : false,
     tls : TlsTrace::new(),
     tls_anchors : Vec<Vec<u8>>::new(),
     anchors_loaded : Vec<Vec<u8>>::new()
@@ -1172,6 +1173,7 @@ groups : &Vec<Config>) -> i32 {
     jar : new_jar(false),
     hsts : new_hsts(),
     pool : new_pool(),
+    tls_sessions : no_sessions(),
     transfers : 0,
     ran_any : false,
     last_start : Instant::now(),

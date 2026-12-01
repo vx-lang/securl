@@ -70,6 +70,15 @@
 - **Errors as in curl:** a bad chunk size gives curl's message, a chunked body cut short gives
   `transfer closed with outstanding read data remaining`, and `-J` with a file that is there
   gives `client returned ERROR on write of N bytes`. A long message is cut to the terminal.
+- **TLS sessions:** as curl's tool, which shares them between its transfers, a later connection
+  to the same server resumes the TLS session of an earlier one, and `-v` says so. securl sets
+  libcurl's OpenSSL options, so a TLS 1.2 session resumes by its ID, with no ticket.
+- **HTTP/2 as curl with nghttp2:** a stream that the server resets gives curl's message and
+  leaves the connection open, a WINDOW_UPDATE that breaks the rules gives nghttp2's messages, a
+  header block takes at most 8 CONTINUATION frames, and an upload stops when an error response
+  comes first. `-v` shows the trailers, a GOAWAY, and DATA after the head of a HEAD.
+- **zstd and brotli errors:** as in curl, an error in the data has no message of its own, and
+  then the line of the decoder that did not end gives it.
 - **Connections as in curl:** a 416 to `-C` and a gzip body cut short leave the connection
   open, and a connection that died in the pool closes with no line, as curl's check does.
 - **HSTS without `--hsts`:** as in curl, which shares one HSTS cache between all the transfers

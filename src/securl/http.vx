@@ -549,6 +549,12 @@ struct ResponseHead {
   error_code : i32,
   error : Vec<u8>,
   error_quiet : bool,
+  // The lines of `-v` for the error, when they are not just `error`.
+  error_notes : Vec<Vec<u8>>,
+  // nghttp2's notes about fields of an HTTP/2 head that it ignored, each before the line of
+  // `raw` at its number in `field_note_at`.
+  field_note_at : Vec<i32>,
+  field_notes : Vec<Vec<u8>>,
   // The request asked for transfer codings (`--tr-encoding`), so the Transfer-Encoding codings
   // other than chunked are decoded: they are in `transfer_codings`, joined with commas.
   // `transfer_count` counts them with chunked, for libcurl's limit of five.
@@ -580,6 +586,9 @@ pub fn empty_head() -> ResponseHead {
     error_code : 0,
     error : Vec<u8>::new(),
     error_quiet : false,
+    error_notes : Vec<Vec<u8>>::new(),
+    field_note_at : Vec<i32>::new(),
+    field_notes : Vec<Vec<u8>>::new(),
     tr_encoding : false,
     transfer_codings : Vec<u8>::new(),
     transfer_count : 0,

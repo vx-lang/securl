@@ -707,7 +707,11 @@ fn copy_bits(c : i32) -> i32 {
 
 impl Brotli {
   fn fail(self : &mut Brotli, code : i32) -> Result<Vec<u8>, i32> {
-    self.state = S_FAILED;
+    // Bytes after the end of the stream leave the stream done: libcurl's decoder of a stream
+    // that ended is gone, and does not say it ended before completion.
+    if self.state != S_DONE {
+      self.state = S_FAILED;
+    }
     self.error_code = 61;
     if code == BR_BAD_23 {
       self.error_code = 23;

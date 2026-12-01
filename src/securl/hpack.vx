@@ -282,6 +282,25 @@ fn decode_string(h : &Hpack, s : &Vec<u8>, pos : i32) -> DecodedString {
 /// Decode a header block (RFC 7541, section 6). An error is a COMPRESSION_ERROR of the whole
 /// connection.
 pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Failure> {
+  return decode_fields(h, s, false);
+}
+
+/// The whole fields at the start of `s`, the first part of a header block that will not
+/// end, as nghttp2 decoded them field by field before it gave up on the block. The limit of
+/// the list does not count here: the frames of the block have a limit of their own.
+pub fn decode_partial(h : &mut Hpack, s : &Vec<u8>) -> Vec<HeaderField> {
+  match decode_fields(h, s, true) {
+    Result<Vec<HeaderField>, Failure>::Ok(fields) => {
+      return fields;
+    },
+    Result<Vec<HeaderField>, Failure>::Err(_e) => {
+      return Vec<HeaderField>::new();
+    }
+  }
+}
+
+fn decode_fields(h : &mut Hpack, s : &Vec<u8>, partial : bool)
+-> Result<Vec<HeaderField>, Failure> {
   let mut fields = Vec<HeaderField>::new();
   let mut total = 0;
   let mut pos = 0;
@@ -292,6 +311,9 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
       // An indexed field.
       let n = decode_int(s, pos, 7);
       if n.next < 0 || n.value == 0i64 {
+        if partial {
+          return Result<Vec<HeaderField>, Failure>::Ok(fields);
+        }
         return Result<Vec<HeaderField>, Failure>::Err(hpack_error("bad index"));
       }
       match table_entry(h, n.value) {
@@ -300,6 +322,9 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
           fields.push(f);
         },
         Option<HeaderField>::None() => {
+          if partial {
+            return Result<Vec<HeaderField>, Failure>::Ok(fields);
+          }
           return Result<Vec<HeaderField>, Failure>::Err(hpack_error("index out of range"));
         }
       }
@@ -310,6 +335,9 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
         // A dynamic table size update, only before the first field of a block.
         let n = decode_int(s, pos, 5);
         if n.next < 0 || fields_seen || n.value > (HPACK_TABLE_SIZE as i64) {
+          if partial {
+            return Result<Vec<HeaderField>, Failure>::Ok(fields);
+          }
           return Result<Vec<HeaderField>, Failure>::Err(hpack_error("bad table size update"));
         }
         h.max_size = n.value as i32;
@@ -325,6 +353,9 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
         }
         let n = decode_int(s, pos, prefix);
         if n.next < 0 {
+          if partial {
+            return Result<Vec<HeaderField>, Failure>::Ok(fields);
+          }
           return Result<Vec<HeaderField>, Failure>::Err(hpack_error("bad literal"));
         }
         pos = n.next;
@@ -335,12 +366,18 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
               name = f.name;
             },
             Option<HeaderField>::None() => {
+              if partial {
+                return Result<Vec<HeaderField>, Failure>::Ok(fields);
+              }
               return Result<Vec<HeaderField>, Failure>::Err(hpack_error("name index out of range"));
             }
           }
         } else {
           let ns = decode_string(h, s, pos);
           if !ns.ok {
+            if partial {
+              return Result<Vec<HeaderField>, Failure>::Ok(fields);
+            }
             return Result<Vec<HeaderField>, Failure>::Err(hpack_error("bad name"));
           }
           name = ns.bytes;
@@ -348,6 +385,9 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
         }
         let vs = decode_string(h, s, pos);
         if !vs.ok {
+          if partial {
+            return Result<Vec<HeaderField>, Failure>::Ok(fields);
+          }
           return Result<Vec<HeaderField>, Failure>::Err(hpack_error("bad value"));
         }
         pos = vs.next;
@@ -362,7 +402,7 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
         fields_seen = true;
       }
     }
-    if total > HPACK_MAX_LIST {
+    if total > HPACK_MAX_LIST && !partial {
       return Result<Vec<HeaderField>, Failure>::Err(hpack_error("header list too large"));
     }
   }

@@ -85,6 +85,13 @@ struct H2 {
   // A frame of the response that arrived while securl still sent the body.
   has_pending : bool,
   pending : Frame,
+  // libcurl's lines of `-v` about the connection that the caller shows next, such as
+  // `received GOAWAY, error=0, last_stream=1`.
+  notes : Vec<Vec<u8>>,
+  // The last header block had more CONTINUATION frames than nghttp2 takes.
+  too_many_continuations : bool,
+  // The bytes of the request body that went, when the response came before all of them.
+  body_sent : i64,
 }
 
 pub fn new_h2() -> H2 {
@@ -111,7 +118,10 @@ pub fn new_h2() -> H2 {
       flags : 0,
       stream : 0,
       payload : Vec<u8>::new()
-    }
+    },
+    notes : Vec<Vec<u8>>::new(),
+    too_many_continuations : false,
+    body_sent : 0i64
   };
 }
 
@@ -141,6 +151,8 @@ struct Frame {
 // The largest header block, with its CONTINUATION frames, that securl reads. It is the limit
 // of the decoded fields in hpack.vx.
 const MAX_HEADER_BLOCK : i32 = 1048576;
+// The CONTINUATION frames of one header block that nghttp2 takes.
+const MAX_CONTINUATIONS : i32 = 8;
 
 fn h2_fail(message : *const i8) -> Failure {
   return fail_lit(HTTP2_ERROR, message);
@@ -263,31 +275,80 @@ const ERR_PROTOCOL : i64 = 1i64;
 const ERR_FLOW_CONTROL : i64 = 3i64;
 // The error code with which a server refuses a stream that it did not process.
 const ERR_REFUSED_STREAM : i64 = 7i64;
+const ERR_STREAM_CLOSED : i64 = 5i64;
 
 /// Tell the server with GOAWAY that the connection broke the rules with `code`, and give the
-/// failure of the transfer (curl's exit code 16). The GOAWAY is a courtesy: when it does not
-/// go out, the transfer fails the same.
-fn connection_error(c : &mut Conn, code : i64, message : *const i8) -> Failure {
+/// failure of the transfer (curl's exit code 16), as libcurl says it when nghttp2 sends its
+/// GOAWAY. The GOAWAY is a courtesy: when it does not go out, the transfer fails the same.
+fn connection_error(c : &mut Conn, code : i64) -> Failure {
+  send_goaway(c, code);
+  return fail_with(HTTP2_ERROR, shuts_down(code));
+}
+
+fn send_goaway(c : &mut Conn, code : i64) -> void {
   let mut payload = Vec<u8>::new();
   // No stream of the server was processed: securl takes no pushed streams.
   push_u32(&mut payload, 0i64);
   push_u32(&mut payload, code);
   let _sent = write_frame(c, FRAME_GOAWAY, 0, 0, &payload);
-  return h2_fail(message);
 }
 
-/// Reset the stream with RST_STREAM and `code`, and give the failure that curl reports for a
-/// stream that closed with an error (exit code 92).
-fn stream_error(c : &mut Conn, stream : i32, code : i64) -> Failure {
-  let mut payload = Vec<u8>::new();
-  push_u32(&mut payload, code);
-  let _sent = write_frame(c, FRAME_RST_STREAM, 0, stream, &payload);
-  let mut m = stream_text(stream, " was not closed cleanly: ");
-  append(&mut m, &error_name(code));
-  push_lit(&mut m, " (err ");
+/// libcurl's message when nghttp2 shuts the connection down with `code`.
+fn shuts_down(code : i64) -> Vec<u8> {
+  let mut m = lit("nghttp2 shuts down connection with error ");
   push_i64(&mut m, code);
-  push_lit(&mut m, ")");
-  return fail_with(HTTP2_STREAM_ERROR, m);
+  push_lit(&mut m, ": ");
+  append(&mut m, &error_name(code));
+  return m;
+}
+
+/// A frame of the stream that nghttp2 refuses, as libcurl reports it: the frame, as
+/// `frame_text` describes it, with nghttp2's error `ngerr` and its text; the reset of the
+/// stream by curl, with that error as its code; and the GOAWAY of nghttp2 with `code`. The
+/// first line is the message (curl's exit code 92).
+fn invalid_frame(c : &mut Conn, stream : i32, frame_text : &Vec<u8>, ngerr : i64,
+ngtext : *const i8, code : i64) -> Failure {
+  let mut reset = Vec<u8>::new();
+  push_u32(&mut reset, ERR_STREAM_CLOSED);
+  let _r = write_frame(c, FRAME_RST_STREAM, 0, stream, &reset);
+  send_goaway(c, code);
+  let mut first = lit("[HTTP2] [");
+  push_i64(&mut first, stream as i64);
+  push_lit(&mut first, "] received invalid frame: ");
+  append(&mut first, frame_text);
+  push_lit(&mut first, ", error ");
+  push_i64(&mut first, ngerr);
+  push_lit(&mut first, ": ");
+  push_lit(&mut first, ngtext);
+  let mut second = stream_text(stream, " reset by curl (error 0x");
+  append(&mut second, &hex_of(ngerr + 4294967296i64));
+  push_lit(&mut second, " unknown)");
+  let mut f = fail_with(HTTP2_STREAM_ERROR, clone_bytes(&first));
+  f.notes.push(first);
+  f.notes.push(second);
+  f.notes.push(shuts_down(code));
+  return f;
+}
+
+/// `n` in lowercase hex digits, as `%x` writes it.
+fn hex_of(n : i64) -> Vec<u8> {
+  let digits = lit("0123456789abcdef");
+  if n <= 0i64 {
+    return lit("0");
+  }
+  let mut reversed = Vec<u8>::new();
+  let mut v = n;
+  while v > 0i64 {
+    reversed.push(digits.get((v % 16i64) as i32));
+    v = v / 16i64;
+  }
+  let mut out = Vec<u8>::new();
+  let mut i = reversed.len() - 1;
+  while i >= 0 {
+    out.push(reversed.get(i));
+    i = i - 1;
+  }
+  return out;
 }
 
 /// The name of an HTTP/2 error code, as curl says it.
@@ -332,8 +393,7 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
         h.send_stream = h.send_stream + (value - h.peer_initial_window);
         h.peer_initial_window = value;
         if h.send_stream > MAX_WINDOW {
-          return Result<i32, Failure>::Err(connection_error(c, ERR_FLOW_CONTROL,
-            "HTTP/2: SETTINGS_INITIAL_WINDOW_SIZE made the window too large"));
+          return Result<i32, Failure>::Err(connection_error(c, ERR_FLOW_CONTROL));
         }
       }
       if id == 5 {
@@ -362,21 +422,25 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     let inc = read_u32(&f.payload, 0) % 2147483648i64;
     if f.stream == 0 {
       if inc == 0i64 {
-        return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL,
-          "HTTP/2: WINDOW_UPDATE with an increment of 0"));
+        return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL));
       }
       if h.send_conn + inc > MAX_WINDOW {
-        return Result<i32, Failure>::Err(connection_error(c, ERR_FLOW_CONTROL,
-          "HTTP/2: WINDOW_UPDATE made the window of the connection too large"));
+        return Result<i32, Failure>::Err(connection_error(c, ERR_FLOW_CONTROL));
       }
       h.send_conn = h.send_conn + inc;
     }
     if f.stream != 0 && f.stream == h.stream {
+      // nghttp2 refuses the frame (its errors -505 and -524), and then the connection.
+      let mut text = lit("FRAME[WINDOW_UPDATE, incr=");
+      push_i64(&mut text, inc);
+      push_lit(&mut text, "]");
       if inc == 0i64 {
-        return Result<i32, Failure>::Err(stream_error(c, h.stream, ERR_PROTOCOL));
+        return Result<i32, Failure>::Err(invalid_frame(c, h.stream, &text, -505i64,
+          "Protocol error", ERR_PROTOCOL));
       }
       if h.send_stream + inc > MAX_WINDOW {
-        return Result<i32, Failure>::Err(stream_error(c, h.stream, ERR_FLOW_CONTROL));
+        return Result<i32, Failure>::Err(invalid_frame(c, h.stream, &text, -524i64,
+          "Flow control error", ERR_FLOW_CONTROL));
       }
       h.send_stream = h.send_stream + inc;
     }
@@ -390,23 +454,48 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
       code = read_u32(&f.payload, 0);
     }
     h.refused = code == ERR_REFUSED_STREAM;
-    let mut m = stream_text(h.stream, " was not closed cleanly: ");
+    if h.refused {
+      h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
+    }
+    // The stream is over, and the connection stays for the next request.
+    h.end_stream = true;
+    h.sent_end = true;
+    let mut m = stream_text(h.stream, " reset by server (error 0x");
+    append(&mut m, &hex_of(code));
+    push_lit(&mut m, " ");
     append(&mut m, &error_name(code));
-    push_lit(&mut m, " (err ");
-    push_i64(&mut m, code);
     push_lit(&mut m, ")");
-    return Result<i32, Failure>::Err(fail_with(HTTP2_STREAM_ERROR, m));
+    let mut fail_code = HTTP2_STREAM_ERROR;
+    if code == 0i64 {
+      fail_code = HTTP2_ERROR;
+    }
+    let mut f = fail_with(fail_code, m);
+    f.conn_ok = !h.refused;
+    return Result<i32, Failure>::Err(f);
   }
   if f.kind == FRAME_GOAWAY {
     // The server takes no new stream. The stream of the request still runs when it is at most
     // the last stream that the server takes.
     h.goaway = true;
     let has_last = f.payload.len() >= 8;
-    if h.end_stream
-       || has_last && (read_u32(&f.payload, 0) % 2147483648i64) >= (h.stream as i64) {
+    let mut last = 0i64;
+    let mut error = 0i64;
+    if has_last {
+      last = read_u32(&f.payload, 0) % 2147483648i64;
+      error = read_u32(&f.payload, 4);
+    }
+    let mut m = lit("received GOAWAY, error=");
+    push_i64(&mut m, error);
+    push_lit(&mut m, ", last_stream=");
+    push_i64(&mut m, last);
+    h.notes.push(m);
+    if h.end_stream || has_last && last >= (h.stream as i64) {
       return Result<i32, Failure>::Ok(0);
     }
     h.refused = has_last;
+    if has_last {
+      h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
+    }
     return Result<i32, Failure>::Err(fail_lit(HTTP2_ERROR,
       "Received HTTP/2 GOAWAY before the response"));
   }
@@ -416,8 +505,7 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
   if f.kind == FRAME_HEADERS || f.kind == FRAME_CONTINUATION {
     // A header block on a stream that is not open. Only its decoding would keep the HPACK
     // table right, and RFC 9113, 5.1 and 6.10, make it an error of the connection.
-    return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL,
-      "HTTP/2: a header block on a stream that is not open"));
+    return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL));
   }
   if f.kind == FRAME_DATA {
     // DATA of a stream that ended still counts against the window of the connection.
@@ -449,14 +537,24 @@ fn headers_payload(f : &Frame) -> Result<Vec<u8>, Failure> {
 
 /// The fields of the header block that starts with the HEADERS frame `first`, with its
 /// CONTINUATION frames.
+///
+/// As nghttp2, a block takes at most 8 CONTINUATION frames. With one more, it gives the fields
+/// that came whole so far, as nghttp2 handled them, and `h.too_many_continuations`.
 fn read_header_block(h : &mut H2, c : &mut Conn, first : &Frame)
 -> Result<Vec<HeaderField>, Failure> {
   let mut block = headers_payload(first)?;
   let mut done = (first.flags & FLAG_END_HEADERS) != 0;
+  let mut continuations = 0;
+  h.too_many_continuations = false;
   while !done {
     let f = read_frame(c, h.stream)?;
     if f.kind != FRAME_CONTINUATION || f.stream != first.stream {
       return Result<Vec<HeaderField>, Failure>::Err(h2_fail("HTTP/2: expected CONTINUATION"));
+    }
+    continuations = continuations + 1;
+    if continuations > MAX_CONTINUATIONS {
+      h.too_many_continuations = true;
+      return Result<Vec<HeaderField>, Failure>::Ok(decode_partial(&mut h.hpack_in, &block));
     }
     // A server that sends CONTINUATION frames with no end must not fill the memory. The
     // decoded fields have a limit of 1 MiB, so a compressed block of more is too large too.
@@ -589,6 +687,7 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
         // keep the frame for the response.
         h.has_pending = true;
         h.pending = f;
+        h.body_sent = sent as i64;
         return Result<i32, Failure>::Ok(0);
       }
       let _c = handle_control(h, c, &f)?;
@@ -612,6 +711,17 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
     h.send_conn = h.send_conn - size;
     h.send_stream = h.send_stream - size;
     sent = end;
+    // libcurl reads while it sends: a response that came stops the body too.
+    if sent < body.len() && c.wait_readable(0i64)? {
+      let r = read_frame(c, h.stream)?;
+      if (r.kind == FRAME_DATA || r.kind == FRAME_HEADERS) && r.stream == h.stream {
+        h.has_pending = true;
+        h.pending = r;
+        h.body_sent = sent as i64;
+        return Result<i32, Failure>::Ok(0);
+      }
+      let _c = handle_control(h, c, &r)?;
+    }
   }
   h.sent_end = true;
   return Result<i32, Failure>::Ok(0);
@@ -626,13 +736,50 @@ pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
       if (f.flags & FLAG_END_STREAM) != 0 {
         h.end_stream = true;
       }
-      return head_of(&fields, h.stream);
+      let mut head = head_of(&fields, h.stream)?;
+      if h.too_many_continuations {
+        // nghttp2 stops the connection, and libcurl fails with the first message that came.
+        let mut reason = lit("nghttp2 recv error -905: Too many CONTINUATION frames ");
+        push_lit(&mut reason, "following a HEADER frame");
+        if head.error_code == 0 {
+          // The head did not end: no empty line.
+          head.raw = range_of(&head.raw, 0, head.raw.len() - 2);
+        }
+        let mut message = clone_bytes(&reason);
+        if head.field_notes.len() > 0 {
+          message = clone_bytes(head.field_notes.get_ref(0));
+        }
+        set_error(&mut head, RECV_ERROR, message);
+        head.error_notes.push(reason);
+      }
+      return Result<ResponseHead, Failure>::Ok(head);
     }
     if f.kind == FRAME_DATA && f.stream == h.stream {
       return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
     }
     let _c = handle_control(h, c, &f)?;
   }
+}
+
+/// Whether nghttp2 ignores a field of a response with the name `name`: one that is empty or has
+/// a byte that is no letter, digit or other character of a token, as nghttp2_check_header_name
+/// says. An upper case letter and a pseudo-header are errors of their own.
+fn ignored_name(name : &Vec<u8>) -> bool {
+  if name.len() == 0 {
+    return true;
+  }
+  if name.get(0) == 58u8 {
+    return false;
+  }
+  let others = lit("!#$%&'*+-.^_`|~");
+  for b in name.iter() {
+    let c = *b;
+    let letter = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8);
+    if !letter && !(c >= 48u8 && c <= 57u8) && find_byte(&others, c, 0) < 0 {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// A `ResponseHead` from the fields of a response head.
@@ -657,6 +804,18 @@ fn head_of(fields : &Vec<HeaderField>, stream : i32) -> Result<ResponseHead, Fai
   push_lit(&mut head.raw, " \r\n");
   let mut index = 1;
   for f in fields.iter() {
+    if ignored_name(&f.name) {
+      let mut m = lit("Ignoring received invalid HTTP header field: frame type: 1, stream: ");
+      push_i64(&mut m, stream as i64);
+      push_lit(&mut m, ", name: [");
+      append(&mut m, &f.name);
+      push_lit(&mut m, "], value: [");
+      append(&mut m, &f.value);
+      push_lit(&mut m, "]");
+      head.field_note_at.push(index);
+      head.field_notes.push(m);
+      continue;
+    }
     if f.name.len() > 0 && f.name.get(0) != 58u8 {
       let mut line = clone_bytes(&f.name);
       push_lit(&mut line, ": ");
@@ -748,6 +907,50 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
   return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
 }
 
+/// After the head of a response that has no body, such as one to HEAD, read to the end of its
+/// stream. nghttp2 refuses DATA there with its error -505, and resets the stream; libcurl
+/// reports the frame, and the transfer is fine. Gives that line of `-v`, or empty.
+pub fn h2_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
+  while !h.end_stream {
+    let f = next_frame(h, c)?;
+    if f.kind == FRAME_DATA && f.stream == h.stream {
+      let mut padlen = 0;
+      if (f.flags & FLAG_PADDED) != 0 && f.payload.len() > 0 {
+        padlen = f.payload.get(0) as i32;
+      }
+      let mut eos = 0;
+      if (f.flags & FLAG_END_STREAM) != 0 {
+        eos = 1;
+      }
+      let mut m = lit("[HTTP2] [");
+      push_i64(&mut m, h.stream as i64);
+      push_lit(&mut m, "] received invalid frame: FRAME[DATA, len=");
+      push_i64(&mut m, f.payload.len() as i64);
+      push_lit(&mut m, ", eos=");
+      push_i64(&mut m, eos as i64);
+      push_lit(&mut m, ", padlen=");
+      push_i64(&mut m, padlen as i64);
+      push_lit(&mut m, "], error -505: Protocol error");
+      let mut reset = Vec<u8>::new();
+      push_u32(&mut reset, ERR_STREAM_CLOSED);
+      let _r = write_frame(c, FRAME_RST_STREAM, 0, h.stream, &reset)?;
+      let _w = conn_window(h, c, f.payload.len() as i64)?;
+      h.end_stream = true;
+      h.sent_end = true;
+      return Result<Vec<u8>, Failure>::Ok(m);
+    }
+    if f.kind == FRAME_HEADERS && f.stream == h.stream {
+      let _fields = read_header_block(h, c, &f)?;
+      if (f.flags & FLAG_END_STREAM) != 0 {
+        h.end_stream = true;
+      }
+      continue;
+    }
+    let _c = handle_control(h, c, &f)?;
+  }
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+}
+
 /// Whether the connection may carry another request after this one: both sides ended the
 /// stream, and the server sent no GOAWAY.
 pub fn h2_reusable(h : &H2) -> bool {
@@ -761,7 +964,8 @@ pub fn h2_alive(h : &mut H2, c : &mut Conn) -> bool {
   // A frame that only began to arrive gets a second for the rest.
   c.set_deadline(deadline_after(Duration::from_millis(1000u64)));
   loop {
-    match c.wait_readable(1i64) {
+    // As libcurl, a connection whose next bytes have not come yet is alive.
+    match c.wait_readable(0i64) {
       Result<bool, Failure>::Ok(came) => {
         if !came {
           return !h.goaway;
