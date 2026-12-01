@@ -1856,6 +1856,9 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
         return Result<Conn, Failure>::Ok(c);
       },
       Result<Conn, Failure>::Err(f) => {
+        if cfg.verbose && f.tried.len() > 0 {
+          verbose_info(console, &f.tried);
+        }
         if f.code != COULDNT_CONNECT {
           return Result<Conn, Failure>::Err(f);
         }

@@ -636,6 +636,29 @@ check "  and in the next group of --next" 0 "https://localhost:$https/" -s \
 check "  and for a redirect" 0 "https://localhost:$https/" -sL --cacert "$certs/ca.pem" \
   -o /dev/null -w '%{url_effective}' "https://localhost:$https/sts-to?http://localhost:$https/"
 
+# -v names both ends of each connect that fails, as curl does.
+# stderr_matches NAME REGEX: a line of the standard error of the last check matches REGEX.
+stderr_matches() {
+  if grep -qE "$2" "$work/stderr"; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: no line like '$2' in the standard error:"
+    sed 's/^/     stderr: /' "$work/stderr"
+    fail=1
+  fi
+}
+check "-v of a refused connect" 7 "" -sv "http://127.0.0.1:1/"
+stderr_matches "  names its local port" \
+  '^\* connect to 127\.0\.0\.1 port 1 from 127\.0\.0\.1 port [0-9]+ failed: Connection refused$'
+check "  and with --local-port" 7 "" -sv --local-port 45300-45399 "http://127.0.0.1:1/"
+stderr_matches "  that port" \
+  '^\* connect to 127\.0\.0\.1 port 1 from 127\.0\.0\.1 port 453[0-9][0-9] failed: Connection refused$'
+if python3 -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1", 0))' 2> /dev/null; then
+  check "  and over IPv6" 7 "" -sv "http://[::1]:1/"
+  stderr_matches "  without brackets" \
+    '^\* connect to ::1 port 1 from ::1 port [0-9]+ failed: Connection refused$'
+fi
+
 # The output file of a transfer that fails. curl makes the file at the first byte, so a failed
 # connect leaves none. --remove-on-error removes a file that got bytes, but only a regular one.
 rm -f "$work/out1" "$work/out2" "$work/out3"

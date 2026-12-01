@@ -13,6 +13,9 @@ struct Failure {
   // `* `, and whether `-v` showed them already.
   notes : Vec<Vec<u8>>,
   shown : bool,
+  // curl's `-v` line for a connect that failed, `connect to A port P from B port Q failed: E`,
+  // without its `* `. Empty for other failures.
+  tried : Vec<u8>,
 }
 
 /// A failure with exit code `code` and the message `message`.
@@ -22,7 +25,8 @@ pub fn fail_with(code : i32, message : Vec<u8>) -> Failure {
     message : message,
     refused : false,
     notes : Vec<Vec<u8>>::new(),
-    shown : false
+    shown : false,
+    tried : Vec<u8>::new()
   };
 }
 
@@ -33,7 +37,8 @@ pub fn fail_lit(code : i32, message : *const i8) -> Failure {
     message : lit(message),
     refused : false,
     notes : Vec<Vec<u8>>::new(),
-    shown : false
+    shown : false,
+    tried : Vec<u8>::new()
   };
 }
 

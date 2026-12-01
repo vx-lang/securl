@@ -63,13 +63,15 @@
 - **A trailing dot:** `https://localhost./` passes the certificate check for `localhost`, as in
   curl.
 - **Cookies:** a cookie that the jar refuses does not count in the 50 of one response.
+- **`-v`:** curl's line `connect to A port P from B port Q failed: E` for each address that does
+  not connect, with Vx's new `TcpStream::try_connect`.
 - **HSTS without `--hsts`:** as in curl, which shares one HSTS cache between all the transfers
   of a run, a Strict-Transport-Security header over HTTPS holds for the rest of the run, also
   without `--hsts`.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free
   numbered name, such as `a-1.txt` or `a.1`, as in curl. `-J` writes over a file only with
   `--clobber`.
-- **Build:** Vx at commit 88fd94c, built by `tools/build-vx.sh`, as no Vx release has its new
+- **Build:** Vx at commit bb23a59, built by `tools/build-vx.sh`, as no Vx release has its new
   `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.

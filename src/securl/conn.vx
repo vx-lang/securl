@@ -128,31 +128,40 @@ pub fn no_bind() -> LocalBind {
 /// What `connect_from` gives when the server has no address of the family of the local one.
 const BIND_FAMILY_ERRNO : i32 = 97;
 
-/// Connect to `address`, written as `host:port`, and give up at `deadline`.
-pub fn connect_by(network : &Network, address : &String, deadline : Instant)
--> Result<TcpStream, NetError> {
-  if deadline == Instant::never() {
-    return TcpStream::connect(network, address);
-  }
-  if past_deadline(deadline) {
-    return Result<TcpStream, NetError>::Err(NetError::Cancelled);
-  }
-  return within(deadline - Instant::now(), || -> Result<TcpStream, NetError> {
-    return TcpStream::connect(network, address);
+/// A connect that failed with `e` before it had a socket.
+fn failed_before_socket(e : NetError) -> Result<TcpStream, ConnectFailure> {
+  return Result<TcpStream, ConnectFailure>::Err(ConnectFailure {
+    error : e,
+    local : String::new()
   });
 }
 
-/// `TcpStream::connect_from`, which gives up at `deadline`.
-fn connect_from_by(network : &Network, address : &String, local : &String, deadline : Instant)
--> Result<TcpStream, NetError> {
+/// Connect to `address`, written as `host:port`, and give up at `deadline`. A failure gives the
+/// local address of the socket too, for curl's `-v`.
+pub fn connect_by(network : &Network, address : &String, deadline : Instant)
+-> Result<TcpStream, ConnectFailure> {
   if deadline == Instant::never() {
-    return TcpStream::connect_from(network, address, local);
+    return TcpStream::try_connect(network, address);
   }
   if past_deadline(deadline) {
-    return Result<TcpStream, NetError>::Err(NetError::Cancelled);
+    return failed_before_socket(NetError::Cancelled);
   }
-  return within(deadline - Instant::now(), || -> Result<TcpStream, NetError> {
-    return TcpStream::connect_from(network, address, local);
+  return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
+    return TcpStream::try_connect(network, address);
+  });
+}
+
+/// `TcpStream::try_connect_from`, which gives up at `deadline`.
+fn connect_from_by(network : &Network, address : &String, local : &String, deadline : Instant)
+-> Result<TcpStream, ConnectFailure> {
+  if deadline == Instant::never() {
+    return TcpStream::try_connect_from(network, address, local);
+  }
+  if past_deadline(deadline) {
+    return failed_before_socket(NetError::Cancelled);
+  }
+  return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
+    return TcpStream::try_connect_from(network, address, local);
   });
 }
 
@@ -175,11 +184,14 @@ fn local_text(ip : &Vec<u8>, port : i32) -> Option<String> {
 /// while the server has no address of its family, or while the connect fails. Each port of the
 /// range gets a turn while the bind fails, as in libcurl.
 fn connect_bound(network : &Network, address : &String, deadline : Instant, bind : &LocalBind)
--> Result<TcpStream, NetError> {
+-> Result<TcpStream, ConnectFailure> {
   if !bind.used {
     return connect_by(network, address, deadline);
   }
-  let mut last = NetError::CannotBind(0);
+  let mut last = ConnectFailure {
+    error : NetError::CannotBind(0),
+    local : String::new()
+  };
   for host in bind.hosts.iter() {
     let mut port = bind.port;
     let mut left = bind.range;
@@ -190,16 +202,17 @@ fn connect_bound(network : &Network, address : &String, deadline : Instant, bind
           local = s;
         },
         Option<String>::None() => {
-          return Result<TcpStream, NetError>::Err(NetError::CannotBind(0));
+          return failed_before_socket(NetError::CannotBind(0));
         }
       }
       let tried = connect_from_by(network, address, &local, deadline);
       match tried {
-        Result<TcpStream, NetError>::Ok(stream) => {
-          return Result<TcpStream, NetError>::Ok(stream);
+        Result<TcpStream, ConnectFailure>::Ok(stream) => {
+          return Result<TcpStream, ConnectFailure>::Ok(stream);
         },
-        Result<TcpStream, NetError>::Err(e) => {
-          last = e;
+        Result<TcpStream, ConnectFailure>::Err(failed) => {
+          let e = failed.error;
+          last = failed;
           match e {
             NetError::CannotBind(errno) => {
               if errno == BIND_FAMILY_ERRNO {
@@ -208,11 +221,11 @@ fn connect_bound(network : &Network, address : &String, deadline : Instant, bind
               left = left - 1;
               port = port + 1;
               if left <= 0 || port > 65535 {
-                return Result<TcpStream, NetError>::Err(e);
+                return Result<TcpStream, ConnectFailure>::Err(last);
               }
             },
             NetError::Cancelled() => {
-              return Result<TcpStream, NetError>::Err(e);
+              return Result<TcpStream, ConnectFailure>::Err(last);
             },
             _ => {
               break;
@@ -222,7 +235,106 @@ fn connect_bound(network : &Network, address : &String, deadline : Instant, bind
       }
     }
   }
-  return Result<TcpStream, NetError>::Err(last);
+  return Result<TcpStream, ConnectFailure>::Err(last);
+}
+
+/// `ip port P` for the address `ip:port`, as curl's `-v` writes it: an IPv6 address has no
+/// brackets.
+fn push_ip_port(m : &mut Vec<u8>, address : &Vec<u8>) -> void {
+  let colon = rfind_byte(address, 58u8);
+  if colon < 0 {
+    append(m, address);
+    return;
+  }
+  let mut ip = range_of(address, 0, colon);
+  if ip.len() >= 2 && ip.get(0) == 91u8 && ip.get(ip.len() - 1) == 93u8 {
+    ip = range_of(&ip, 1, ip.len() - 1);
+  }
+  append(m, &ip);
+  push_lit(m, " port ");
+  append(m, &range_of(address, colon + 1, address.len()));
+}
+
+/// What the C library's `strerror` says for the error of a connect.
+fn connect_error_text(e : NetError) -> Vec<u8> {
+  match e {
+    NetError::Refused() => {
+      return lit("Connection refused");
+    },
+    NetError::Reset() => {
+      return lit("Connection reset by peer");
+    },
+    NetError::InUse() => {
+      return lit("Address already in use");
+    },
+    NetError::Os(code) => {
+      if code == 0 {
+        return lit("Success");
+      }
+      if code == 1 {
+        return lit("Operation not permitted");
+      }
+      if code == 13 {
+        return lit("Permission denied");
+      }
+      if code == 22 {
+        return lit("Invalid argument");
+      }
+      if code == 97 {
+        return lit("Address family not supported by protocol");
+      }
+      if code == 99 {
+        return lit("Cannot assign requested address");
+      }
+      if code == 100 {
+        return lit("Network is down");
+      }
+      if code == 101 {
+        return lit("Network is unreachable");
+      }
+      if code == 103 {
+        return lit("Software caused connection abort");
+      }
+      if code == 110 {
+        return lit("Connection timed out");
+      }
+      if code == 112 {
+        return lit("Host is down");
+      }
+      if code == 113 {
+        return lit("No route to host");
+      }
+      let mut m = lit("Unknown error ");
+      push_i64(&mut m, code as i64);
+      return m;
+    },
+    _ => {
+      return lit("Unknown error");
+    }
+  }
+}
+
+/// curl's `-v` line for a connect to `target` that failed: `connect to A port P from B port Q
+/// failed: E`. Empty when the socket had no local address, as after a failed bind, and when the
+/// time limit stopped the connect; curl has no such line for those.
+fn connect_note(target : &String, failed : &ConnectFailure) -> Vec<u8> {
+  let local = failed.local.to_bytes();
+  if local.len() == 0 {
+    return Vec<u8>::new();
+  }
+  match failed.error {
+    NetError::Cancelled() => {
+      return Vec<u8>::new();
+    },
+    _ => {}
+  }
+  let mut m = lit("connect to ");
+  push_ip_port(&mut m, &target.to_bytes());
+  push_lit(&mut m, " from ");
+  push_ip_port(&mut m, &local);
+  push_lit(&mut m, " failed: ");
+  append(&mut m, &connect_error_text(failed.error));
+  return m;
 }
 
 /// The local end of `stream` as `ip:port`, or the end of its peer with `peer`. Empty when the
@@ -277,7 +389,7 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
     }
   }
   match connect_bound(network, &target, deadline, &options.bind) {
-    Result<TcpStream, NetError>::Ok(stream) => {
+    Result<TcpStream, ConnectFailure>::Ok(stream) => {
       if options.nodelay {
         set_nodelay(&stream);
       }
@@ -294,8 +406,9 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
       c.remote_address = peer;
       return Result<Conn, Failure>::Ok(c);
     },
-    Result<TcpStream, NetError>::Err(e) => {
-      match e {
+    Result<TcpStream, ConnectFailure>::Err(failed) => {
+      let tried = connect_note(&target, &failed);
+      match failed.error {
         NetError::CannotBind(errno) => {
           // libcurl tries another family of addresses, and there is none.
           if errno == BIND_FAMILY_ERRNO {
@@ -319,11 +432,13 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
         NetError::Refused() => {
           let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
           f.refused = true;
+          f.tried = tried;
           return Result<Conn, Failure>::Err(f);
         },
         _ => {
-          return Result<Conn, Failure>::Err(fail_with(COULDNT_CONNECT,
-            connect_failure(names, &started)));
+          let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
+          f.tried = tried;
+          return Result<Conn, Failure>::Err(f);
         }
       }
     }

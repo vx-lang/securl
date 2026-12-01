@@ -14,14 +14,14 @@ HTTP/2 and HTTPS. TLS comes from OpenSSL, a git submodule. Everything else is Vx
 
 ## Build
 
-securl needs `std::fs` and `std::net` from Vx 88fd94c, newer than the v0.0.6 release. Until a
+securl needs `std::fs` and `std::net` from Vx bb23a59, newer than the v0.0.6 release. Until a
 release has them, build Vx with `tools/build-vx.sh`. That needs Rust, patchelf, and LLVM 22 with
 MLIR from apt.llvm.org.
 
 ```sh
 git clone --recurse-submodules --shallow-submodules https://github.com/vx-lang/securl
 cd securl
-tools/build-vx.sh 88fd94cf6b2de304fcfb6c372da361f881398834 ~/vx
+tools/build-vx.sh bb23a59bb8fca2471df6f26ff37345c9e6ee70bf ~/vx
 printf 'VXC = %s\nVX_LIBDIR = %s\n' ~/vx/bin/vxc ~/vx/lib > config.mk
 make
 build/securl https://example.com/
@@ -35,7 +35,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 762 of 762 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 356 of 356 |
+| TLS, proxy and limit tests (`make test-tls`) | 362 of 362 |
 | HTTP/2 tests (`make test-h2`) | 40 of 40 |
 | Unit tests (`make unit`) | 20 of 20 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
