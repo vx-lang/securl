@@ -76,34 +76,15 @@ jobs:
           name: fuzz-crashes
           path: build/fuzz/crash-*
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
-        with:
-          name: securl
-          path: build/securl
-
-  curl-tests:
-    needs: test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-      # securl links the runtime of Vx, libvx_std_core, from ~/vx/lib.
-      - name: Restore Vx
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
-          fail-on-cache-miss: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: securl
-          path: build
-      # `make openssl-dev` builds OpenSSL here: OpenSSL's Makefile takes a restored build as
-      # older than the fresh checkout of its sources, and configures it again, which fails.
+      # curl's tests run on this runner too: vxc compiles for the CPU that it runs on
+      # (`-mcpu=native`), so securl can fail on another runner with an illegal instruction.
+      # `make openssl-dev` installs the OpenSSL that the cache restored. Its files are older than
+      # the fresh checkout of the sources, so OpenSSL's Makefile would configure again, which
+      # fails: the files get one new time first, so that nothing is older than another.
       - name: Build curl's test servers, stunnel and nghttpx
         run: |
-          chmod +x build/securl
+          now=$(date +%s)
+          find build/openssl -type f -exec touch -d "@$now" {} +
           make openssl-dev
           git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
           git -C ~/curl-src checkout --detach "$CURL_COMMIT"
