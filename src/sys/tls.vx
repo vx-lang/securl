@@ -31,6 +31,7 @@ import core::result;
 import core::time;
 import std::fs;
 import std::net;
+import std::string;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -434,7 +435,7 @@ struct TlsConfig {
   has_cert_error : bool,
   cert_error : TlsError,
   // The file and the folder of certificate authorities that it loaded, for `-v`. Both are empty
-  // when it found no file and has only the default paths of OpenSSL.
+  // with `-k`, and when the system has neither, so that it has only the paths of OpenSSL.
   ca_file : Vec<u8>,
   ca_dir : Vec<u8>,
 
@@ -488,24 +489,45 @@ fn same_nocase(a : &Vec<u8>, b : &Vec<u8>) -> bool {
   return true;
 }
 
-/// The files that hold the certificate authorities of common systems: Debian and Ubuntu,
-/// Fedora and RHEL, openSUSE, Alpine and macOS.
+/// The files that hold the certificate authorities of common systems, in the order of the
+/// search of curl's build, then openSUSE and Homebrew.
 fn known_ca_bundles() -> Vec<Vec<u8>> {
   let mut out = Vec<Vec<u8>>::new();
+  out.push(lit("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"));
   out.push(lit("/etc/ssl/certs/ca-certificates.crt"));
   out.push(lit("/etc/pki/tls/certs/ca-bundle.crt"));
-  out.push(lit("/etc/ssl/ca-bundle.pem"));
+  out.push(lit("/usr/share/ssl/certs/ca-bundle.crt"));
+  out.push(lit("/usr/local/share/certs/ca-root-nss.crt"));
   out.push(lit("/etc/ssl/cert.pem"));
+  out.push(lit("/etc/ssl/ca-bundle.pem"));
   out.push(lit("/usr/local/etc/openssl/cert.pem"));
   return out;
+}
+
+/// The folder of certificate authorities of the system, as curl's build finds it, or empty
+/// when the system has none.
+fn system_ca_dir(files : &Files) -> Vec<u8> {
+  let dir = lit("/etc/ssl/certs");
+  match String::from_utf8(&dir) {
+    Result<String, Utf8Error>::Ok(path) => {
+      match Folder::open(files, &path) {
+        Result<Folder, FileError>::Ok(_folder) => {
+          return dir;
+        },
+        Result<Folder, FileError>::Err(_e) => {}
+      }
+    },
+    Result<String, Utf8Error>::Err(_e) => {}
+  }
+  return Vec<u8>::new();
 }
 
 impl TlsConfig {
   /// The TLS settings for a run. `insecure` (`-k`) turns the check of the server off.
   /// `ca_file` (`--cacert`) and `ca_dir` (`--capath`) name the certificate authorities to
-  /// trust. When both are empty, it uses the file of the system. Reading them needs the right
-  /// to open files.
-  pub fn new(_files : &Files, insecure : bool, ca_file : &Vec<u8>, ca_dir : &Vec<u8>)
+  /// trust. As in libcurl, an empty one is the one of the system, even when the other one is
+  /// given. Reading them needs the right to open files.
+  pub fn new(files : &Files, insecure : bool, ca_file : &Vec<u8>, ca_dir : &Vec<u8>)
   -> Result<TlsConfig, TlsError> {
     let ctx = unsafe { SSL_CTX_new(TLS_client_method()) };
     if is_null(ctx as *const i8) {
@@ -522,35 +544,42 @@ impl TlsConfig {
       ca_error : Vec<u8>::new(),
       has_cert_error : false,
       cert_error : tls_error(0, Vec<u8>::new()),
-      ca_file : clone_of(ca_file),
-      ca_dir : clone_of(ca_dir)
+      ca_file : Vec<u8>::new(),
+      ca_dir : Vec<u8>::new()
     };
     if insecure {
       unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
       return Result<TlsConfig, TlsError>::Ok(config);
     }
     unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
-    if ca_file.len() > 0 || ca_dir.len() > 0 {
-      if ca_file.len() > 0 && !load_ca_file(ctx, ca_file) {
+    if ca_file.len() > 0 {
+      config.ca_file = clone_of(ca_file);
+      if !load_ca_file(ctx, ca_file) {
         config.has_ca_error = true;
-        config.ca_error = lit("error setting certificate file: ");
+        config.ca_error = lit("error adding trust anchors from file: ");
         push_bytes(&mut config.ca_error, ca_file);
       }
-      if ca_dir.len() > 0 && !load_ca_dir(ctx, ca_dir) {
-        config.has_ca_error = true;
-        config.ca_error = lit("error setting certificate path: ");
-        push_bytes(&mut config.ca_error, ca_dir);
+    } else {
+      for bundle in known_ca_bundles().iter() {
+        if config.ca_file.len() == 0 && load_ca_file(ctx, bundle) {
+          config.ca_file = clone_of(bundle);
+        }
       }
-      return Result<TlsConfig, TlsError>::Ok(config);
     }
-    // The paths that OpenSSL knows, and its variables SSL_CERT_FILE and SSL_CERT_DIR.
-    let _paths = unsafe { SSL_CTX_set_default_verify_paths(ctx) };
-    let mut loaded = false;
-    for bundle in known_ca_bundles().iter() {
-      if !loaded && load_ca_file(ctx, bundle) {
-        loaded = true;
-        config.ca_file = clone_of(bundle);
-      }
+    config.ca_dir = clone_of(ca_dir);
+    if ca_dir.len() == 0 {
+      config.ca_dir = system_ca_dir(files);
+    }
+    // As libcurl, a folder that does not load fails only when there is no file.
+    if config.ca_dir.len() > 0 && !load_ca_dir(ctx, &config.ca_dir)
+       && config.ca_file.len() == 0 {
+      config.has_ca_error = true;
+      config.ca_error = lit("error adding trust anchors from path: ");
+      push_bytes(&mut config.ca_error, &config.ca_dir);
+    }
+    if config.ca_file.len() == 0 && config.ca_dir.len() == 0 {
+      // As a curl built with CURL_CA_FALLBACK: the paths that OpenSSL knows.
+      let _paths = unsafe { SSL_CTX_set_default_verify_paths(ctx) };
     }
     unsafe { ERR_clear_error(); }
     return Result<TlsConfig, TlsError>::Ok(config);
@@ -576,7 +605,7 @@ impl TlsConfig {
     return clone_of(&self.ca_file);
   }
 
-  /// The folder of certificate authorities of `--capath`, or empty.
+  /// The folder of certificate authorities that the connections trust, or empty.
   pub fn ca_dir(self : &TlsConfig) -> Vec<u8> {
     return clone_of(&self.ca_dir);
   }

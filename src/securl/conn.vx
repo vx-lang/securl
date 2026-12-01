@@ -14,7 +14,10 @@ import sys::tls;
 import securl::bytes;
 import securl::failure;
 
-const READ_BUFFER_SIZE : i32 = 16384;
+// A read takes at most this much, as the buffer that curl's tool sets (CURLOPT_BUFFERSIZE).
+const READ_BUFFER_SIZE : i32 = 102400;
+// Under `--limit-rate`, a send goes in pieces of at most this much.
+const SEND_PIECE : i32 = 16384;
 
 struct Conn {
   stream : NetStream,
@@ -570,7 +573,7 @@ impl Conn {
       return Result<i32, Failure>::Ok(0);
     }
     if self.send_limit.rate > 0i64 {
-      let mut piece = READ_BUFFER_SIZE as i64;
+      let mut piece = SEND_PIECE as i64;
       if self.send_limit.rate < piece {
         piece = self.send_limit.rate;
       }

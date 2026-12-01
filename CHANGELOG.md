@@ -46,6 +46,12 @@
   subject, and a wildcard must be a whole label. A wrong name fails after the handshake, with
   curl's message.
 - **`%{time_namelookup}`:** now holds the name lookup, which securl makes before the connect.
+- **Certificate authorities:** as in curl, the system's bundle unless `--cacert`, and its
+  folder `/etc/ssl/certs` unless `--capath`, even when the other option is given. With
+  neither option and no `-k`, `CURL_CA_BUNDLE`, `SSL_CERT_DIR` and `SSL_CERT_FILE` name them.
+  A file that does not load gives curl's message.
+- **Reads:** up to 102400 bytes at a time, as curl's tool, so `-v` notes body pieces of the
+  same sizes.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free
   numbered name, such as `a-1.txt` or `a.1`, as in curl. `-J` writes over a file only with
   `--clobber`.

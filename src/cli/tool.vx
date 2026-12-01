@@ -135,6 +135,21 @@ fn proxy_env(env : &Environment) -> Vec<EnvVar> {
   return out;
 }
 
+/// As curl's `cacertpaths`: with no `--cacert`, no `--capath` and no `-k`, the certificate
+/// authorities of CURL_CA_BUNDLE, or else those of SSL_CERT_DIR and SSL_CERT_FILE.
+fn ca_from_env(env : &Environment, cfg : &mut Config) -> void {
+  if cfg.cacert.len() > 0 || cfg.capath.len() > 0 || cfg.insecure {
+    return;
+  }
+  let bundle = env_var(env, "CURL_CA_BUNDLE");
+  if bundle.len() > 0 {
+    cfg.cacert = bundle;
+    return;
+  }
+  cfg.capath = env_var(env, "SSL_CERT_DIR");
+  cfg.cacert = env_var(env, "SSL_CERT_FILE");
+}
+
 /// The program, with the rights of `main` and the words of its command line. It gives the exit
 /// code of curl.
 pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
@@ -197,6 +212,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     }
   }
   for cfg in groups.iter_mut() {
+    ca_from_env(&root.env, cfg);
     if cfg.use_netrc || cfg.netrc_optional || cfg.has_netrc_file {
       cfg.netrc = load_netrc(&root.files, &root.env, cfg);
     }

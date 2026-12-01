@@ -46,7 +46,8 @@ does not have).
 - **Progress meter and `-#`:** curl's meter and bar. The meter draws a line when bytes move,
   not each second while none do.
 - **`-v`:** curl's lines, also for TLS and HTTP/2, except the line of a connect that failed:
-  `std::net` does not give its local port. securl has no default `--capath`, so it names none.
+  `std::net` does not give its local port. A CA file that does not load fails before the
+  handshake, with curl's message; curl sends its client hello first.
 - **Output to a terminal:** as in curl, no meter or bar, no `[N bytes data]` lines in `-v`,
   bold header names and a linked Location with `-i`, and no binary bytes unless `-o -`. curl
   then treats every later transfer as one to the terminal; securl decides for each transfer.
