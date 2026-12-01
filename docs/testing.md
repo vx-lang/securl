@@ -35,6 +35,19 @@ tests/tls/run.sh` runs the same checks against another curl; curl 8.23 passes th
 `tools/build-fuzzers.sh` goes through LLVM: vxc emits MLIR, `mlir-translate` makes LLVM IR, and
 clang adds libFuzzer. A Vx panic shows as a crash, and its input stays in `build/fuzz`.
 
+The last long run, on 2026-12-01 at 1287f9f, ran the 12 targets at once for 2 minutes each:
+35.8 million inputs, and no crash, hang or memory error. The date parser is cheap, so it got
+two thirds of them.
+
+| Parser | Inputs | Parser | Inputs |
+|---|---|---|---|
+| date | 24,489,829 | digest | 954,573 |
+| url | 2,672,264 | cookie | 935,210 |
+| glob | 1,873,844 | variables | 559,517 |
+| head | 1,250,748 | hsts | 465,872 |
+| netrc | 1,193,278 | form | 185,913 |
+| hpack | 1,120,441 | decode | 116,716 |
+
 ## CI
 
 `.github/workflows/build.yml` builds securl, runs the audit and the unit, TLS, HTTP/2 and fuzz
