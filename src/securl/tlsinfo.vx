@@ -1,0 +1,435 @@
+// The lines of `-v` about TLS, as curl's lib/vtls/openssl.c writes them: a line for each message
+// of a handshake, the trust anchors, and what the handshake chose.
+import std::vec;
+import sys::text;
+import sys::tls;
+import securl::bytes;
+
+/// curl's name of the TLS version `v`, such as `TLSv1.3`, or `(305)` for one it does not know.
+fn version_name(v : i32) -> Vec<u8> {
+  if v == 768 {
+    return lit("SSLv3");
+  }
+  if v == 769 {
+    return lit("TLSv1.0");
+  }
+  if v == 770 {
+    return lit("TLSv1.1");
+  }
+  if v == 771 {
+    return lit("TLSv1.2");
+  }
+  if v == 772 {
+    return lit("TLSv1.3");
+  }
+  let mut out = lit("(");
+  push_hex(&mut out, v);
+  push_lit(&mut out, ")");
+  return out;
+}
+
+/// The digits of `v` in lower-case hexadecimal, as C's `%x`.
+fn push_hex(dst : &mut Vec<u8>, v : i32) -> void {
+  let mut digits = Vec<u8>::new();
+  let mut n = v;
+  loop {
+    let d = (n % 16) as u8;
+    if d < 10u8 {
+      digits.push(48u8 + d);
+    } else {
+      digits.push(87u8 + d);
+    }
+    n = n / 16;
+    if n == 0 {
+      break;
+    }
+  }
+  let mut i = digits.len() - 1;
+  while i >= 0 {
+    dst.push(digits.get(i));
+    i = i - 1;
+  }
+}
+
+/// curl's name of the content type `t` of a record.
+fn record_name(t : i32) -> *const i8 {
+  if t == 20 {
+    return "TLS change cipher";
+  }
+  if t == 21 {
+    return "TLS alert";
+  }
+  if t == 22 {
+    return "TLS handshake";
+  }
+  if t == 23 {
+    return "TLS app data";
+  }
+  if t == 256 {
+    return "TLS header";
+  }
+  return "TLS Unknown";
+}
+
+/// curl's name of the handshake message of type `t`.
+fn handshake_name(t : i32) -> *const i8 {
+  if t == 0 {
+    return "Hello request";
+  }
+  if t == 1 {
+    return "Client hello";
+  }
+  if t == 2 {
+    return "Server hello";
+  }
+  if t == 4 {
+    return "Newsession Ticket";
+  }
+  if t == 5 {
+    return "End of early data";
+  }
+  if t == 8 {
+    return "Encrypted Extensions";
+  }
+  if t == 11 {
+    return "Certificate";
+  }
+  if t == 12 {
+    return "Server key exchange";
+  }
+  if t == 13 {
+    return "Request CERT";
+  }
+  if t == 14 {
+    return "Server finished";
+  }
+  if t == 15 {
+    return "CERT verify";
+  }
+  if t == 16 {
+    return "Client key exchange";
+  }
+  if t == 20 {
+    return "Finished";
+  }
+  if t == 22 {
+    return "Certificate Status";
+  }
+  if t == 23 {
+    return "Supplemental data";
+  }
+  if t == 24 {
+    return "Key update";
+  }
+  if t == 67 {
+    return "Next protocol";
+  }
+  if t == 254 {
+    return "Message hash";
+  }
+  return "Unknown";
+}
+
+/// OpenSSL's long name of the alert `value`, which only its low byte decides.
+fn alert_name(value : i32) -> *const i8 {
+  let d = value % 256;
+  if d == 0 {
+    return "close notify";
+  }
+  if d == 10 {
+    return "unexpected message";
+  }
+  if d == 20 {
+    return "bad record mac";
+  }
+  if d == 21 {
+    return "decryption failed";
+  }
+  if d == 22 {
+    return "record overflow";
+  }
+  if d == 30 {
+    return "decompression failure";
+  }
+  if d == 40 {
+    return "handshake failure";
+  }
+  if d == 41 {
+    return "no certificate";
+  }
+  if d == 42 {
+    return "bad certificate";
+  }
+  if d == 43 {
+    return "unsupported certificate";
+  }
+  if d == 44 {
+    return "certificate revoked";
+  }
+  if d == 45 {
+    return "certificate expired";
+  }
+  if d == 46 {
+    return "certificate unknown";
+  }
+  if d == 47 {
+    return "illegal parameter";
+  }
+  if d == 48 {
+    return "unknown CA";
+  }
+  if d == 49 {
+    return "access denied";
+  }
+  if d == 50 {
+    return "decode error";
+  }
+  if d == 51 {
+    return "decrypt error";
+  }
+  if d == 60 {
+    return "export restriction";
+  }
+  if d == 70 {
+    return "protocol version";
+  }
+  if d == 71 {
+    return "insufficient security";
+  }
+  if d == 80 {
+    return "internal error";
+  }
+  if d == 90 {
+    return "user canceled";
+  }
+  if d == 100 {
+    return "no renegotiation";
+  }
+  if d == 110 {
+    return "unsupported extension";
+  }
+  if d == 111 {
+    return "certificate unobtainable";
+  }
+  if d == 112 {
+    return "unrecognized name";
+  }
+  if d == 113 {
+    return "bad certificate status response";
+  }
+  if d == 114 {
+    return "bad certificate hash value";
+  }
+  if d == 115 {
+    return "unknown PSK identity";
+  }
+  if d == 120 {
+    return "no application protocol";
+  }
+  return "unknown";
+}
+
+/// curl's line for the TLS message `m`, such as `TLSv1.3 (OUT), TLS handshake, Client hello
+/// (1):`. Empty for a message that curl shows only as data: the header of a record, the inner
+/// content type of a record of TLS 1.3, and a message of no known version.
+pub fn tls_message_line(m : &TlsMessage) -> Vec<u8> {
+  if m.version == 0 || m.content_type == 256 || m.content_type == 257 {
+    return Vec<u8>::new();
+  }
+  let major = m.version / 256;
+  let mut record = "";
+  if major == 3 && m.content_type != 0 {
+    record = record_name(m.content_type);
+  }
+  let mut name = "Truncated message";
+  let mut kind = 0;
+  if m.content_type == 20 {
+    if m.length > 0i64 {
+      kind = m.first;
+      name = "Change cipher spec";
+    }
+  } else if m.content_type == 21 {
+    if m.length >= 2i64 {
+      kind = m.first * 256 + m.second;
+      name = alert_name(kind);
+    }
+  } else if m.length > 0i64 {
+    kind = m.first;
+    name = "Unknown";
+    if major == 3 {
+      name = handshake_name(kind);
+    }
+  }
+  let mut line = version_name(m.version);
+  if m.outgoing {
+    push_lit(&mut line, " (OUT), ");
+  } else {
+    push_lit(&mut line, " (IN), ");
+  }
+  push_lit(&mut line, record);
+  push_lit(&mut line, ", ");
+  push_lit(&mut line, name);
+  push_lit(&mut line, " (");
+  push_i64(&mut line, kind as i64);
+  push_lit(&mut line, "):");
+  return line;
+}
+
+/// curl's line before a TLS handshake: the protocols that ALPN offers.
+pub fn alpn_offer_line(offer_h2 : bool) -> Vec<u8> {
+  if offer_h2 {
+    return lit("ALPN: curl offers h2,http/1.1");
+  }
+  return lit("ALPN: curl offers http/1.1");
+}
+
+/// curl's lines about the certificate authorities of `config`, which it writes after the client
+/// hello of each handshake.
+pub fn trust_anchor_lines(config : &TlsConfig) -> Vec<Vec<u8>> {
+  let mut lines = Vec<Vec<u8>>::new();
+  if !config.verifies() {
+    lines.push(lit("SSL Trust: peer verification disabled"));
+    return lines;
+  }
+  lines.push(lit("SSL Trust Anchors:"));
+  let file = config.ca_file();
+  let dir = config.ca_dir();
+  if file.len() > 0 {
+    let mut l = lit("  CAfile: ");
+    append(&mut l, &file);
+    lines.push(l);
+  }
+  if dir.len() > 0 {
+    let mut l = lit("  CApath: ");
+    append(&mut l, &dir);
+    lines.push(l);
+  }
+  if file.len() == 0 && dir.len() == 0 {
+    lines.push(lit("  OpenSSL default paths (fallback)"));
+  }
+  return lines;
+}
+
+/// What tells the certificate authorities of `config` apart, for curl's cache of them in a
+/// transfer: empty for `-k`, which curl does not cache.
+pub fn anchor_key(config : &TlsConfig) -> Vec<u8> {
+  if !config.verifies() {
+    return Vec<u8>::new();
+  }
+  let mut key = lit("CAfile ");
+  append(&mut key, &config.ca_file());
+  push_lit(&mut key, " CApath ");
+  append(&mut key, &config.ca_dir());
+  return key;
+}
+
+/// curl's lines after a TLS handshake with `host`, from `report`: the version, the cipher, what
+/// ALPN chose, the certificate of the server or of the proxy, and the check of it. `checks` is
+/// whether the connection checked the certificate (not `-k`).
+pub fn handshake_lines(report : &TlsReport, proxy : bool, host : &Vec<u8>, checks : bool)
+-> Vec<Vec<u8>> {
+  let mut lines = certificate_lines(report, proxy);
+  if !report.has_cert {
+    return lines;
+  }
+  if checks && report.matched_address {
+    let mut m = lit("  subjectAltName: \"");
+    append(&mut m, host);
+    push_lit(&mut m, "\" matches cert's IP address!");
+    lines.push(m);
+  } else if checks && report.matched_name.len() > 0 {
+    let mut m = lit("  subjectAltName: \"");
+    append(&mut m, host);
+    push_lit(&mut m, "\" matches cert's \"");
+    append(&mut m, &report.matched_name);
+    push_lit(&mut m, "\"");
+    lines.push(m);
+  }
+  let mut v = lit("OpenSSL verify result: ");
+  push_hex(&mut v, report.verify_result as i32);
+  lines.push(v);
+  if report.verify_result == 0i64 {
+    lines.push(lit("SSL certificate verified via OpenSSL."));
+  } else {
+    lines.push(lit(" SSL certificate verification failed, continuing anyway!"));
+  }
+  return lines;
+}
+
+/// curl's lines after a TLS handshake whose certificate does not hold the name or the address
+/// of `host`: what the handshake chose, the certificate, and the line of the check. `kind` is
+/// `hostname`, `IPv4 address` or `IPv6 address`.
+pub fn name_mismatch_lines(report : &TlsReport, proxy : bool, host : &Vec<u8>, kind : *const i8)
+-> Vec<Vec<u8>> {
+  let mut lines = certificate_lines(report, proxy);
+  let mut m = lit(" subjectAltName does not match ");
+  push_lit(&mut m, kind);
+  push_lit(&mut m, " ");
+  append(&mut m, host);
+  lines.push(m);
+  return lines;
+}
+
+/// The lines of `handshake_lines` up to the check of the name: the parameters of the
+/// connection, and the certificate with its chain.
+fn certificate_lines(report : &TlsReport, proxy : bool) -> Vec<Vec<u8>> {
+  let mut lines = Vec<Vec<u8>>::new();
+  let mut l = lit("SSL connection using ");
+  append(&mut l, &report.version);
+  push_lit(&mut l, " / ");
+  append(&mut l, &report.cipher);
+  push_lit(&mut l, " / ");
+  if report.group.len() > 0 {
+    append(&mut l, &report.group);
+  } else {
+    push_lit(&mut l, "[blank]");
+  }
+  push_lit(&mut l, " / ");
+  append(&mut l, &report.signature);
+  lines.push(l);
+  if report.alpn.len() > 0 {
+    let mut a = lit("ALPN: server accepted ");
+    append(&mut a, &report.alpn);
+    lines.push(a);
+  } else {
+    lines.push(lit("ALPN: server did not agree on a protocol. Uses default."));
+  }
+  if !report.has_cert {
+    return lines;
+  }
+  if proxy {
+    lines.push(lit("Proxy certificate:"));
+  } else {
+    lines.push(lit("Server certificate:"));
+  }
+  lines.push(labeled("  subject: ", &report.subject));
+  lines.push(labeled("  start date: ", &report.start_date));
+  lines.push(labeled("  expire date: ", &report.expire_date));
+  lines.push(labeled("  issuer: ", &report.issuer));
+  let mut level = 0;
+  for c in report.levels.iter() {
+    let mut m = lit("  Certificate level ");
+    push_i64(&mut m, level as i64);
+    push_lit(&mut m, ": Public key type ");
+    append(&mut m, &c.key_type);
+    if c.key_group.len() > 0 {
+      push_lit(&mut m, "/");
+      append(&mut m, &c.key_group);
+    }
+    push_lit(&mut m, " (");
+    push_i64(&mut m, c.bits as i64);
+    push_lit(&mut m, "/");
+    push_i64(&mut m, c.security_bits as i64);
+    push_lit(&mut m, " Bits/secBits), signed using ");
+    append(&mut m, &c.signed_with);
+    lines.push(m);
+    level = level + 1;
+  }
+  return lines;
+}
+
+fn labeled(label : *const i8, value : &Vec<u8>) -> Vec<u8> {
+  let mut out = lit(label);
+  append(&mut out, value);
+  return out;
+}

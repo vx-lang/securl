@@ -149,7 +149,10 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     bar : no_bar(),
     meter : no_meter(),
     data_notes : false,
-    noted_data : false
+    noted_data : false,
+    tls : TlsTrace::new(),
+    tls_anchors : Vec<Vec<u8>>::new(),
+    anchors_loaded : Vec<Vec<u8>>::new()
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -1155,7 +1158,8 @@ groups : &Vec<Config>) -> i32 {
     ran_any : false,
     last_start : Instant::now(),
     writes_source : first.has_libcurl,
-    source : new_source()
+    source : new_source(),
+    looked_up : Vec<Vec<u8>>::new()
   };
   // `--parallel`: curl's meter of all the transfers, on standard error.
   if first.parallel && !first.no_progress_meter && !first.silent {
@@ -1910,6 +1914,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   let to_terminal = plan.to_stdout && stdout_is_terminal();
   // `-v` notes data only when the data does not show on the terminal.
   console.note_data(cfg.verbose && !to_terminal);
+  console.trace_tls(cfg.verbose);
   if !cfg.no_progress_meter && !cfg.silent && !cfg.parallel && !to_terminal {
     if cfg.progress_bar {
       console.bar_start(new_bar(cfg.columns, first_resume));

@@ -307,14 +307,7 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
           return Result<Conn, Failure>::Err(fail_with(INTERFACE_FAILED, m));
         },
         NetError::BadAddress() => {
-          if names.is_proxy {
-            let mut m = lit("Could not resolve proxy: ");
-            append(&mut m, &names.host);
-            return Result<Conn, Failure>::Err(fail_with(COULDNT_RESOLVE_PROXY, m));
-          }
-          let mut m = lit("Could not resolve host: ");
-          append(&mut m, &names.host);
-          return Result<Conn, Failure>::Err(fail_with(COULDNT_RESOLVE_HOST, m));
+          return Result<Conn, Failure>::Err(resolve_failure(names, address));
         },
         NetError::Cancelled() => {
           // The time limit of the caller ended the wait. The caller words the message.
@@ -332,6 +325,25 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
       }
     }
   }
+}
+
+/// curl's failure when the host of `names` has no address. `address` is the name and the port.
+pub fn resolve_failure(names : &ConnNames, address : &Vec<u8>) -> Failure {
+  let mut m = lit("Could not resolve host: ");
+  let mut code = COULDNT_RESOLVE_HOST;
+  if names.is_proxy {
+    m = lit("Could not resolve proxy: ");
+    code = COULDNT_RESOLVE_PROXY;
+  }
+  append(&mut m, &names.host);
+  // curl's `-v` says it once for each family of addresses, and then names the port.
+  let mut f = fail_with(code, clone_bytes(&m));
+  f.notes.push(clone_bytes(&m));
+  f.notes.push(m);
+  let mut last = lit("Could not resolve: ");
+  append(&mut last, address);
+  f.notes.push(last);
+  return f;
 }
 
 /// The longest path of a Unix-domain socket: `sun_path` holds 108 bytes with the NUL.
@@ -439,6 +451,11 @@ impl Conn {
   /// Whether TLS chose HTTP/2 for the connection.
   pub fn is_h2(self : &Conn) -> bool {
     return self.stream.is_h2();
+  }
+
+  /// The protocol that ALPN chose on the TLS connection to the first peer, or empty.
+  pub fn alpn(self : &Conn) -> Vec<u8> {
+    return self.stream.alpn();
   }
 
   /// Whether the connection can carry another request: the peer did not close it, and no byte
@@ -584,11 +601,11 @@ impl Conn {
   }
 
   /// Start TLS for the server `host`, and offer HTTP/2 with ALPN when `offer_h2`. A response
-  /// must not be half read.
+  /// must not be half read. When `trace` records, it gets each message of the connection.
   pub fn start_tls(self : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool) -> Result<i32, Failure> {
+  offer_h2 : bool, trace : &TlsTrace) -> Result<i32, Failure> {
     assert(self.start == self.end, "start_tls with bytes in the read buffer");
-    match self.stream.start_tls(config, host, host_is_ip, offer_h2) {
+    match self.stream.start_tls(config, host, host_is_ip, offer_h2, trace) {
       Result<i32, TlsError>::Ok(_v) => {
         return Result<i32, Failure>::Ok(0);
       },
@@ -596,6 +613,13 @@ impl Conn {
         return Result<i32, Failure>::Err(failure_of(e));
       }
     }
+  }
+
+  /// What `-v` shows of the TLS connection after its handshake with `host`. `checks` is whether
+  /// the connection checked the certificate.
+  pub fn tls_report(self : &Conn, host : &Vec<u8>, host_is_ip : bool, checks : bool)
+  -> TlsReport {
+    return self.stream.tls_report(host, host_is_ip, checks);
   }
 
   /// Read more bytes into the empty buffer. Gives false when the peer closed the connection.

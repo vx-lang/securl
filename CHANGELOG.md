@@ -37,6 +37,15 @@
   Elsewhere, `-v` writes curl's `{ [N bytes data]` and `} [N bytes data]` lines.
 - **`%{size_download}`:** the body of the last request only, as in curl, not the sum over the
   redirects.
+- **`-v` as in curl:** a line for each message of a TLS handshake, the trust anchors, the
+  cipher, the certificate and its check, the name lookup and each address tried, the
+  `[HTTP/2]` lines of a stream, the CONNECT of a tunnel, `Request completely sent off`, and on
+  a failure its message and `closing connection`. The first write of a request holds the start
+  of its body, as in libcurl.
+- **Certificate names:** as in curl, the name must be in the subjectAltName, not only in the
+  subject, and a wildcard must be a whole label. A wrong name fails after the handshake, with
+  curl's message.
+- **`%{time_namelookup}`:** now holds the name lookup, which securl makes before the connect.
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free
   numbered name, such as `a-1.txt` or `a.1`, as in curl. `-J` writes over a file only with
   `--clobber`.

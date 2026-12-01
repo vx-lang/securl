@@ -1,0 +1,161 @@
+// Checks the lines of `-v` about TLS against curl's lib/vtls/openssl.c: the line of each message
+// of a handshake, and the lines after it. The expected lines are the ones that curl 8.23 wrote
+// for the same handshakes.
+import core::result;
+import std::string;
+import std::vec;
+import sys::text;
+import sys::tls;
+import securl::bytes;
+import securl::tlsinfo;
+
+fn message(outgoing : bool, version : i32, content_type : i32, length : i64, first : i32,
+second : i32) -> TlsMessage {
+  return TlsMessage {
+    outgoing : outgoing,
+    version : version,
+    content_type : content_type,
+    length : length,
+    first : first,
+    second : second
+  };
+}
+
+fn show(m : &Vec<u8>) -> void {
+  match String::from_utf8(m) {
+    Result<String, Utf8Error>::Ok(text) => {
+      eprintln!("{}", text);
+    },
+    Result<String, Utf8Error>::Err(_e) => {}
+  }
+}
+
+fn check(got : &Vec<u8>, want : *const i8) -> void {
+  if !eq_lit(got, want) {
+    show(&lit_then("want: ", &lit(want)));
+    show(&lit_then("got:  ", got));
+    assert(false, "a line of -v differs from curl's");
+  }
+}
+
+fn level(bits : i32) -> CertLevel {
+  return CertLevel {
+    key_type : lit("RSA"),
+    key_group : Vec<u8>::new(),
+    bits : bits,
+    security_bits : 112,
+    signed_with : lit("sha256WithRSAEncryption")
+  };
+}
+
+fn report() -> TlsReport {
+  let mut levels = Vec<CertLevel>::new();
+  levels.push(level(2048));
+  levels.push(CertLevel {
+    key_type : lit("EC"),
+    key_group : lit("prime256v1"),
+    bits : 256,
+    security_bits : 128,
+    signed_with : lit("ecdsa-with-SHA384")
+  });
+  return TlsReport {
+    version : lit("TLSv1.3"),
+    cipher : lit("TLS_AES_256_GCM_SHA384"),
+    group : lit("X25519MLKEM768"),
+    signature : lit("RSASSA-PSS"),
+    alpn : Vec<u8>::new(),
+    has_cert : true,
+    subject : lit("CN=localhost"),
+    issuer : lit("C=US; O=Test; CN=test CA"),
+    start_date : lit("Nov 25 09:35:47 2026 GMT"),
+    expire_date : lit("Nov  1 09:35:47 2126 GMT"),
+    levels : levels,
+    matched_name : lit("localhost"),
+    matched_address : false,
+    verify_result : 0i64
+  };
+}
+
+fn main() -> i32 {
+  // The messages of a handshake of TLS 1.3, as curl names them.
+  check(&tls_message_line(&message(true, 772, 22, 1552i64, 1, 0)),
+    "TLSv1.3 (OUT), TLS handshake, Client hello (1):");
+  check(&tls_message_line(&message(false, 772, 22, 1210i64, 2, 3)),
+    "TLSv1.3 (IN), TLS handshake, Server hello (2):");
+  check(&tls_message_line(&message(false, 772, 20, 1i64, 1, 0)),
+    "TLSv1.3 (IN), TLS change cipher, Change cipher spec (1):");
+  check(&tls_message_line(&message(false, 772, 22, 6i64, 8, 0)),
+    "TLSv1.3 (IN), TLS handshake, Encrypted Extensions (8):");
+  check(&tls_message_line(&message(false, 772, 22, 264i64, 15, 0)),
+    "TLSv1.3 (IN), TLS handshake, CERT verify (15):");
+  check(&tls_message_line(&message(false, 772, 22, 233i64, 4, 0)),
+    "TLSv1.3 (IN), TLS handshake, Newsession Ticket (4):");
+  check(&tls_message_line(&message(true, 771, 22, 70i64, 16, 0)),
+    "TLSv1.2 (OUT), TLS handshake, Client key exchange (16):");
+  // Alerts: the level and the description, and the name of the description only.
+  check(&tls_message_line(&message(true, 772, 21, 2i64, 2, 48)),
+    "TLSv1.3 (OUT), TLS alert, unknown CA (560):");
+  check(&tls_message_line(&message(false, 772, 21, 2i64, 1, 0)),
+    "TLSv1.3 (IN), TLS alert, close notify (256):");
+  check(&tls_message_line(&message(false, 772, 21, 1i64, 2, 0)),
+    "TLSv1.3 (IN), TLS alert, Truncated message (0):");
+  // A version that curl does not know, in hexadecimal.
+  check(&tls_message_line(&message(false, 773, 22, 4i64, 99, 0)),
+    "(305) (IN), TLS handshake, Unknown (99):");
+  // The header of a record, the inner content type, and no version: data only.
+  check(&tls_message_line(&message(true, 769, 256, 5i64, 22, 3)), "");
+  check(&tls_message_line(&message(true, 772, 257, 1i64, 22, 0)), "");
+  check(&tls_message_line(&message(true, 0, 22, 5i64, 1, 0)), "");
+
+  check(&alpn_offer_line(true), "ALPN: curl offers h2,http/1.1");
+  check(&alpn_offer_line(false), "ALPN: curl offers http/1.1");
+
+  // The lines after a handshake that checked the certificate.
+  let lines = handshake_lines(&report(), false, &lit("localhost"), true);
+  assert(lines.len() == 12, "twelve lines after the handshake");
+  check(lines.get_ref(0),
+    "SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / X25519MLKEM768 / RSASSA-PSS");
+  check(lines.get_ref(1), "ALPN: server did not agree on a protocol. Uses default.");
+  check(lines.get_ref(2), "Server certificate:");
+  check(lines.get_ref(3), "  subject: CN=localhost");
+  check(lines.get_ref(4), "  start date: Nov 25 09:35:47 2026 GMT");
+  check(lines.get_ref(5), "  expire date: Nov  1 09:35:47 2126 GMT");
+  check(lines.get_ref(6), "  issuer: C=US; O=Test; CN=test CA");
+  let level0 = lit_then("  Certificate level 0: Public key type RSA (2048/112 Bits/secBits), ",
+    &lit("signed using sha256WithRSAEncryption"));
+  assert(same_bytes(lines.get_ref(7), &level0), "certificate level 0");
+  let level1 = lit_then("  Certificate level 1: Public key type EC/prime256v1 (256/128 ",
+    &lit("Bits/secBits), signed using ecdsa-with-SHA384"));
+  assert(same_bytes(lines.get_ref(8), &level1), "certificate level 1 with the group of its key");
+  check(lines.get_ref(9), "  subjectAltName: \"localhost\" matches cert's \"localhost\"");
+  check(lines.get_ref(10), "OpenSSL verify result: 0");
+  check(lines.get_ref(11), "SSL certificate verified via OpenSSL.");
+
+  // With `-k`: no check of the name, a result in hexadecimal, and curl's note.
+  let mut r = report();
+  r.alpn = lit("h2");
+  r.group = Vec<u8>::new();
+  r.verify_result = 20i64;
+  let k = handshake_lines(&r, true, &lit("localhost"), false);
+  assert(k.len() == 11, "eleven lines with -k");
+  check(k.get_ref(0),
+    "SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 / [blank] / RSASSA-PSS");
+  check(k.get_ref(1), "ALPN: server accepted h2");
+  check(k.get_ref(2), "Proxy certificate:");
+  check(k.get_ref(9), "OpenSSL verify result: 14");
+  check(k.get_ref(10), " SSL certificate verification failed, continuing anyway!");
+
+  // An address that the certificate holds.
+  let mut ip = report();
+  ip.matched_name = Vec<u8>::new();
+  ip.matched_address = true;
+  let a = handshake_lines(&ip, false, &lit("127.0.0.1"), true);
+  check(a.get_ref(9), "  subjectAltName: \"127.0.0.1\" matches cert's IP address!");
+
+  // A certificate for another name: the certificate, then the check that failed.
+  let m = name_mismatch_lines(&report(), false, &lit("other.test"), "hostname");
+  assert(m.len() == 10, "ten lines for a certificate of another name");
+  check(m.get_ref(2), "Server certificate:");
+  check(m.get_ref(9), " subjectAltName does not match hostname other.test");
+  return 0;
+}

@@ -6,7 +6,7 @@ HTTP/2 and HTTPS. TLS comes from OpenSSL, a git submodule. Everything else is Vx
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 138 trusted items left, 130 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 218 trusted items left, 210 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -37,7 +37,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
 | TLS, proxy and limit tests (`make test-tls`) | 336 of 336 |
 | HTTP/2 tests (`make test-h2`) | 40 of 40 |
-| Unit tests (`make unit`) | 19 of 19 |
+| Unit tests (`make unit`) | 20 of 20 |
 | libFuzzer on 12 parsers (`make fuzz`) | no crash in 50 million inputs |
 
 [docs/testing.md](docs/testing.md) says how to run curl's test suite.
@@ -59,7 +59,6 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 - `Upgrade: h2c`, HTTP/2 through a proxy, and HTTP/3.
 - Transfers at the same time: `--parallel` runs them one after another.
 - PKCS#12 certificates.
-- `%{time_namelookup}` holds no DNS time: Vx's `std::net` resolves inside its connect.
 
 ## Layout
 

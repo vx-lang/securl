@@ -14,6 +14,8 @@ import securl::bytes;
 import securl::failure;
 import securl::decoder;
 import securl::progress;
+import securl::tlsinfo;
+import sys::tls;
 
 // libcurl's limit of content encodings on one response.
 const MAX_ENCODE_STACK : i32 = 5;
@@ -38,6 +40,14 @@ struct Console {
   // not go to a terminal, for the first data after each other line of `-v`.
   data_notes : bool,
   noted_data : bool,
+  // `-v`: the messages of the TLS connections, which come out before the next line of `-v`,
+  // and curl's lines about the trust anchors, for the place in the next handshake where curl
+  // loads them.
+  tls : TlsTrace,
+  tls_anchors : Vec<Vec<u8>>,
+  // The certificate authorities that the transfer loaded, which curl caches for its later
+  // handshakes, so they show only the first time.
+  anchors_loaded : Vec<Vec<u8>>,
 }
 
 impl Console {
@@ -77,8 +87,68 @@ impl Console {
 
   /// A line of `-v`, such as `* text` or `< header`. The next data gets a note again.
   pub fn verbose_text(self : &mut Console, text : &Vec<u8>) -> void {
+    self.show_tls();
     self.noted_data = false;
     self.to_stderr(text);
+  }
+
+  /// Whether the TLS connections of the transfer that starts report their messages to `-v`.
+  pub fn trace_tls(self : &mut Console, wanted : bool) -> void {
+    self.tls.record(wanted);
+    self.anchors_loaded = Vec<Vec<u8>>::new();
+  }
+
+  /// The trace that a TLS connection that starts now reports its messages to.
+  pub fn tls_trace(self : &Console) -> TlsTrace {
+    return self.tls.share();
+  }
+
+  /// curl's lines about the trust anchors `key`, for the next handshake, unless the transfer
+  /// loaded them before. An empty key is never loaded before.
+  pub fn tls_anchors(self : &mut Console, key : Vec<u8>, lines : Vec<Vec<u8>>) -> void {
+    self.tls_anchors = Vec<Vec<u8>>::new();
+    if key.len() > 0 {
+      for k in self.anchors_loaded.iter() {
+        if same_bytes(k, &key) {
+          return;
+        }
+      }
+      self.anchors_loaded.push(key);
+    }
+    self.tls_anchors = lines;
+  }
+
+  /// Write the TLS messages since the last time, as curl's `-v` does: a line for each message
+  /// of a handshake, and a data note for each. The trust anchors come after the client hello,
+  /// where curl loads them.
+  pub fn show_tls(self : &mut Console) -> void {
+    let messages = self.tls.take();
+    for m in messages.iter() {
+      let line = tls_message_line(m);
+      if line.len() > 0 {
+        self.info_line(&line);
+      }
+      if m.outgoing {
+        self.note_now("} [", m.length);
+      } else {
+        self.note_now("{ [", m.length);
+      }
+      if m.outgoing && m.content_type == 22 && m.first == 1 {
+        let lines = replace(&mut self.tls_anchors, Vec<Vec<u8>>::new());
+        for l in lines.iter() {
+          self.info_line(l);
+        }
+      }
+    }
+  }
+
+  /// `* text` of `-v`.
+  fn info_line(self : &mut Console, text : &Vec<u8>) -> void {
+    let mut out = lit("* ");
+    append(&mut out, text);
+    push_lit(&mut out, "\n");
+    self.noted_data = false;
+    self.to_stderr(&out);
   }
 
   /// Whether `-v` notes the data of the transfer that starts.
@@ -102,6 +172,11 @@ impl Console {
   }
 
   fn data_note(self : &mut Console, start : *const i8, n : i64) -> void {
+    self.show_tls();
+    self.note_now(start, n);
+  }
+
+  fn note_now(self : &mut Console, start : *const i8, n : i64) -> void {
     if !self.data_notes || self.noted_data || n <= 0i64 {
       return;
     }
@@ -512,6 +587,8 @@ impl Output {
     if bytes.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
+    // The TLS messages of the read that brought these bytes come first, as in curl.
+    console.show_tls();
     if self.in_body && self.limit > 0i64 && self.raw_in + (bytes.len() as i64) > self.limit {
       // As libcurl: the bytes up to the limit go out, and then the transfer fails.
       let allowed = (self.limit - self.raw_in) as i32;

@@ -3,7 +3,13 @@
 //
 // TRUSTED CODE. Each OpenSSL call is an `extern` function. The rest of securl sees only safe
 // functions: `TlsConfig::new`, `NetStream::plain`, `NetStream::unix`, `start_tls`, `read` and
-// `write_all`.
+// `write_all`, and for `-v` the `TlsTrace` of the messages of a handshake and the `TlsReport`
+// of its result.
+//
+// The trace. OpenSSL calls the Vx function `on_tls_message` for each message of a connection
+// that has a trace. It writes a record of fixed size into a log in memory of the C library,
+// whose address OpenSSL keeps for the connection. The log is never freed, so a connection
+// that closes late still writes to live memory. `TlsTrace::take` reads the records out.
 //
 // Rights. `TlsConfig::new` reads the certificates of the certificate authorities from files,
 // so it takes a `&Files`. `main` makes the `TlsConfig` and lends it to the transfer, which then
@@ -49,9 +55,6 @@ extern "C" {
   fn SSL_free(ssl : *mut i8) -> void;
   fn SSL_set_fd(ssl : *mut i8, fd : i32) -> i32;
   fn SSL_ctrl(ssl : *mut i8, cmd : i32, larg : i64, parg : *const i8) -> i64;
-  fn SSL_set1_host(ssl : *mut i8, host : *const i8) -> i32;
-  fn SSL_get0_param(ssl : *mut i8) -> *mut i8;
-  fn X509_VERIFY_PARAM_set1_ip_asc(param : *mut i8, ip : *const i8) -> i32;
   fn SSL_set_alpn_protos(ssl : *mut i8, protos : *const u8, len : u32) -> i32;
   // The protocol that ALPN chose: `data` gets a pointer to its bytes, and `len` their number.
   fn SSL_get0_alpn_selected(ssl : *const i8, data : *mut u64, len : *mut u32) -> void;
@@ -78,6 +81,50 @@ extern "C" {
   fn BIO_free(bio : *mut i8) -> i32;
   // The connection takes both BIOs, and SSL_free frees them.
   fn SSL_set_bio(ssl : *mut i8, rbio : *mut i8, wbio : *mut i8) -> void;
+  // The trace of `-v`: OpenSSL calls `on_tls_message` for each message of a connection, with
+  // the log of a `TlsTrace`, which lives in memory of the C library.
+  fn SSL_set_msg_callback(ssl : *mut i8,
+    callback : fn(i32, i32, i32, *const u8, u64, *mut i8, *mut TlsLog) -> void) -> void;
+  // OpenSSL's allocator, which gives the address of the zeroed memory as a number.
+  fn CRYPTO_zalloc(size : u64, file : *const i8, line : i32) -> u64;
+  fn realloc(p : *mut u8, size : u64) -> *mut u8;
+  // What `-v` shows of a connection after its handshake: its parameters and the certificate
+  // of the server.
+  fn SSL_get_version(ssl : *const i8) -> *const i8;
+  fn SSL_get_current_cipher(ssl : *const i8) -> *const i8;
+  fn SSL_CIPHER_get_name(cipher : *const i8) -> *const i8;
+  fn SSL_get0_group_name(ssl : *mut i8) -> *const i8;
+  fn SSL_get_peer_signature_type_nid(ssl : *const i8, nid : *mut i32) -> i32;
+  fn OBJ_nid2sn(nid : i32) -> *const i8;
+  fn SSL_get1_peer_certificate(ssl : *const i8) -> *mut i8;
+  fn X509_free(cert : *mut i8) -> void;
+  fn X509_get_subject_name(cert : *const i8) -> *const i8;
+  fn X509_get_issuer_name(cert : *const i8) -> *const i8;
+  fn X509_NAME_print_ex(out : *mut i8, name : *const i8, indent : i32, flags : u64) -> i32;
+  fn X509_get0_notBefore(cert : *const i8) -> *const i8;
+  fn X509_get0_notAfter(cert : *const i8) -> *const i8;
+  fn ASN1_TIME_print(out : *mut i8, time : *const i8) -> i32;
+  // The chains are stacks that the connection owns.
+  fn SSL_get0_verified_chain(ssl : *const i8) -> *const i8;
+  fn SSL_get_peer_cert_chain(ssl : *const i8) -> *const i8;
+  fn OPENSSL_sk_num(stack : *const i8) -> i32;
+  fn OPENSSL_sk_value(stack : *const i8, i : i32) -> *const i8;
+  fn X509_get0_pubkey(cert : *const i8) -> *const i8;
+  // Each `*mut u64` gets a pointer, and may be null when the caller wants nothing there.
+  fn X509_get0_signature(signature : *mut u64, algorithm : *mut u64, cert : *const i8) -> void;
+  fn X509_ALGOR_get0(object : *mut u64, kind : *mut i32, value : *mut u64,
+    algorithm : *const i8) -> void;
+  fn OBJ_obj2txt(buffer : *mut i8, len : i32, object : *const i8, no_name : i32) -> i32;
+  fn EVP_PKEY_get_bits(key : *const i8) -> i32;
+  fn EVP_PKEY_get_security_bits(key : *const i8) -> i32;
+  fn EVP_PKEY_get_group_name(key : *const i8, name : *mut i8, len : u64, out_len : *mut u64)
+    -> i32;
+  fn EVP_PKEY_get0_type_name(key : *const i8) -> *const i8;
+  // `peername` gets the name of the certificate that matched, which CRYPTO_free frees.
+  fn X509_check_host(cert : *mut i8, name : *const i8, len : u64, flags : u32,
+    peername : *mut u64) -> i32;
+  fn X509_check_ip_asc(cert : *mut i8, address : *const i8, flags : u32) -> i32;
+  fn CRYPTO_free(p : *mut i8, file : *const i8, line : i32) -> void;
 }
 
 /// The TLS library and its version, such as `OpenSSL/3.5.9`, for `securl --version`.
@@ -119,6 +166,14 @@ const POLLOUT : i32 = 4;
 const BIO_CTRL_PENDING : i32 = 10;
 // BIO_set_mem_eof_return: what a read of an empty memory BIO gives.
 const BIO_C_SET_BUF_MEM_EOF_RETURN : i32 = 130;
+const SSL_CTRL_SET_MSG_CALLBACK_ARG : i32 = 16;
+// As curl, the name of the server must be in the subjectAltName of its certificate, never only
+// in its subject (RFC 9525), and a wildcard must be a whole label: X509_CHECK_FLAG_NEVER_CHECK_
+// SUBJECT and X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS.
+const HOST_CHECK_FLAGS : u32 = 36u32;
+// curl's flags for a name of a certificate: XN_FLAG_SEP_SPLUS_SPC and XN_FLAG_ONELINE without
+// ASN1_STRFLGS_ESC_MSB and XN_FLAG_SPC_EQ, so `C=US; O=Org; CN=name`.
+const NAME_FLAGS : u64 = 197403u64;
 // How many bytes of the outer connection one read gives the inner one, and how many bytes one
 // write of the inner connection takes: one TLS record.
 const INNER_READ : i32 = 16384;
@@ -344,18 +399,8 @@ fn write_all_by(sock : &mut Socket, bytes : &Vec<u8>, deadline : Instant)
 
 /// Whether ALPN chose `h2` on the connection `ssl`.
 fn alpn_is_h2(ssl : *mut i8) -> bool {
-  let mut data = Vec<u64>::new();
-  data.push(0u64);
-  let mut len = Vec<u32>::new();
-  len.push(0u32);
-  unsafe { SSL_get0_alpn_selected(ssl as *const i8, data.as_mut_ptr(), len.as_mut_ptr()); }
-  if len.get(0) != 2u32 || data.get(0) == 0u64 {
-    return false;
-  }
-  // OpenSSL keeps the two bytes as long as the connection lives.
-  let first = unsafe { *(data.get(0) as *const u8) };
-  let second = unsafe { *add(data.get(0) as *const u8, 1usize) };
-  return first == 104u8 && second == 50u8;
+  let chosen = alpn_selected(ssl);
+  return chosen.len() == 2 && chosen.get(0) == 104u8 && chosen.get(1) == 50u8;
 }
 
 /// The error of a wait that the time limit ended.
@@ -388,6 +433,10 @@ struct TlsConfig {
   // The client certificate could not be loaded. Each TLS connection fails with this error.
   has_cert_error : bool,
   cert_error : TlsError,
+  // The file and the folder of certificate authorities that it loaded, for `-v`. Both are empty
+  // when it found no file and has only the default paths of OpenSSL.
+  ca_file : Vec<u8>,
+  ca_dir : Vec<u8>,
 
   invariant true,
 }
@@ -472,7 +521,9 @@ impl TlsConfig {
       has_ca_error : false,
       ca_error : Vec<u8>::new(),
       has_cert_error : false,
-      cert_error : tls_error(0, Vec<u8>::new())
+      cert_error : tls_error(0, Vec<u8>::new()),
+      ca_file : clone_of(ca_file),
+      ca_dir : clone_of(ca_dir)
     };
     if insecure {
       unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
@@ -498,6 +549,7 @@ impl TlsConfig {
     for bundle in known_ca_bundles().iter() {
       if !loaded && load_ca_file(ctx, bundle) {
         loaded = true;
+        config.ca_file = clone_of(bundle);
       }
     }
     unsafe { ERR_clear_error(); }
@@ -514,6 +566,21 @@ fn openssl_version(n : i32) -> i64 {
 }
 
 impl TlsConfig {
+  /// Whether the connections check the certificate of the server: not with `-k`.
+  pub fn verifies(self : &TlsConfig) -> bool {
+    return self.verify;
+  }
+
+  /// The file of certificate authorities that the connections trust, or empty.
+  pub fn ca_file(self : &TlsConfig) -> Vec<u8> {
+    return clone_of(&self.ca_file);
+  }
+
+  /// The folder of certificate authorities of `--capath`, or empty.
+  pub fn ca_dir(self : &TlsConfig) -> Vec<u8> {
+    return clone_of(&self.ca_dir);
+  }
+
   /// The versions of TLS that a connection may use, as curl numbers them for `--tlsv1.0` to
   /// `--tlsv1.3` and `--tls-max`: 1 to 4 for TLS 1.0 to 1.3, and 0 for curl's default, which
   /// is TLS 1.2 and up. As curl's `tlsversion`, a maximum below 1.2 with no minimum is the
@@ -711,39 +778,61 @@ struct NetStream {
   invariant true,
 }
 
-/// Proof that the handshake checks whom the certificate of the server was issued to: OpenSSL
-/// took the name of the server for that check, or its address when the host is an IP address.
-/// Only `check_identity` makes one, and the handshake needs one, so a way to the handshake
-/// that skips the check does not compile. With `-k`, `checked` is false.
+/// Proof that the handshake checks whom the certificate of the server was issued to: the name
+/// of the server, or its address when the host is an IP address. Only `check_identity` makes
+/// one, and the handshake needs one, so a way to the handshake that skips the check does not
+/// compile. With `-k`, `checked` is false.
 struct PeerIdentity {
   checked : bool,
+  host : Vec<u8>,
+  host_is_ip : bool,
 }
 
-/// Tell OpenSSL to check the certificate of the server against `host`. `name` is `host` as a
-/// C string. Each call gives 1 when OpenSSL took the value. When one fails, the handshake would
-/// still check the chain of the certificate but not the name in it, so that any certificate
-/// from a trusted CA would pass. The transfer fails instead, with curl's exit code 60.
-fn check_identity(ssl : *mut i8, config : &TlsConfig, host : &Vec<u8>, name : &mut Vec<i8>,
-host_is_ip : bool) -> Result<PeerIdentity, TlsError> {
-  if !config.verify {
-    return Result<PeerIdentity, TlsError>::Ok(PeerIdentity { checked : false });
+/// What the handshake with `host` checks: the name or the address of the server, unless `-k`.
+fn check_identity(config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool) -> PeerIdentity {
+  return PeerIdentity {
+    checked : config.verify,
+    host : clone_of(host),
+    host_is_ip : host_is_ip
+  };
+}
+
+/// The check of `identity` on `ssl`, right after its handshake and before any data goes, as
+/// curl does it: the certificate of the server must hold the name of the host in its
+/// subjectAltName, or the address of the host. OpenSSL checked the chain of the certificate in
+/// the handshake. curl's exit code 60 when the name is not there.
+fn check_peer_name(ssl : *mut i8, identity : &PeerIdentity) -> Result<i32, TlsError> {
+  if !identity.checked {
+    return Result<i32, TlsError>::Ok(0);
   }
-  let mut taken = 0;
-  if host_is_ip {
-    taken = unsafe {
-      X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), name.as_mut_ptr() as *const i8)
-    };
-  } else {
-    taken = unsafe { SSL_set1_host(ssl, name.as_mut_ptr() as *const i8) };
+  let mut matched = false;
+  let cert = unsafe { SSL_get1_peer_certificate(ssl as *const i8) };
+  if !is_null(cert as *const i8) {
+    match c_string(&identity.host) {
+      Option<Vec<i8>>::Some(name) => {
+        let mut cname = name;
+        if identity.host_is_ip {
+          matched = unsafe { X509_check_ip_asc(cert, cname.as_mut_ptr() as *const i8, 0u32) } == 1;
+        } else {
+          matched = unsafe {
+            X509_check_host(cert, cname.as_mut_ptr() as *const i8, identity.host.len() as u64,
+              HOST_CHECK_FLAGS, 0 as *mut u64)
+          } == 1;
+        }
+      },
+      Option<Vec<i8>>::None() => {}
+    }
+    unsafe { X509_free(cert); }
   }
-  if taken != 1 {
-    unsafe { ERR_clear_error(); }
-    let mut m = lit("SSL: cannot check the certificate of the server against '");
-    push_bytes(&mut m, host);
-    push_bytes(&mut m, &lit("'"));
-    return Result<PeerIdentity, TlsError>::Err(tls_error(CURLE_PEER_FAILED_VERIFICATION, m));
+  if matched {
+    return Result<i32, TlsError>::Ok(0);
   }
-  return Result<PeerIdentity, TlsError>::Ok(PeerIdentity { checked : true });
+  let mut m = lit("SSL: no alternative certificate subject name matches target ");
+  push_bytes(&mut m, &lit(target_kind(identity)));
+  push_bytes(&mut m, &lit(" '"));
+  push_bytes(&mut m, &identity.host);
+  push_bytes(&mut m, &lit("'"));
+  return Result<i32, TlsError>::Err(tls_error(CURLE_PEER_FAILED_VERIFICATION, m));
 }
 
 /// A TLS error with curl's exit code 35, `what` and the reason from OpenSSL's error queue.
@@ -788,9 +877,10 @@ impl NetStream {
   /// Start TLS on this connection, for the server `host`, with the settings of `config`. It
   /// checks the certificate of the server against `host`, unless `config` says `-k`. A tunnel
   /// through a proxy starts TLS after the proxy said yes to CONNECT. On a connection that uses
-  /// TLS already, to an HTTPS proxy, it starts TLS inside that one.
+  /// TLS already, to an HTTPS proxy, it starts TLS inside that one. When `trace` records, it
+  /// gets each message of the connection.
   pub fn start_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool) -> Result<i32, TlsError> {
+  offer_h2 : bool, trace : &TlsTrace) -> Result<i32, TlsError> {
     assert(is_null(self.inner as *const i8), "start_tls on a stream with TLS inside TLS already");
     if config.has_cert_error {
       return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
@@ -801,7 +891,7 @@ impl NetStream {
         clone_of(&config.ca_error)));
     }
     if self.is_tls() {
-      return self.start_inner_tls(config, host, host_is_ip, offer_h2);
+      return self.start_inner_tls(config, host, host_is_ip, offer_h2, trace);
     }
     let ssl = unsafe { SSL_new(config.ctx) };
     if is_null(ssl as *const i8) {
@@ -810,6 +900,7 @@ impl NetStream {
     }
     // From here, the drop of the stream frees `ssl`.
     self.ssl = ssl;
+    trace.attach(ssl);
     let fd = socket_fd(&self.sock);
     if unsafe { SSL_set_fd(ssl, fd) } != 1 {
       return Result<i32, TlsError>::Err(setup_error("SSL: SSL_set_fd failed"));
@@ -825,6 +916,7 @@ impl NetStream {
     loop {
       let r = unsafe { SSL_connect(ssl) };
       if r == 1 {
+        let _named = check_peer_name(ssl, identity)?;
         self.alpn_h2 = alpn_is_h2(ssl);
         return Result<i32, TlsError>::Ok(0);
       }
@@ -848,7 +940,7 @@ impl NetStream {
   /// Start TLS inside the TLS connection to an HTTPS proxy, through its tunnel. The handshake
   /// goes through the memory BIOs.
   fn start_inner_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
-  host_is_ip : bool, offer_h2 : bool) -> Result<i32, TlsError> {
+  host_is_ip : bool, offer_h2 : bool, trace : &TlsTrace) -> Result<i32, TlsError> {
     let ssl = unsafe { SSL_new(config.ctx) };
     if is_null(ssl as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
@@ -872,11 +964,13 @@ impl NetStream {
     self.inner = ssl;
     self.inner_in = records_in;
     self.inner_out = records_out;
+    trace.attach(ssl);
     let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
     loop {
       let r = unsafe { SSL_connect(ssl) };
       if r == 1 {
         let _sent = self.flush_inner()?;
+        let _named = check_peer_name(ssl, &identity)?;
         self.alpn_h2 = alpn_is_h2(ssl);
         return Result<i32, TlsError>::Ok(0);
       }
@@ -926,6 +1020,14 @@ impl NetStream {
   /// Whether ALPN chose HTTP/2 in the TLS handshake with the server.
   pub fn is_h2(self : &NetStream) -> bool {
     return self.alpn_h2;
+  }
+
+  /// The protocol that ALPN chose on the outer TLS connection, or empty.
+  pub fn alpn(self : &NetStream) -> Vec<u8> {
+    if !self.is_tls() {
+      return Vec<u8>::new();
+    }
+    return alpn_selected(self.ssl);
   }
 
   /// Whether the stream uses TLS.
@@ -1113,7 +1215,7 @@ offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
       return Result<PeerIdentity, TlsError>::Err(setup_error("Failed set SNI"));
     }
   }
-  let identity = check_identity(ssl, config, host, &mut name, host_is_ip)?;
+  let identity = check_identity(config, host, host_is_ip);
   let mut alpn = Vec<u8>::new();
   if offer_h2 {
     alpn.push(2u8);
@@ -1146,6 +1248,19 @@ fn handshake_error(ssl : *mut i8, identity : &PeerIdentity) -> TlsError {
     push_bytes(&mut m, &lit("the connection closed during the handshake"));
   }
   return tls_error(CURLE_SSL_CONNECT_ERROR, m);
+}
+
+/// What curl calls the host of `identity` in its message: a host name, or an address.
+fn target_kind(identity : &PeerIdentity) -> *const i8 {
+  if !identity.host_is_ip {
+    return "hostname";
+  }
+  for b in identity.host.iter() {
+    if *b == 58u8 {
+      return "IPv6 address";
+    }
+  }
+  return "IPv4 address";
 }
 
 /// The error of an `SSL_read` that gave `r`, with the error `e` of `SSL_get_error`. Only the
@@ -1193,11 +1308,408 @@ fn clone_of(src : &Vec<u8>) -> Vec<u8> {
   return out;
 }
 
+/// The log of a `TlsTrace`: records of `TLS_RECORD` bytes in memory of the C library, which
+/// `on_tls_message` adds and `TlsTrace::take` reads.
+struct TlsLog {
+  data : *mut u8,
+  used : u64,
+  cap : u64,
+}
+
+// The bytes of one record of the log: the direction, the version (2 bytes), the content type (2
+// bytes), the length of the message (4 bytes) and its first two bytes.
+const TLS_RECORD : u64 = 11u64;
+
+/// The messages of the TLS connections of a run, for `-v`, as curl shows them. OpenSSL reports
+/// each message of a connection that `start_tls` began while the trace recorded, and `take`
+/// gives the messages since the last `take`.
+///
+/// The log is never freed. A connection in the pool keeps a pointer to it, and its close at the
+/// end of the run can still add to it.
+struct TlsTrace {
+  // The address of the log, or 0 when there is no memory for it.
+  log : u64,
+  recording : bool,
+}
+
+/// A message of a TLS connection, as OpenSSL reported it to a `TlsTrace`.
+struct TlsMessage {
+  // The client sent it.
+  outgoing : bool,
+  // The version of TLS, such as 0x0304 for TLS 1.3, or 0 when OpenSSL does not know it yet.
+  version : i32,
+  // The content type: 20 a change of cipher, 21 an alert, 22 a handshake message, 256 the
+  // header of a record and 257 the inner content type of a record of TLS 1.3.
+  content_type : i32,
+  // The length of the message, and its first two bytes (0 past its end).
+  length : i64,
+  first : i32,
+  second : i32,
+}
+
+/// OpenSSL calls this for each message of a connection with a `TlsTrace`: each record header,
+/// handshake message, alert and change of cipher, in both directions.
+fn on_tls_message(write_p : i32, version : i32, content_type : i32, buf : *const u8, len : u64,
+_ssl : *mut i8, log : *mut TlsLog) -> void {
+  if is_null_mut(log) {
+    // The connection closes, and its messages no longer go to `-v`.
+    return;
+  }
+  let mut first = 0u8;
+  let mut second = 0u8;
+  if len > 0u64 {
+    first = unsafe { buf[0] };
+  }
+  if len > 1u64 {
+    second = unsafe { buf[1] };
+  }
+  add_record(log, write_p, version, content_type, len, first, second);
+}
+
+/// Add a record to `log`. When the memory runs out, the record is lost.
+fn add_record(log : *mut TlsLog, write_p : i32, version : i32, content_type : i32, len : u64,
+first : u8, second : u8) -> void {
+  unsafe {
+    let need = (*log).used + TLS_RECORD;
+    if need > (*log).cap {
+      let mut cap = (*log).cap * 2u64;
+      if cap < 1024u64 {
+        cap = 1024u64;
+      }
+      let grown = realloc((*log).data, cap);
+      if is_null_mut(grown) {
+        return;
+      }
+      (*log).data = grown;
+      (*log).cap = cap;
+    }
+    let mut at = add_mut((*log).data, (*log).used as usize);
+    at[0] = write_p as u8;
+    at[1] = (version >> 8) as u8;
+    at[2] = version as u8;
+    at[3] = (content_type >> 8) as u8;
+    at[4] = content_type as u8;
+    at[5] = (len >> 24) as u8;
+    at[6] = (len >> 16) as u8;
+    at[7] = (len >> 8) as u8;
+    at[8] = len as u8;
+    at[9] = first;
+    at[10] = second;
+    (*log).used = need;
+  }
+}
+
+impl TlsTrace {
+  /// The trace of a run. It records nothing until `record(true)`.
+  pub fn new() -> TlsTrace {
+    return TlsTrace {
+      log : unsafe { CRYPTO_zalloc(24u64, "", 0) },
+      recording : false
+    };
+  }
+
+  /// The same trace, for a connection that starts TLS.
+  pub fn share(self : &TlsTrace) -> TlsTrace {
+    return TlsTrace {
+      log : self.log,
+      recording : self.recording
+    };
+  }
+
+  /// Whether the connections that start TLS from now on report their messages.
+  pub fn record(self : &mut TlsTrace, wanted : bool) -> void {
+    self.recording = wanted && self.log != 0u64;
+  }
+
+  /// Make OpenSSL report each message of `ssl` to the log, when the trace records.
+  fn attach(self : &TlsTrace, ssl : *mut i8) -> void {
+    if !self.recording {
+      return;
+    }
+    unsafe {
+      SSL_set_msg_callback(ssl, on_tls_message);
+      let _arg = SSL_ctrl(ssl, SSL_CTRL_SET_MSG_CALLBACK_ARG, 0i64, self.log as *const i8);
+    }
+  }
+
+  /// The messages since the last `take`, oldest first.
+  pub fn take(self : &mut TlsTrace) -> Vec<TlsMessage> {
+    let mut out = Vec<TlsMessage>::new();
+    if self.log == 0u64 {
+      return out;
+    }
+    let log = unsafe { self.log as *mut TlsLog };
+    let used = unsafe { (*log).used };
+    let mut i = 0u64;
+    while i + TLS_RECORD <= used {
+      let at = unsafe { add((*log).data as *const u8, i as usize) };
+      out.push(TlsMessage {
+        outgoing : byte_at(at, 0) == 1,
+        version : byte_at(at, 1) * 256 + byte_at(at, 2),
+        content_type : byte_at(at, 3) * 256 + byte_at(at, 4),
+        length : ((byte_at(at, 5) * 256 + byte_at(at, 6)) as i64) * 65536i64
+          + ((byte_at(at, 7) * 256 + byte_at(at, 8)) as i64),
+        first : byte_at(at, 9),
+        second : byte_at(at, 10)
+      });
+      i = i + TLS_RECORD;
+    }
+    unsafe { (*log).used = 0u64; }
+    return out;
+  }
+}
+
+/// The byte `k` of a record of the log at `at`.
+fn byte_at(at : *const u8, k : i32) -> i32 {
+  return unsafe { at[k] } as i32;
+}
+
+/// What `-v` shows of a TLS connection after its handshake, as curl does.
+struct TlsReport {
+  // Such as `TLSv1.3`, `TLS_AES_256_GCM_SHA384`, `X25519` and `RSASSA-PSS`. The group is empty
+  // when OpenSSL does not name it.
+  version : Vec<u8>,
+  cipher : Vec<u8>,
+  group : Vec<u8>,
+  signature : Vec<u8>,
+  // The protocol that ALPN chose, or empty.
+  alpn : Vec<u8>,
+  // The certificate of the server: whether there is one, its names and dates as OpenSSL prints
+  // them, and each certificate of its chain.
+  has_cert : bool,
+  subject : Vec<u8>,
+  issuer : Vec<u8>,
+  start_date : Vec<u8>,
+  expire_date : Vec<u8>,
+  levels : Vec<CertLevel>,
+  // The name of the certificate that the host matched, or whether the address matched. Empty
+  // and false when the connection does not check the name (`-k`).
+  matched_name : Vec<u8>,
+  matched_address : bool,
+  // OpenSSL's result of the check of the certificate: 0 when it is good.
+  verify_result : i64,
+}
+
+/// A certificate of the chain of the server: its key, such as `RSA` with 2048 bits and 112 bits
+/// of security, the group of an EC key or empty, and the algorithm of its signature.
+struct CertLevel {
+  key_type : Vec<u8>,
+  key_group : Vec<u8>,
+  bits : i32,
+  security_bits : i32,
+  signed_with : Vec<u8>,
+}
+
+/// What OpenSSL wrote into the memory BIO `bio`.
+fn bio_text(bio : *mut i8) -> Vec<u8> {
+  let pending = unsafe { BIO_ctrl(bio, BIO_CTRL_PENDING, 0i64, 0 as *mut i8) };
+  if pending <= 0i64 {
+    return Vec<u8>::new();
+  }
+  let mut out = unsafe { Vec<u8>::zeroed(pending as i32) };
+  let n = unsafe { BIO_read(bio, out.as_mut_ptr(), pending as i32) };
+  if n != pending as i32 {
+    return Vec<u8>::new();
+  }
+  return out;
+}
+
+/// The name `name` of a certificate as curl prints it, such as `C=US; O=Org; CN=name`.
+fn name_text(name : *const i8) -> Vec<u8> {
+  let bio = unsafe { BIO_new(BIO_s_mem()) };
+  if is_null(bio as *const i8) || is_null(name) {
+    return Vec<u8>::new();
+  }
+  let _printed = unsafe { X509_NAME_print_ex(bio, name, 0, NAME_FLAGS) };
+  let text = bio_text(bio);
+  let _f = unsafe { BIO_free(bio) };
+  return text;
+}
+
+/// The time `time` of a certificate as OpenSSL prints it, such as `Nov  1 09:35:47 2126 GMT`.
+fn time_text(time : *const i8) -> Vec<u8> {
+  let bio = unsafe { BIO_new(BIO_s_mem()) };
+  if is_null(bio as *const i8) || is_null(time) {
+    return Vec<u8>::new();
+  }
+  let _printed = unsafe { ASN1_TIME_print(bio, time) };
+  let text = bio_text(bio);
+  let _f = unsafe { BIO_free(bio) };
+  return text;
+}
+
+/// The key and the signature of each certificate of `chain`, a stack of OpenSSL.
+fn cert_levels(chain : *const i8) -> Vec<CertLevel> {
+  let mut out = Vec<CertLevel>::new();
+  if is_null(chain) {
+    return out;
+  }
+  let count = unsafe { OPENSSL_sk_num(chain) };
+  let mut i = 0;
+  while i < count {
+    let cert = unsafe { OPENSSL_sk_value(chain, i) };
+    i = i + 1;
+    if is_null(cert) {
+      continue;
+    }
+    let key = unsafe { X509_get0_pubkey(cert) };
+    if is_null(key) {
+      continue;
+    }
+    let mut algorithm = Vec<u64>::new();
+    algorithm.push(0u64);
+    let mut object = Vec<u64>::new();
+    object.push(0u64);
+    let mut signed_with = Vec<u8>::new();
+    unsafe { X509_get0_signature(0 as *mut u64, algorithm.as_mut_ptr(), cert); }
+    if algorithm.get(0) != 0u64 {
+      unsafe {
+        X509_ALGOR_get0(object.as_mut_ptr(), 0 as *mut i32, 0 as *mut u64,
+          algorithm.get(0) as *const i8);
+      }
+    }
+    if object.get(0) != 0u64 {
+      let mut text = unsafe { Vec<i8>::zeroed(80) };
+      let _n = unsafe { OBJ_obj2txt(text.as_mut_ptr(), 80, object.get(0) as *const i8, 0) };
+      signed_with = bytes_of_c_string(text.as_mut_ptr() as *const i8);
+    }
+    let mut group = unsafe { Vec<i8>::zeroed(80) };
+    let mut key_group = Vec<u8>::new();
+    if unsafe { EVP_PKEY_get_group_name(key, group.as_mut_ptr(), 80u64, 0 as *mut u64) } == 1 {
+      key_group = bytes_of_c_string(group.as_mut_ptr() as *const i8);
+    }
+    let mut key_type = bytes_of_c_string(unsafe { EVP_PKEY_get0_type_name(key) });
+    if key_type.len() == 0 {
+      key_type = lit("?");
+    }
+    out.push(CertLevel {
+      key_type : key_type,
+      key_group : key_group,
+      bits : unsafe { EVP_PKEY_get_bits(key) },
+      security_bits : unsafe { EVP_PKEY_get_security_bits(key) },
+      signed_with : signed_with
+    });
+  }
+  return out;
+}
+
+impl NetStream {
+  /// What `-v` shows of the TLS connection after its handshake: of the connection inside the
+  /// one to an HTTPS proxy, when there is one. `host` is the server, for the name that matched
+  /// in its certificate, which only a connection that checks the certificate looks for.
+  pub fn tls_report(self : &NetStream, host : &Vec<u8>, host_is_ip : bool, checks : bool)
+  -> TlsReport {
+    let mut ssl = self.ssl;
+    if !is_null(self.inner as *const i8) {
+      ssl = self.inner;
+    }
+    let mut report = TlsReport {
+      version : Vec<u8>::new(),
+      cipher : Vec<u8>::new(),
+      group : Vec<u8>::new(),
+      signature : Vec<u8>::new(),
+      alpn : Vec<u8>::new(),
+      has_cert : false,
+      subject : Vec<u8>::new(),
+      issuer : Vec<u8>::new(),
+      start_date : Vec<u8>::new(),
+      expire_date : Vec<u8>::new(),
+      levels : Vec<CertLevel>::new(),
+      matched_name : Vec<u8>::new(),
+      matched_address : false,
+      verify_result : 0i64
+    };
+    if is_null(ssl as *const i8) {
+      return report;
+    }
+    let c = ssl as *const i8;
+    report.version = bytes_of_c_string(unsafe { SSL_get_version(c) });
+    report.cipher = bytes_of_c_string(unsafe { SSL_CIPHER_get_name(SSL_get_current_cipher(c)) });
+    report.group = bytes_of_c_string(unsafe { SSL_get0_group_name(ssl) });
+    let mut nid = Vec<i32>::new();
+    nid.push(0);
+    let _got = unsafe { SSL_get_peer_signature_type_nid(c, nid.as_mut_ptr()) };
+    report.signature = bytes_of_c_string(unsafe { OBJ_nid2sn(nid.get(0)) });
+    report.alpn = alpn_selected(ssl);
+    report.verify_result = unsafe { SSL_get_verify_result(ssl) };
+    let cert = unsafe { SSL_get1_peer_certificate(c) };
+    if is_null(cert as *const i8) {
+      return report;
+    }
+    let cc = cert as *const i8;
+    report.has_cert = true;
+    report.subject = name_text(unsafe { X509_get_subject_name(cc) });
+    report.issuer = name_text(unsafe { X509_get_issuer_name(cc) });
+    report.start_date = time_text(unsafe { X509_get0_notBefore(cc) });
+    report.expire_date = time_text(unsafe { X509_get0_notAfter(cc) });
+    if report.verify_result == 0i64 {
+      report.levels = cert_levels(unsafe { SSL_get0_verified_chain(c) });
+    } else {
+      report.levels = cert_levels(unsafe { SSL_get_peer_cert_chain(c) });
+    }
+    if checks {
+      match c_string(host) {
+        Option<Vec<i8>>::Some(name) => {
+          let mut cname = name;
+          if host_is_ip {
+            report.matched_address = unsafe {
+              X509_check_ip_asc(cert, cname.as_mut_ptr() as *const i8, 0u32)
+            } == 1;
+          } else {
+            let mut peer = Vec<u64>::new();
+            peer.push(0u64);
+            let found = unsafe {
+              X509_check_host(cert, cname.as_mut_ptr() as *const i8, host.len() as u64,
+                HOST_CHECK_FLAGS, peer.as_mut_ptr())
+            };
+            if found == 1 && peer.get(0) != 0u64 {
+              report.matched_name = bytes_of_c_string(unsafe { peer.get(0) as *const i8 });
+            }
+            if peer.get(0) != 0u64 {
+              unsafe { CRYPTO_free(peer.get(0) as *mut i8, "", 0); }
+            }
+          }
+        },
+        Option<Vec<i8>>::None() => {}
+      }
+    }
+    unsafe { X509_free(cert); }
+    return report;
+  }
+}
+
+/// The protocol that ALPN chose on `ssl`, or empty.
+fn alpn_selected(ssl : *mut i8) -> Vec<u8> {
+  let mut data = Vec<u64>::new();
+  data.push(0u64);
+  let mut len = Vec<u32>::new();
+  len.push(0u32);
+  unsafe { SSL_get0_alpn_selected(ssl as *const i8, data.as_mut_ptr(), len.as_mut_ptr()); }
+  let mut out = Vec<u8>::new();
+  if data.get(0) == 0u64 {
+    return out;
+  }
+  // OpenSSL keeps the bytes as long as the connection lives.
+  unsafe { out.extend_from_raw(data.get(0) as *const u8, len.get(0) as i32); }
+  return out;
+}
+
 impl Drop for NetStream {
   /// Send the TLS close messages and free the OpenSSL connections. The socket closes after
   /// this. The close message of the inner connection goes out with one write of
   /// the outer one, which does not wait.
   fn drop(self : &mut NetStream) -> void {
+    // As in curl, `-v` does not show the close messages: the trace gets no more.
+    if !is_null(self.inner as *const i8) {
+      let _quiet = unsafe {
+        SSL_ctrl(self.inner, SSL_CTRL_SET_MSG_CALLBACK_ARG, 0i64, 0 as *const i8)
+      };
+    }
+    if self.is_tls() {
+      let _quiet = unsafe {
+        SSL_ctrl(self.ssl, SSL_CTRL_SET_MSG_CALLBACK_ARG, 0i64, 0 as *const i8)
+      };
+    }
     if !is_null(self.inner as *const i8) {
       let _closed = unsafe { SSL_shutdown(self.inner) };
       let pending = unsafe { BIO_ctrl(self.inner_out, BIO_CTRL_PENDING, 0i64, 0 as *mut i8) };

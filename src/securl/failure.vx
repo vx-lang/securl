@@ -9,6 +9,10 @@ struct Failure {
   message : Vec<u8>,
   // The peer refused the connection, for `--retry-connrefused`.
   refused : bool,
+  // The lines that `-v` shows for the failure, when they are not just `message`, without their
+  // `* `, and whether `-v` showed them already.
+  notes : Vec<Vec<u8>>,
+  shown : bool,
 }
 
 /// A failure with exit code `code` and the message `message`.
@@ -16,7 +20,9 @@ pub fn fail_with(code : i32, message : Vec<u8>) -> Failure {
   return Failure {
     code : code,
     message : message,
-    refused : false
+    refused : false,
+    notes : Vec<Vec<u8>>::new(),
+    shown : false
   };
 }
 
@@ -25,7 +31,9 @@ pub fn fail_lit(code : i32, message : *const i8) -> Failure {
   return Failure {
     code : code,
     message : lit(message),
-    refused : false
+    refused : false,
+    notes : Vec<Vec<u8>>::new(),
+    shown : false
   };
 }
 

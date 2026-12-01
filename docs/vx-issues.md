@@ -23,3 +23,5 @@ Open:
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
 - `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.
+- `std::net` gives no local address of a connect that failed, so `-v` lacks curl's line `connect to A port P from B port Q failed`.
+- A raw pointer casts only to the same type or from a number, so `src/sys/tls.vx` keeps the address of its TLS trace as a number, from OpenSSL's allocator.
