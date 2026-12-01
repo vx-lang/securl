@@ -368,6 +368,13 @@ fn shown_request(request : &Vec<u8>, h2 : bool) -> Vec<u8> {
   return out;
 }
 
+/// `text` as a line of `-v`, unless it is empty.
+fn show_note(console : &mut Console, text : &Vec<u8>) -> void {
+  if text.len() > 0 {
+    verbose_info(console, text);
+  }
+}
+
 fn verbose_info(console : &mut Console, text : &Vec<u8>) -> void {
   let mut out = lit("* ");
   append(&mut out, text);
@@ -584,29 +591,39 @@ fn lookup_addresses(network : &Network, name : &Vec<u8>) -> Option<Vec<Vec<u8>>>
 }
 
 /// What the SOCKS proxy `proxy` needs to connect to the server of `u`.
-fn socks_request(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy)
--> Result<SocksRequest, Failure> {
+fn socks_request(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy,
+console : &mut Console, looked_up : &mut Vec<Vec<u8>>) -> Result<SocksRequest, Failure> {
   return socks_request_to(network, cfg, connect_target(cfg, u)?, proxy.kind, &proxy.url,
-    &proxy.credential);
+    &proxy.credential, console, looked_up);
 }
 
 /// What a SOCKS proxy of `kind` at `proxy` needs to connect to `target`. SOCKS4 and SOCKS5 send
 /// the address of the target, so this looks it up: with `--resolve`, or as an address, or else
 /// with the network right.
+/// With `-v`, curl's lines for the lookup of the target, as for a connect (`peer_addresses`).
 fn socks_request_to(network : &Network, cfg : &Config, target : Target, kind : i32, proxy : &Url,
-credential : &Credential) -> Result<SocksRequest, Failure> {
+credential : &Credential, console : &mut Console, looked_up : &mut Vec<Vec<u8>>)
+-> Result<SocksRequest, Failure> {
   let mut addresses = Vec<Vec<u8>>::new();
   let mut lookup_failed = false;
   if socks_resolves_locally(kind) {
+    let key = host_port_text(&target.host, target.port);
+    let mut port_text = Vec<u8>::new();
+    push_i64(&mut port_text, target.port as i64);
+    let entry = resolve_entry(cfg, &target.host, &port_text);
+    let cached = entry.len() > 0 || was_looked_up(looked_up, &key);
+    let mut literal = false;
     let name = resolve_rule(cfg, &target.host, target.port)?;
     match parse_ipv4(&name) {
       Option<Vec<u8>>::Some(a) => {
         addresses.push(a);
+        literal = entry.len() == 0;
       },
       Option<Vec<u8>>::None() => {
         match parse_ipv6(&name) {
           Option<Vec<u8>>::Some(a) => {
             addresses.push(a);
+            literal = entry.len() == 0;
           },
           Option<Vec<u8>>::None() => {
             if is_localhost_name(&name) {
@@ -624,6 +641,27 @@ credential : &Credential) -> Result<SocksRequest, Failure> {
           }
         }
       }
+    }
+    if !lookup_failed {
+      if cfg.verbose {
+        if cached {
+          let mut m = lit_then("Hostname ", &target.host);
+          push_lit(&mut m, " was found in DNS cache");
+          verbose_info(console, &m);
+        }
+        if !literal {
+          let mut shown = clone_lines(&addresses);
+          if entry.len() > 0 {
+            shown = entry;
+          }
+          let mut m = lit_then("Host ", &key);
+          push_lit(&mut m, " was resolved.");
+          verbose_info(console, &m);
+          verbose_info(console, &family_line("IPv6: ", &shown, 16));
+          verbose_info(console, &family_line("IPv4: ", &shown, 4));
+        }
+      }
+      looked_up.push(key);
     }
   }
   return Result<SocksRequest, Failure>::Ok(SocksRequest {
@@ -702,8 +740,19 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
     return Result<ResponseHead, Failure>::Ok(head);
   }
   let mut line = Vec<u8>::new();
-  let n = c.read_line(&mut line, MAX_HEADER_LINE, TOO_LARGE,
-    "A value or data field grew larger than allowed")?;
+  // libcurl gives CURLE_TOO_LARGE for a line that is too long with no message of its own.
+  let mut n = 0;
+  match c.read_line(&mut line, MAX_HEADER_LINE, TOO_LARGE,
+      "A value or data field grew larger than allowed") {
+    Result<i32, Failure>::Ok(got) => {
+      n = got;
+    },
+    Result<i32, Failure>::Err(f) => {
+      let mut quiet = f;
+      quiet.quiet = quiet.code == TOO_LARGE;
+      return Result<ResponseHead, Failure>::Err(quiet);
+    }
+  }
   if n == 0 {
     return Result<ResponseHead, Failure>::Err(fail_lit(GOT_NOTHING, "Empty reply from server"));
   }
@@ -716,15 +765,37 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
   append(&mut head.raw, &line);
   let mut size : i64 = before + (line.len() as i64);
   *total = *total + (line.len() as i64);
-  let _fits = header_limit(size, *total)?;
+  // As libcurl, a line counts once `-v` showed it.
+  match header_limit(size, *total) {
+    Result<i32, Failure>::Ok(_n) => {},
+    Result<i32, Failure>::Err(f) => {
+      set_error(&mut head, f.code, f.message);
+      return Result<ResponseHead, Failure>::Ok(head);
+    }
+  }
   let mut index = 1;
   // The header line that the next line may continue, and its number.
   let mut pending = Vec<u8>::new();
   let mut pending_index = 0;
   loop {
     let mut h = Vec<u8>::new();
-    let got = c.read_line(&mut h, MAX_HEADER_LINE, TOO_LARGE,
-      "A value or data field grew larger than allowed")?;
+    let mut got = 0;
+    match c.read_line(&mut h, MAX_HEADER_LINE, TOO_LARGE,
+        "A value or data field grew larger than allowed") {
+      Result<i32, Failure>::Ok(count) => {
+        got = count;
+      },
+      Result<i32, Failure>::Err(f) => {
+        if f.code != TOO_LARGE {
+          return Result<ResponseHead, Failure>::Err(f);
+        }
+        // curl showed the lines before this one.
+        append(&mut head.raw, &pending);
+        set_error(&mut head, f.code, f.message);
+        head.error_quiet = true;
+        return Result<ResponseHead, Failure>::Ok(head);
+      }
+    }
     let last = got == 0 || eq_lit(&h, "\r\n") || eq_lit(&h, "\n");
     if pending.len() > 0 && !last && is_blank(h.get(0)) {
       pending = unfold(&pending, &h);
@@ -746,10 +817,23 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
     size = size + (h.len() as i64);
     *total = *total + (h.len() as i64);
     if index > MAX_HEADER_COUNT {
-      return Result<ResponseHead, Failure>::Err(fail_lit(TOO_LARGE,
-        "Too many response headers, 5000 is max"));
+      append(&mut head.raw, &pending);
+      set_error(&mut head, TOO_LARGE, lit("Too many response headers, 5000 is max"));
+      return Result<ResponseHead, Failure>::Ok(head);
     }
-    let _fits = header_limit(size, *total)?;
+    match header_limit(size, *total) {
+      Result<i32, Failure>::Ok(_n) => {},
+      Result<i32, Failure>::Err(f) => {
+        // The line that went over the limit, which `pending` holds when it continues one.
+        if pending.len() > 0 {
+          append(&mut head.raw, &pending);
+        } else {
+          append(&mut head.raw, &h);
+        }
+        set_error(&mut head, f.code, f.message);
+        return Result<ResponseHead, Failure>::Ok(head);
+      }
+    }
     if last {
       append(&mut head.raw, &h);
       return Result<ResponseHead, Failure>::Ok(head);
@@ -833,8 +917,49 @@ fn trailer_line(t : &Vec<u8>) -> Result<Vec<u8>, Failure> {
   return Result<Vec<u8>, Failure>::Ok(line);
 }
 
-fn bad_chunk() -> Failure {
-  return fail_lit(RECV_ERROR, "Illegal or missing hexadecimal sequence in chunked-encoding");
+/// A failure of the chunk parser, as libcurl's: its message, which curl prints, and then the
+/// line of libcurl's chunked writer, which `-v` shows too.
+fn chunk_failure(message : Vec<u8>, writer : *const i8) -> Failure {
+  let mut f = fail_with(RECV_ERROR, clone_bytes(&message));
+  f.notes.push(message);
+  f.notes.push(lit(writer));
+  return f;
+}
+
+/// `f`, a failure of a body that `out` decoded, with the line of the first decoder that the end
+/// of the transfer found inside its stream.
+fn with_decoder_note(f : Failure, out : &Output) -> Failure {
+  let note = out.unfinished_note();
+  if note.len() == 0 {
+    return f;
+  }
+  let mut with = f;
+  if with.notes.len() == 0 && !with.quiet {
+    with.notes.push(clone_bytes(&with.message));
+  }
+  with.notes.push(note);
+  return with;
+}
+
+/// A failure of the output of a chunked body: libcurl's chunked writer adds its line.
+fn chunk_passthru(f : Failure) -> Failure {
+  let mut out = f;
+  if out.notes.len() == 0 && !out.quiet {
+    out.notes.push(clone_bytes(&out.message));
+  }
+  out.notes.push(lit("Failed reading the chunked-encoded stream"));
+  return out;
+}
+
+/// `b` as libcurl's `%x` writes it: lowercase, with no leading zero.
+fn hex_text(b : u8) -> Vec<u8> {
+  let digits = lit("0123456789abcdef");
+  let mut m = Vec<u8>::new();
+  if b >= 16u8 {
+    m.push(digits.get((b / 16u8) as i32));
+  }
+  m.push(digits.get((b % 16u8) as i32));
+  return m;
 }
 
 /// Decode a chunked body and copy its data to `out`. The trailer headers go to `trailers`.
@@ -852,24 +977,33 @@ trailers : &mut Vec<u8>, raw : bool) -> Result<i32, Failure> {
     if raw {
       let _w = out.write(console, &line)?;
     }
-    let mut size : i64 = 0i64;
+    // As libcurl's chunk parser: at most 16 hex digits, and a size below 2^63.
     let mut digits = 0;
-    let mut i = 0;
-    while i < line.len() && hex_value(line.get(i)) >= 0 {
-      // A size of 2^63 or more does not fit in an i64: one more digit would wrap it to a
-      // negative length. 576460752303423487 is (2^63 - 1) / 16. curl refuses such a size too.
-      if size > 576460752303423487i64 {
-        let mut m = lit("invalid chunk size: '");
-        append_range(&mut m, &line, 0, i + 1);
-        push_lit(&mut m, "'");
-        return Result<i32, Failure>::Err(fail_with(RECV_ERROR, m));
-      }
-      size = size * 16i64 + (hex_value(line.get(i)) as i64);
+    while digits < line.len() && hex_value(line.get(digits)) >= 0 {
       digits = digits + 1;
-      i = i + 1;
     }
-    if digits == 0 || digits > 16 {
-      return Result<i32, Failure>::Err(bad_chunk());
+    if digits == 0 {
+      let mut m = lit("chunk hex-length char not a hex digit: 0x");
+      append(&mut m, &hex_text(line.get(0)));
+      return Result<i32, Failure>::Err(chunk_failure(m,
+        "Illegal or missing hexadecimal sequence in chunked-encoding"));
+    }
+    if digits > 16 {
+      return Result<i32, Failure>::Err(chunk_failure(lit("chunk hex-length longer than 16"),
+        "Too long hexadecimal number in chunked-encoding"));
+    }
+    if digits == 16 && hex_value(line.get(0)) >= 8 {
+      let mut m = lit("invalid chunk size: '");
+      append_range(&mut m, &line, 0, digits);
+      push_lit(&mut m, "'");
+      return Result<i32, Failure>::Err(chunk_failure(m,
+        "Illegal or missing hexadecimal sequence in chunked-encoding"));
+    }
+    let mut size : i64 = 0i64;
+    let mut i = 0;
+    while i < digits {
+      size = size * 16i64 + (hex_value(line.get(i)) as i64);
+      i = i + 1;
     }
     if size == 0i64 {
       let mut trailer_size : i64 = 0i64;
@@ -896,7 +1030,22 @@ trailers : &mut Vec<u8>, raw : bool) -> Result<i32, Failure> {
         }
       }
     }
-    let _copied = read_length(c, size, out, console, info)?;
+    // The data of the chunk. A failure of the output gets the line of libcurl's chunked writer.
+    let mut left = size;
+    while left > 0i64 {
+      let part = c.read_some(left)?;
+      if part.len() == 0 {
+        return Result<i32, Failure>::Err(fail_lit(PARTIAL_FILE,
+          "transfer closed with outstanding read data remaining"));
+      }
+      left = left - (part.len() as i64);
+      match write_body(out, console, &part, info) {
+        Result<i32, Failure>::Ok(_n) => {},
+        Result<i32, Failure>::Err(f) => {
+          return Result<i32, Failure>::Err(chunk_passthru(f));
+        }
+      }
+    }
     // The data of a chunk ends with CRLF, as curl requires. Any other byte there is an error.
     let mut end = Vec<u8>::new();
     let got = c.read_line(&mut end, 2, RECV_ERROR, "Malformed encoding found in chunked-encoding")?;
@@ -1086,6 +1235,11 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     // libcurl, send the request again on a new connection.
     if cfg.verbose {
       verbose_info(console, &lit("Connection died, retrying a fresh connect (retry count: 1)"));
+      verbose_info(console, &shutting_down(&c));
+      let mut m = lit("Issue another request to this URL: '");
+      append(&mut m, &url_text(u));
+      push_lit(&mut m, "'");
+      verbose_info(console, &m);
     }
     info.size_request = request_size;
     c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, deadline, auth,
@@ -1095,31 +1249,46 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
   }
   let mut head = first?;
+  let decode_content = cfg.compressed && !cfg.raw;
+  if decode_content {
+    limit_encodings(&mut head);
+  }
+  // libcurl's notes about the cookies and the HSTS header of a head come before their lines.
+  let mut notes = no_head_notes();
   // Skip each informational response, such as `100 Continue`. With `-i`, curl shows it.
   let mut set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
-    secure_context, 0);
-  take_hsts(console, cfg, &mut session.hsts, &head, u, secure);
+    secure_context, 0, &mut notes);
+  take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
   // The bytes of the heads of this request, for libcurl's limit of all of them.
   let mut request_heads = head.raw.len() as i64;
   while head.error_code == 0 && head.status >= 100 && head.status < 200 && head.status != 101 {
     info.size_header = info.size_header + (head.raw.len() as i64);
     if cfg.verbose {
-      verbose_lines(console, "< ", &head.raw);
+      verbose_head(console, &head.raw, &notes);
     }
     let _w = write_head(console, sinks, cfg.include, &head.raw, false, u)?;
     head = next_head(&mut c, &mut h2, use_h2, cfg.raw, cfg.tr_encoding,
       &mut info.size_header_total, request_heads, true, cfg.http09)?;
+    if decode_content {
+      limit_encodings(&mut head);
+    }
     request_heads = request_heads + (head.raw.len() as i64);
+    notes = no_head_notes();
     set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
-      secure_context, set_cookies);
-    take_hsts(console, cfg, &mut session.hsts, &head, u, secure);
+      secure_context, set_cookies, &mut notes);
+    take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
   }
   if head.error_code != 0 {
-    // curl writes the headers before the bad one, and stops.
+    // curl shows and writes the lines before the bad one, and stops.
+    if cfg.verbose {
+      verbose_head(console, &head.raw, &notes);
+    }
     if cfg.include || cfg.head {
       let _w = show_head(console, &mut sinks.body, &head.raw, u)?;
     }
-    return Result<Hop, Failure>::Err(fail_with(head.error_code, clone_bytes(&head.error)));
+    let mut f = fail_with(head.error_code, clone_bytes(&head.error));
+    f.quiet = head.error_quiet;
+    return Result<Hop, Failure>::Err(f);
   }
   // An HTTP/0.9 response to a HEAD is all body, which a HEAD does not take.
   if head.http09 && req_kind == REQ_HEAD {
@@ -1149,10 +1318,48 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     info.expected_size = head.content_length;
   }
   console.progress_download(info.expected_size, info.size_download);
+  // `-J`: curl makes the file of a 2xx response as its Content-Disposition header arrives. A
+  // file that it cannot make stops the transfer at that header, as a failed write of it.
+  if cfg.remote_header_name && head.status >= 200 && head.status < 300
+     && sinks.body.is_pending() {
+    take_header_name(&head, info);
+    if info.header_name_final {
+      match opener(&info.header_name, true) {
+        Result<File, Failure>::Ok(file) => {
+          let _a = sinks.body.attach(file)?;
+        },
+        Result<File, Failure>::Err(_f) => {
+          let lines = head_lines(&head.raw);
+          let mut shown = Vec<u8>::new();
+          let mut written = 0;
+          let mut at = 0;
+          while at < lines.len() {
+            let line = lines.get_ref(at);
+            append(&mut shown, line);
+            if at > 0 && starts_lit_nocase(line, "Content-disposition:") {
+              written = line.len();
+              break;
+            }
+            at = at + 1;
+          }
+          if cfg.verbose {
+            verbose_head(console, &shown, &notes);
+          }
+          // The headers up to that one went to `-D` and `--etag-save` already. Those of `-i`
+          // wait for the file, so they go nowhere.
+          let _w = write_head(console, sinks, false, &shown, sinks.save_etag, u)?;
+          let mut m = lit("client returned ERROR on write of ");
+          push_i64(&mut m, written as i64);
+          push_lit(&mut m, " bytes");
+          return Result<Hop, Failure>::Err(fail_with(WRITE_ERROR, m));
+        }
+      }
+    }
+  }
   // The empty line that ends the head waits: curl's notes about the response come before it.
   let head_end = last_line(&head.raw);
   if cfg.verbose {
-    verbose_lines(console, "< ", &range_of(&head.raw, 0, head.raw.len() - head_end.len()));
+    verbose_head(console, &range_of(&head.raw, 0, head.raw.len() - head_end.len()), &notes);
   }
 
   // The challenges of a 401, and whether to send the request again with credentials.
@@ -1241,6 +1448,14 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // The same goes for a response to a request that goes again for authentication.
   let again = follow || retry;
   let mut skip_body = again && (head.close || unknown_end);
+  // `-C`: a server that ignores the range fails as libcurl reads the end of the head, before
+  // `-v` shows its empty line.
+  if resumed_get && !again && !has_no_body(head.status, req_kind) && head.status != 416
+     && range.offset != resume && !(range.other && head.status < 300)
+     && head.content_length != resume {
+    return Result<Hop, Failure>::Err(head_failure(console, cfg.verbose, &head_end,
+      fail_lit(RANGE_ERROR, "HTTP server does not seem to support byte ranges. Cannot resume.")));
+  }
   if cfg.verbose {
     // As libcurl at the end of the head: an HTTP/1.1 body with no end but the close of the
     // connection, and the body of a response that it does not keep.
@@ -1250,9 +1465,11 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
     if again && !skip_body {
       verbose_info(console, &lit("Ignoring the response-body"));
-      if head.content_length >= 0i64 && !head.chunked {
-        verbose_info(console, &lit("setting size while ignoring"));
-      }
+    }
+    // libcurl ignores the body of a 416 to a resumed GET too.
+    let ignored = (again && !skip_body) || (resumed_get && head.status == 416);
+    if ignored && head.content_length >= 0i64 && !head.chunked && !head.has_transfer_encoding {
+      verbose_info(console, &lit("setting size while ignoring"));
     }
     verbose_lines(console, "< ", &head_end);
   }
@@ -1295,11 +1512,17 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       skip_body = true;
     }
   }
+  // A body that is read and goes nowhere, so the connection can stay.
+  let mut discard_body = again;
   if resumed_get && !again && !has_no_body(head.status, req_kind) {
     let get_everything = range.other && head.status < 300;
     if head.status == 416 {
-      // libcurl ignores the body of the 416.
-      skip_body = true;
+      // libcurl reads the body of the 416 and ignores it, when it has an end.
+      if head.content_length >= 0i64 || head.chunked {
+        discard_body = true;
+      } else {
+        skip_body = true;
+      }
     } else if range.offset != resume && !get_everything {
       if head.content_length == resume {
         // "The entire document is already downloaded."
@@ -1317,8 +1540,11 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     let file = opener(&info.header_name, info.has_header_name)?;
     let _a = sinks.body.attach(file)?;
   }
+  // A failure at the end of the body, which comes after the connection is done with.
+  let mut ended_badly = Option<Failure>::None();
+  let mut ended_message = Vec<u8>::new();
   if !has_no_body(head.status, req_kind) && !skip_body {
-    if again {
+    if discard_body {
       let mut discard = null_output();
       let _b = body_of(&mut c, &mut h2, use_h2, &head, cfg.raw, &mut discard, console,
         info, &mut trailers, false)?;
@@ -1336,9 +1562,24 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       }
       sinks.body.limit_body(cfg.max_filesize);
       let _stack = sinks.body.start_body(&head.transfer_codings, &encodings)?;
-      let _b = body_of(&mut c, &mut h2, use_h2, &head, cfg.raw, &mut sinks.body,
-        console, info, &mut trailers, true)?;
-      info.size_delivered = info.size_delivered + sinks.body.finish_body()?;
+      match body_of(&mut c, &mut h2, use_h2, &head, cfg.raw, &mut sinks.body,
+          console, info, &mut trailers, true) {
+        Result<i32, Failure>::Ok(_n) => {},
+        Result<i32, Failure>::Err(f) => {
+          return Result<Hop, Failure>::Err(with_decoder_note(f, &sinks.body));
+        }
+      }
+      // A body that ends inside the stream of a decoder fails as libcurl's end of the transfer
+      // finds it, after the body came in full: the connection stays.
+      match sinks.body.finish_body() {
+        Result<i64, Failure>::Ok(n) => {
+          info.size_delivered = info.size_delivered + n;
+        },
+        Result<i64, Failure>::Err(f) => {
+          ended_message = clone_bytes(&f.message);
+          ended_badly = Option<Failure>::Some(f);
+        }
+      }
     }
   }
   if trailers.len() > 0 {
@@ -1357,14 +1598,26 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if use_h2 {
     keep = h2_reusable(&h2) && c.is_open();
   }
+  if ended_message.len() > 0 {
+    // libcurl ends the meter of the request, and then its decoders find the error.
+    console.request_ends(true);
+    if cfg.verbose {
+      verbose_info(console, &ended_message);
+    }
+  }
   if cfg.verbose {
     if keep || use_h2 {
+      // libcurl names the origin of the connection: the proxy, for a request that goes to it.
+      let mut origin = clone_url(u);
+      if via_proxy {
+        origin = clone_url(&proxy.url);
+      }
       let mut m = lit("Connection #");
       push_u64(&mut m, c.id as u64);
       push_lit(&mut m, " to host ");
-      append(&mut m, &host_text(u));
+      append(&mut m, &host_text(&origin));
       push_lit(&mut m, ":");
-      push_u64(&mut m, u.port as u64);
+      push_u64(&mut m, origin.port as u64);
       push_lit(&mut m, " left intact");
       verbose_info(console, &m);
     } else {
@@ -1376,6 +1629,16 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       conn : c,
       h2 : h2
     });
+  }
+  match ended_badly {
+    Option<Failure>::Some(f) => {
+      // `-v` showed it, and the line of the connection.
+      let mut shown = f;
+      shown.shown = cfg.verbose;
+      shown.conn_done = true;
+      return Result<Hop, Failure>::Err(shown);
+    },
+    Option<Failure>::None() => {}
   }
   return Result<Hop, Failure>::Ok(Hop {
     retry : retry,
@@ -1436,8 +1699,12 @@ fn path_of(target : &Vec<u8>) -> Vec<u8> {
 /// Give each Set-Cookie header of `head` to the jar, until it took libcurl's 50 for one
 /// request. As libcurl, a cookie that the jar refuses does not count. `count` is how many the
 /// request had so far. Gives the new count.
+///
+/// Each header goes as libcurl gives it to its cookie engine: from the first byte after the
+/// colon and its blanks, with its line end. libcurl's lines of `-v` about the cookies go to
+/// `notes`.
 fn take_cookies(jar : &mut CookieJar, head : &ResponseHead, host : &Vec<u8>, path : &Vec<u8>,
-secure : bool, count : i32) -> i32 {
+secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
   let mut n = count;
   if !jar.enabled {
     return n;
@@ -1446,31 +1713,128 @@ secure : bool, count : i32) -> i32 {
   if secure {
     flags = flags | COOKIE_SECURE;
   }
-  for line in head.headers.iter() {
-    let colon = find_byte(line, 58u8, 0);
-    if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Set-Cookie") && n < 50 {
-      if add_cookie(jar, &trim_blanks(&rest_from(line, colon + 1)), true, host, path, flags) {
+  let lines = head_lines(&head.raw);
+  let mut at = 1;
+  while at < lines.len() {
+    let line = lines.get_ref(at);
+    if starts_lit_nocase(line, "Set-Cookie:") && n < 50 {
+      let mut start = 11;
+      while start < line.len() && is_blank(line.get(start)) {
+        start = start + 1;
+      }
+      if add_cookie(jar, &rest_from(line, start), true, host, path, flags) {
         n = n + 1;
       }
+      if jar.note.len() > 0 {
+        notes.put(at, clone_bytes(&jar.note));
+      }
     }
+    at = at + 1;
   }
   return n;
 }
 
 /// Give each `Strict-Transport-Security` header of `head` to the HSTS cache, when the response
-/// came over HTTPS. libcurl skips a header that it cannot read, and says so with `-v`.
-fn take_hsts(console : &mut Console, cfg : &Config, hsts : &mut Hsts, head : &ResponseHead, u : &Url,
-secure : bool) -> void {
+/// came over HTTPS. libcurl skips a header that it cannot read, and says so with `-v`, in
+/// `notes`.
+fn take_hsts(hsts : &mut Hsts, head : &ResponseHead, u : &Url, secure : bool,
+notes : &mut HeadNotes) -> void {
   if !secure {
     return;
   }
-  for line in head.headers.iter() {
+  let lines = head_lines(&head.raw);
+  let mut at = 1;
+  while at < lines.len() {
+    let line = lines.get_ref(at);
     if starts_lit_nocase(line, "Strict-Transport-Security:") {
-      let value = rest_from(line, 26);
-      if !hsts_header(hsts, &u.host, &value) && cfg.verbose {
-        verbose_info(console, &lit("Illegal STS header skipped"));
+      let value = trim_newline(&rest_from(line, 26));
+      if !hsts_header(hsts, &u.host, &value) {
+        notes.put(at, lit("Illegal STS header skipped"));
       }
     }
+    at = at + 1;
+  }
+}
+
+/// The lines of `-v` that libcurl writes while it reads a response head, each before the line
+/// of the head that it is about. `at` holds the number of that line, 0 for the status line.
+struct HeadNotes {
+  at : Vec<i32>,
+  texts : Vec<Vec<u8>>,
+}
+
+fn no_head_notes() -> HeadNotes {
+  return HeadNotes {
+    at : Vec<i32>::new(),
+    texts : Vec<Vec<u8>>::new()
+  };
+}
+
+impl HeadNotes {
+  fn put(self : &mut HeadNotes, at : i32, text : Vec<u8>) -> void {
+    self.at.push(at);
+    self.texts.push(text);
+  }
+}
+
+/// The lines of the head `raw`, each with its line end.
+fn head_lines(raw : &Vec<u8>) -> Vec<Vec<u8>> {
+  let mut out = Vec<Vec<u8>>::new();
+  let mut start = 0;
+  while start < raw.len() {
+    let mut end = find_byte(raw, 10u8, start);
+    if end < 0 {
+      end = raw.len() - 1;
+    }
+    out.push(range_of(raw, start, end + 1));
+    start = end + 1;
+  }
+  return out;
+}
+
+/// `raw`, the first lines of a response head, as `-v` shows them, with each of `notes` before
+/// its line.
+fn verbose_head(console : &mut Console, raw : &Vec<u8>, notes : &HeadNotes) -> void {
+  let lines = head_lines(raw);
+  let mut i = 0;
+  while i < lines.len() {
+    let mut k = 0;
+    while k < notes.at.len() {
+      if notes.at.get(k) == i {
+        verbose_info(console, notes.texts.get_ref(k));
+      }
+      k = k + 1;
+    }
+    verbose_lines(console, "< ", lines.get_ref(i));
+    i = i + 1;
+  }
+}
+
+/// libcurl's limit of five content codings, when `--compressed` decodes them: it checks each
+/// coding of a Content-Encoding header as the header arrives, so the head stops before the
+/// header with the sixth, with the error.
+fn limit_encodings(head : &mut ResponseHead) -> void {
+  let lines = head_lines(&head.raw);
+  let mut kept = Vec<u8>::new();
+  let mut count = 0;
+  let mut at = 0;
+  while at < lines.len() {
+    let line = lines.get_ref(at);
+    if at > 0 && starts_lit_nocase(line, "Content-Encoding:") {
+      for token in split_on(&trim_newline(&rest_from(line, 17)), 44u8).iter() {
+        if trim_blanks(token).len() > 0 {
+          count = count + 1;
+        }
+      }
+      if count > 5 && head.error_code == 0 {
+        head.error_code = BAD_CONTENT_ENCODING;
+        head.error = lit("Reject response exceeding limit of 5 content encodings");
+        head.raw = kept;
+        return;
+      }
+    }
+    append(&mut kept, line);
+    at = at + 1;
   }
 }
 
@@ -1663,7 +2027,8 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks, looked_up 
 /// is an HTTPS proxy.
 fn tls_handshake(c : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
 offer_h2 : bool, proxy : bool, verbose : bool, console : &mut Console) -> Result<i32, Failure> {
-  if verbose {
+  // libcurl loads the client certificate first: a key that does not load fails before these.
+  if verbose && !config.has_cert_error {
     verbose_info(console, &alpn_offer_line(offer_h2));
     console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
   }
@@ -1788,8 +2153,11 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> 
       port : proxy.url.port
     };
     let request = socks_request_to(network, cfg, to_proxy, proxy.pre_kind, &proxy.pre_url,
-      &proxy.pre_credential)?;
+      &proxy.pre_credential, console, looked_up)?;
     let _pre = socks_connect(&mut c, &request)?;
+    if cfg.verbose {
+      verbose_info(console, &socks_opened(&c, &request));
+    }
   }
   // An HTTPS proxy speaks TLS, with ALPN for HTTP/1.1 only, as curl does without
   // `--proxy-http2`.
@@ -1803,10 +2171,41 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> 
   // A SOCKS proxy connects to the server. HTTPS through an HTTP proxy goes through a CONNECT
   // tunnel, and so does HTTP with `-p` or `--connect-to`.
   if proxy.used && is_socks(proxy.kind) {
-    let request = socks_request(network, cfg, u, proxy)?;
+    let request = socks_request(network, cfg, u, proxy, console, looked_up)?;
     let _socks = socks_connect(&mut c, &request)?;
+    if cfg.verbose {
+      verbose_info(console, &socks_opened(&c, &request));
+    }
   }
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// curl's line of `-v` once the SOCKS proxy at the other end of `c` connected to the target of
+/// `req`. A Unix-domain socket has no address or port: curl writes its path, cut as in
+/// `open_unix_peer`, with port 0.
+fn socks_opened(c : &Conn, req : &SocksRequest) -> Vec<u8> {
+  let mut m = lit("Opened SOCKS connection from ");
+  if c.unix {
+    push_lit(&mut m, " port 0");
+  } else {
+    append(&mut m, &address_ip(&c.local_address));
+    push_lit(&mut m, " port ");
+    append(&mut m, &address_port(&c.local_address));
+  }
+  push_lit(&mut m, " to ");
+  append(&mut m, &req.host);
+  push_lit(&mut m, " port ");
+  push_i64(&mut m, req.port as i64);
+  push_lit(&mut m, " (via ");
+  append(&mut m, &address_ip(&c.remote_address));
+  push_lit(&mut m, " port ");
+  if c.unix {
+    push_lit(&mut m, "0");
+  } else {
+    append(&mut m, &address_port(&c.remote_address));
+  }
+  push_lit(&mut m, ")");
+  return m;
 }
 
 /// Open the connection: to the socket file of `--unix-socket`, or else to `address`. With `-v`,
@@ -1849,16 +2248,42 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
       push_lit(&mut m, "...");
       verbose_info(console, &m);
     }
-    match open_conn(network, candidate, &names, deadline, &options) {
+    // libcurl looks the host of `--interface` up for each try, with port 80 and the family of
+    // the address, through its DNS cache.
+    let v6_try = candidate.len() > 0 && candidate.get(0) == 91u8;
+    let mut found_ip = options.bind.for_v4.len() > 0;
+    if v6_try {
+      found_ip = options.bind.for_v6.len() > 0;
+    }
+    if options.bind.interface && found_ip {
+      let mut key = lit_then("interface ", &options.bind.name);
+      if v6_try {
+        push_lit(&mut key, ":80 AAAA");
+      } else {
+        push_lit(&mut key, ":80 A");
+      }
+      if cfg.verbose && was_looked_up(looked_up, &key) {
+        let mut cached = lit_then("Hostname ", &options.bind.name);
+        push_lit(&mut cached, " was found in DNS cache");
+        verbose_info(console, &cached);
+      }
+      looked_up.push(key);
+    }
+    // curl's lines about the bind and a connect that failed, after its try.
+    let mut notes = Vec<Vec<u8>>::new();
+    let opened = open_conn(network, candidate, &names, deadline, &options, &mut notes);
+    if cfg.verbose {
+      for note in notes.iter() {
+        verbose_info(console, note);
+      }
+    }
+    match opened {
       Result<Conn, Failure>::Ok(c) => {
         info.remote_address = clone_bytes(&c.remote_address);
         info.local_address = clone_bytes(&c.local_address);
         return Result<Conn, Failure>::Ok(c);
       },
       Result<Conn, Failure>::Err(f) => {
-        if cfg.verbose && f.tried.len() > 0 {
-          verbose_info(console, &f.tried);
-        }
         if f.code != COULDNT_CONNECT {
           return Result<Conn, Failure>::Err(f);
         }
@@ -1885,6 +2310,13 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
     // The addresses of a `--resolve` entry for `name`, which curl finds in its DNS cache.
     let entry = resolve_entry(cfg, name, &port);
     if entry.len() == 0 {
+      // libcurl keeps an address in its DNS cache too, and says so when it finds it there.
+      if verbose && was_looked_up(looked_up, address) {
+        let mut cached = lit_then("Hostname ", &host);
+        push_lit(&mut cached, " was found in DNS cache");
+        verbose_info(console, &cached);
+      }
+      looked_up.push(clone_bytes(address));
       out.push(clone_bytes(address));
       return Result<Vec<Vec<u8>>, Failure>::Ok(out);
     }
@@ -1917,13 +2349,7 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
     return Result<Vec<Vec<u8>>, Failure>::Err(resolve_failure(names, address));
   }
   if verbose {
-    let mut seen = false;
-    for name in looked_up.iter() {
-      if eq_nocase(name, address) {
-        seen = true;
-      }
-    }
-    if seen {
+    if was_looked_up(looked_up, address) {
       let mut cached = lit_then("Hostname ", &host);
       push_lit(&mut cached, " was found in DNS cache");
       verbose_info(console, &cached);
@@ -1937,6 +2363,16 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
   }
   looked_up.push(clone_bytes(address));
   return Result<Vec<Vec<u8>>, Failure>::Ok(in_family_order(&found, &port));
+}
+
+/// Whether the run looked `address`, a `host:port`, up already: libcurl's DNS cache has it.
+fn was_looked_up(looked_up : &Vec<Vec<u8>>, address : &Vec<u8>) -> bool {
+  for name in looked_up.iter() {
+    if eq_nocase(name, address) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /// The addresses `found` (of 4 or 16 bytes) with `port`, those of the family of the first one
@@ -2144,15 +2580,12 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
   bind.port = cfg.local_port;
   bind.range = cfg.local_port_range;
   if !cfg.has_bind_interface {
-    if cfg.local_port == 0 {
-      return Result<LocalBind, Failure>::Ok(bind);
-    }
-    bind.used = true;
-    bind.hosts.push(lit("::"));
-    bind.hosts.push(lit("0.0.0.0"));
+    // `--local-port` alone binds the any address of the family of each connection.
+    bind.used = cfg.local_port != 0;
     return Result<LocalBind, Failure>::Ok(bind);
   }
   bind.used = true;
+  bind.interface = true;
   if cfg.local_port == 0 {
     bind.range = 1;
   }
@@ -2161,8 +2594,10 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
     // `if!NAME`: an interface, and never a host.
     return Result<LocalBind, Failure>::Ok(bind);
   }
+  bind.name = clone_bytes(&host);
   if parse_ipv4(&host).is_some() || parse_ipv6(&host).is_some() {
-    bind.hosts.push(host);
+    bind.for_v4 = clone_bytes(&host);
+    bind.for_v6 = host;
     return Result<LocalBind, Failure>::Ok(bind);
   }
   let mut found = Vec<Vec<u8>>::new();
@@ -2176,8 +2611,14 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
       Option<Vec<Vec<u8>>>::None() => {}
     }
   }
-  if found.len() > 0 {
-    bind.hosts.push(address_text(found.get_ref(0)));
+  // The first address of each family, as libcurl's lookup for that family gives it.
+  for a in found.iter() {
+    if a.len() == 4 && bind.for_v4.len() == 0 {
+      bind.for_v4 = address_text(a);
+    }
+    if a.len() == 16 && bind.for_v6.len() == 0 {
+      bind.for_v6 = address_text(a);
+    }
   }
   return Result<LocalBind, Failure>::Ok(bind);
 }
@@ -2234,7 +2675,8 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
   if shown.len() > 45 {
     shown = range_of(&shown, 0, 45);
   }
-  if cfg.verbose {
+  // A path that is too long fails in curl's lookup, before it tries.
+  if cfg.verbose && path.len() <= UNIX_PATH_MAX {
     let mut m = lit("  Trying ");
     append(&mut m, &shown);
     push_lit(&mut m, ":0...");
@@ -2254,6 +2696,7 @@ address : &Vec<u8>, secure : bool, tunnel : bool, key : &ConnKey, deadline : Ins
 auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo, console : &mut Console,
 sinks : &mut Sinks)
 -> Result<Link, Failure> {
+  session.pool.prune_dead();
   loop {
     match session.pool.take(key) {
       Option<Link>::Some(pooled) => {
@@ -2322,10 +2765,10 @@ fn show_failure(console : &mut Console, f : &Failure, conn_id : i32) -> void {
     for note in f.notes.iter() {
       verbose_info(console, note);
     }
-  } else if f.message.len() > 0 {
+  } else if f.message.len() > 0 && !f.quiet {
     verbose_info(console, &f.message);
   }
-  if conn_id >= 0 {
+  if conn_id >= 0 && !f.conn_done {
     let mut m = lit("closing connection #");
     push_i64(&mut m, conn_id as i64);
     verbose_info(console, &m);
@@ -2408,6 +2851,11 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
       "A value or data field grew larger than allowed"));
   }
   let mut early = Option<ResponseHead>::None();
+  if cfg.verbose {
+    // libcurl says which credentials go while it makes the request.
+    show_note(console, &auth_note(&req_info.proxy_auth, true));
+    show_note(console, &auth_note(&req_info.auth, false));
+  }
   info.size_request = info.size_request + (request.len() as i64);
   // `%{size_upload}` is the body of this request. Chunks count with their framing, as in curl.
   info.size_upload = 0i64;
@@ -2957,6 +3405,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     let request = build_connect_request(&target, &proxy.url, &header, cfg.has_user_agent,
       &cfg.user_agent, cfg.proxy10 && proxy.kind == PROXY_HTTP, &cfg.proxy_headers);
     if cfg.verbose {
+      show_note(console, &auth_note(&header, true));
       verbose_info(console, &lit_then("Establishing HTTP proxy tunnel to ", &target));
     }
     let _sent = c.send(&request)?;
@@ -3076,7 +3525,14 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       return Result<i32, Failure>::Ok(n);
     },
     Result<i32, Failure>::Err(f) => {
-      return Result<i32, Failure>::Err(timeout_message(f, &started, info));
+      let mut failure = timeout_message(f, &started, info);
+      // libcurl's message of a failure before or between the requests, such as a URL that it
+      // refuses, is a line of `-v` too.
+      if cfg.verbose && !failure.shown {
+        show_failure(console, &failure, -1);
+      }
+      failure.shown = true;
+      return Result<i32, Failure>::Err(failure);
     }
   }
 }
@@ -3157,10 +3613,11 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     let hop = match done {
       Result<Hop, Failure>::Ok(h) => { h },
       Result<Hop, Failure>::Err(f) => {
-        let failure = timeout_message(f, &info.started, info);
+        let mut failure = timeout_message(f, &info.started, info);
         if cfg.verbose {
           show_failure(console, &failure, info.conn_id);
         }
+        failure.shown = true;
         return Result<i32, Failure>::Err(failure);
       }
     };

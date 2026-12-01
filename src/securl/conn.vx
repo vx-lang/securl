@@ -107,9 +107,14 @@ struct SocketOptions {
 struct LocalBind {
   // Bind at all.
   used : bool,
-  // The IP addresses to bind to, each tried in turn, while the address of the server has none
-  // of its family. Empty when the address of `--interface` could not be found.
-  hosts : Vec<Vec<u8>>,
+  // `--interface`, and its host, for curl's lines of `-v`. The host is empty for `if!NAME`.
+  interface : bool,
+  name : Vec<u8>,
+  // The address of the host for a connection over IPv4 and over IPv6, as libcurl's lookup of
+  // the name for the family of the connection finds it. An IP address is the same for both.
+  // Empty when the lookup found none.
+  for_v4 : Vec<u8>,
+  for_v6 : Vec<u8>,
   // The first port, or 0 for any, and how many ports from it to try while the bind fails.
   port : i32,
   range : i32,
@@ -119,7 +124,10 @@ struct LocalBind {
 pub fn no_bind() -> LocalBind {
   return LocalBind {
     used : false,
-    hosts : Vec<Vec<u8>>::new(),
+    interface : false,
+    name : Vec<u8>::new(),
+    for_v4 : Vec<u8>::new(),
+    for_v6 : Vec<u8>::new(),
     port : 0,
     range : 1
   };
@@ -180,62 +188,127 @@ fn local_text(ip : &Vec<u8>, port : i32) -> Option<String> {
   return to_string(&text);
 }
 
-/// Connect to `address` from the local end of `bind`. Each address of `bind.hosts` gets a turn
-/// while the server has no address of its family, or while the connect fails. Each port of the
-/// range gets a turn while the bind fails, as in libcurl.
-fn connect_bound(network : &Network, address : &String, deadline : Instant, bind : &LocalBind)
--> Result<TcpStream, ConnectFailure> {
+/// The number of the address family of an IPv6 or IPv4 address, as libcurl's lines write it.
+fn family_number(v6 : bool) -> i32 {
+  if v6 {
+    return 10;
+  }
+  return 2;
+}
+
+/// curl's line of `-v` for a connect to `target` that failed before the socket had a local end:
+/// its bind failed.
+fn unbound_note(target : &Vec<u8>) -> Vec<u8> {
+  let mut m = lit("connect to ");
+  push_ip_port(&mut m, target);
+  push_lit(&mut m, " from  port 0 failed: Success");
+  return m;
+}
+
+fn local_port_note(port : i32) -> Vec<u8> {
+  let mut m = lit("Local port: ");
+  push_i64(&mut m, port as i64);
+  return m;
+}
+
+/// Connect to `address` from the local end of `bind`, as libcurl's `bindlocal`: the address of
+/// `--interface` for the family of `address`, or else the any address of that family, and each
+/// port of the range in turn while the bind fails. curl's lines of `-v` for the bind go to
+/// `notes`.
+fn connect_bound(network : &Network, address : &String, deadline : Instant, bind : &LocalBind,
+notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure> {
   if !bind.used {
     return connect_by(network, address, deadline);
   }
-  let mut last = ConnectFailure {
-    error : NetError::CannotBind(0),
-    local : String::new()
-  };
-  for host in bind.hosts.iter() {
-    let mut port = bind.port;
-    let mut left = bind.range;
-    loop {
-      let mut local = String::new();
-      match local_text(host, port) {
-        Option<String>::Some(s) => {
-          local = s;
-        },
-        Option<String>::None() => {
-          return failed_before_socket(NetError::CannotBind(0));
-        }
+  let target = address.to_bytes();
+  let v6 = target.len() > 0 && target.get(0) == 91u8;
+  let mut local_ip = lit("0.0.0.0");
+  if v6 {
+    local_ip = lit("::");
+  }
+  if bind.interface {
+    if bind.name.len() == 0 {
+      return failed_before_socket(NetError::CannotBind(0));
+    }
+    let mut ip = clone_bytes(&bind.for_v4);
+    if v6 {
+      ip = clone_bytes(&bind.for_v6);
+    }
+    if ip.len() == 0 {
+      // libcurl tried the name as a device first, which is what the error number is about.
+      notes.push(lit_then("Could not resolve host: ", &bind.name));
+      let mut m = lit_then("Could not bind to '", &bind.name);
+      push_lit(&mut m, "' with errno 19: No such device");
+      notes.push(m);
+      notes.push(unbound_note(&target));
+      return failed_before_socket(NetError::CannotBind(19));
+    }
+    let ip_v6 = find_byte(&ip, 58u8, 0) >= 0;
+    let mut m = lit_then("Name '", &bind.name);
+    push_lit(&mut m, "' family ");
+    push_i64(&mut m, family_number(v6) as i64);
+    push_lit(&mut m, " resolved to '");
+    append(&mut m, &ip);
+    push_lit(&mut m, "' family ");
+    push_i64(&mut m, family_number(ip_v6) as i64);
+    notes.push(m);
+    if ip_v6 != v6 {
+      // libcurl tries the next address of the server.
+      notes.push(unbound_note(&target));
+      return failed_before_socket(NetError::CannotBind(BIND_FAMILY_ERRNO));
+    }
+    local_ip = ip;
+  }
+  let mut port = bind.port;
+  let mut left = bind.range;
+  loop {
+    let mut local = String::new();
+    match local_text(&local_ip, port) {
+      Option<String>::Some(s) => {
+        local = s;
+      },
+      Option<String>::None() => {
+        return failed_before_socket(NetError::CannotBind(0));
       }
-      let tried = connect_from_by(network, address, &local, deadline);
-      match tried {
-        Result<TcpStream, ConnectFailure>::Ok(stream) => {
-          return Result<TcpStream, ConnectFailure>::Ok(stream);
-        },
-        Result<TcpStream, ConnectFailure>::Err(failed) => {
-          let e = failed.error;
-          last = failed;
-          match e {
-            NetError::CannotBind(errno) => {
-              if errno == BIND_FAMILY_ERRNO {
-                break;
-              }
-              left = left - 1;
-              port = port + 1;
-              if left <= 0 || port > 65535 {
-                return Result<TcpStream, ConnectFailure>::Err(last);
-              }
-            },
-            NetError::Cancelled() => {
-              return Result<TcpStream, ConnectFailure>::Err(last);
-            },
-            _ => {
-              break;
+    }
+    let tried = connect_from_by(network, address, &local, deadline);
+    match tried {
+      Result<TcpStream, ConnectFailure>::Ok(stream) => {
+        notes.push(local_port_note(port));
+        return Result<TcpStream, ConnectFailure>::Ok(stream);
+      },
+      Result<TcpStream, ConnectFailure>::Err(failed) => {
+        match failed.error {
+          NetError::CannotBind(errno) => {
+            left = left - 1;
+            port = port + 1;
+            if left <= 0 || port > 65535 {
+              let mut m = lit("bind failed with errno ");
+              push_i64(&mut m, errno as i64);
+              push_lit(&mut m, ": ");
+              append(&mut m, &connect_error_text(NetError::Os(errno)));
+              notes.push(m);
+              notes.push(unbound_note(&target));
+              return Result<TcpStream, ConnectFailure>::Err(failed);
             }
+            let mut m = lit("Bind to local port ");
+            push_i64(&mut m, (port - 1) as i64);
+            push_lit(&mut m, " failed, trying next");
+            notes.push(m);
+          },
+          NetError::Cancelled() => {
+            return Result<TcpStream, ConnectFailure>::Err(failed);
+          },
+          _ => {
+            // The bind worked, and the connect did not.
+            notes.push(local_port_note(port));
+            return Result<TcpStream, ConnectFailure>::Err(failed);
           }
         }
       }
     }
   }
-  return Result<TcpStream, ConnectFailure>::Err(last);
+  return failed_before_socket(NetError::CannotBind(0));
 }
 
 /// `ip port P` for the address `ip:port`, as curl's `-v` writes it: an IPv6 address has no
@@ -271,6 +344,9 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
       if code == 0 {
         return lit("Success");
       }
+      if code == 2 {
+        return lit("No such file or directory");
+      }
       if code == 1 {
         return lit("Operation not permitted");
       }
@@ -282,6 +358,9 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
       }
       if code == 97 {
         return lit("Address family not supported by protocol");
+      }
+      if code == 98 {
+        return lit("Address already in use");
       }
       if code == 99 {
         return lit("Cannot assign requested address");
@@ -359,7 +438,13 @@ fn text_or_empty(got : Result<String, NetError>) -> Vec<u8> {
 
 /// The failure of curl for a TLS or socket error.
 fn failure_of(e : TlsError) -> Failure {
-  return fail_with(e.code, e.message);
+  if e.note.len() == 0 {
+    return fail_with(e.code, e.message);
+  }
+  let mut f = fail_with(e.code, clone_bytes(&e.message));
+  f.notes.push(e.message);
+  f.notes.push(e.note);
+  return f;
 }
 
 /// What the messages of a connect that failed name, as curl 8.23 does.
@@ -376,7 +461,7 @@ struct ConnNames {
 /// are for the messages. The connect, and each wait of the connection after it, give up at
 /// `deadline`, which `Instant::never()` turns off. The caller needs the network right.
 pub fn open_conn(network : &Network, address : &Vec<u8>, names : &ConnNames,
-deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
+deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
   let started = Instant::now();
   let mut target = String::new();
   match to_string(address) {
@@ -388,7 +473,7 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
         "URL rejected: Malformed input to a URL function"));
     }
   }
-  match connect_bound(network, &target, deadline, &options.bind) {
+  match connect_bound(network, &target, deadline, &options.bind, notes) {
     Result<TcpStream, ConnectFailure>::Ok(stream) => {
       if options.nodelay {
         set_nodelay(&stream);
@@ -408,6 +493,9 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
     },
     Result<TcpStream, ConnectFailure>::Err(failed) => {
       let tried = connect_note(&target, &failed);
+      if tried.len() > 0 {
+        notes.push(tried);
+      }
       match failed.error {
         NetError::CannotBind(errno) => {
           // libcurl tries another family of addresses, and there is none.
@@ -432,17 +520,32 @@ deadline : Instant, options : &SocketOptions) -> Result<Conn, Failure> {
         NetError::Refused() => {
           let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
           f.refused = true;
-          f.tried = tried;
           return Result<Conn, Failure>::Err(f);
         },
         _ => {
-          let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
-          f.tried = tried;
-          return Result<Conn, Failure>::Err(f);
+          return Result<Conn, Failure>::Err(fail_with(COULDNT_CONNECT,
+            connect_failure(names, &started)));
         }
       }
     }
   }
+}
+
+/// curl's lines of `-v` for a connect to the Unix-domain socket `shown` that failed with `e`,
+/// and then `message`, the failure.
+fn unix_connect_notes(shown : &Vec<u8>, e : NetError, message : &Vec<u8>) -> Vec<Vec<u8>> {
+  let text = connect_error_text(e);
+  let mut out = Vec<Vec<u8>>::new();
+  let mut first = lit_then("Immediate connect fail for ", shown);
+  push_lit(&mut first, ": ");
+  append(&mut first, &text);
+  out.push(first);
+  let mut second = lit_then("connect to ", shown);
+  push_lit(&mut second, " port 0 from  port 0 failed: ");
+  append(&mut second, &text);
+  out.push(second);
+  out.push(clone_bytes(message));
+  return out;
 }
 
 /// curl's failure when the host of `names` has no address. `address` is the name and the port.
@@ -474,11 +577,14 @@ pub fn open_unix_conn(network : &Network, path : &Vec<u8>, names : &ConnNames,
 deadline : Instant) -> Result<Conn, Failure> {
   let started = Instant::now();
   if path.len() > UNIX_PATH_MAX {
-    // curl's check, before it tries to connect.
+    // curl's check, before it tries to connect, in its lookup of the path.
     let mut m = lit("Unix socket path too long: '");
     append(&mut m, path);
     push_lit(&mut m, "'");
-    return Result<Conn, Failure>::Err(fail_with(COULDNT_RESOLVE_HOST, m));
+    let mut f = fail_with(COULDNT_RESOLVE_HOST, clone_bytes(&m));
+    f.notes.push(m);
+    f.notes.push(lit_then("Could not resolve: ", path));
+    return Result<Conn, Failure>::Err(f);
   }
   let text = to_string(path);
   let mut target = String::new();
@@ -504,14 +610,22 @@ deadline : Instant) -> Result<Conn, Failure> {
         NetError::Cancelled() => {
           return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
         },
-        NetError::Refused() => {
-          let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
-          f.refused = true;
-          return Result<Conn, Failure>::Err(f);
-        },
         _ => {
-          return Result<Conn, Failure>::Err(fail_with(COULDNT_CONNECT,
-            connect_failure(names, &started)));
+          // The connect of a Unix-domain socket fails at once, and curl's lines name the path
+          // as it keeps it, in at most 45 bytes, with no local end.
+          let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
+          match e {
+            NetError::Refused() => {
+              f.refused = true;
+            },
+            _ => {}
+          }
+          let mut shown = clone_bytes(path);
+          if shown.len() > 45 {
+            shown = range_of(&shown, 0, 45);
+          }
+          f.notes = unix_connect_notes(&shown, e, &f.message);
+          return Result<Conn, Failure>::Err(f);
         }
       }
     }

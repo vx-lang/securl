@@ -8,6 +8,8 @@
 // sees that. libcurl compares the settings in many places of `url_match_conn`, and most of its
 // advisories of 2026 are a connection reused although such a setting differed.
 import core::option;
+import core::time;
+import std::time;
 import std::vec;
 import sys::text;
 import securl::auth;
@@ -294,17 +296,60 @@ struct Pool {
   links : Vec<Link>,
   // curl's number for the next new connection, for `-v`.
   next_id : i32,
+  // When `prune_dead` last looked at the connections, if it did.
+  pruned : bool,
+  last_prune : Instant,
 }
 
 pub fn new_pool() -> Pool {
   return Pool {
     keys : Vec<ConnKey>::new(),
     links : Vec<Link>::new(),
-    next_id : 0
+    next_id : 0,
+    pruned : false,
+    last_prune : Instant::now()
   };
 }
 
+/// Whether the idle connection `link` still works.
+fn link_alive(link : &mut Link) -> bool {
+  if link.h2.started {
+    return h2_alive(&mut link.h2, &mut link.conn);
+  }
+  return link.conn.seems_alive();
+}
+
 impl Pool {
+  /// Close the connections that died while they waited, as libcurl's `cpool_prune_dead` does
+  /// before it looks for one: at the first look, and then at most once a second. With no line
+  /// of `-v`, as libcurl closes them for its own easy handle.
+  pub fn prune_dead(self : &mut Pool) -> void {
+    if self.pruned && self.last_prune.elapsed().as_millis() < 1000u64 {
+      return;
+    }
+    self.pruned = true;
+    self.last_prune = Instant::now();
+    let mut at = 0;
+    while at < self.links.len() {
+      if self.alive_at(at) {
+        at = at + 1;
+      } else {
+        let _dead = self.remove(at);
+      }
+    }
+  }
+
+  fn alive_at(self : &mut Pool, at : i32) -> bool {
+    let mut i = 0;
+    for link in self.links.iter_mut() {
+      if i == at {
+        return link_alive(link);
+      }
+      i = i + 1;
+    }
+    return false;
+  }
+
   /// The number for a new connection.
   pub fn new_id(self : &mut Pool) -> i32 {
     let id = self.next_id;

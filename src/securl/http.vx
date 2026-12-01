@@ -544,9 +544,11 @@ struct ResponseHead {
   length_overflow : bool,
   // The headers, without the status line, each without its line end. For `-w %header{}`.
   headers : Vec<Vec<u8>>,
-  // Not 0 when the head is bad: the exit code, with `error` as the message.
+  // Not 0 when the head is bad: the exit code, with `error` as the message. `error_quiet`
+  // says that libcurl gives the code with no message, so `-v` has no line for it.
   error_code : i32,
   error : Vec<u8>,
+  error_quiet : bool,
   // The request asked for transfer codings (`--tr-encoding`), so the Transfer-Encoding codings
   // other than chunked are decoded: they are in `transfer_codings`, joined with commas.
   // `transfer_count` counts them with chunked, for libcurl's limit of five.
@@ -577,6 +579,7 @@ pub fn empty_head() -> ResponseHead {
     headers : Vec<Vec<u8>>::new(),
     error_code : 0,
     error : Vec<u8>::new(),
+    error_quiet : false,
     tr_encoding : false,
     transfer_codings : Vec<u8>::new(),
     transfer_count : 0,
@@ -584,7 +587,7 @@ pub fn empty_head() -> ResponseHead {
   };
 }
 
-fn set_error(head : &mut ResponseHead, code : i32, message : Vec<u8>) -> void {
+pub fn set_error(head : &mut ResponseHead, code : i32, message : Vec<u8>) -> void {
   if head.error_code == 0 {
     head.error_code = code;
     head.error = message;

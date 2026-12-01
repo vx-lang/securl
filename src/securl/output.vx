@@ -520,6 +520,21 @@ impl Output {
     return result;
   }
 
+  /// libcurl's line when the transfer ends while a decoder of the body is inside its stream,
+  /// such as `Gzip stream ended before completion`, or empty. libcurl flushes its decoders in
+  /// order at the end of each transfer, and the first one that is not done says so.
+  pub fn unfinished_note(self : &Output) -> Vec<u8> {
+    for d in self.decoders.iter() {
+      match d.finish() {
+        Result<i32, Failure>::Ok(_n) => {},
+        Result<i32, Failure>::Err(f) => {
+          return f.message;
+        }
+      }
+    }
+    return Vec<u8>::new();
+  }
+
   /// `bytes` through the decoders of the body.
   fn decoded(self : &mut Output, bytes : &Vec<u8>) -> Result<Vec<u8>, Failure> {
     if self.unknown_encoding {

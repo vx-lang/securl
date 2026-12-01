@@ -304,6 +304,10 @@ struct AuthHeader {
   present : bool,
   origin : Origin,
   value : Vec<u8>,
+  // The method that libcurl's `output_auth_headers` picked, such as `Basic`, and the user, for
+  // the line of `-v`. Digest has one before it has a nonce, and so no header yet.
+  method : Vec<u8>,
+  user : Vec<u8>,
 
   invariant true,
 }
@@ -312,8 +316,28 @@ fn no_header(to : &Url) -> AuthHeader {
   return AuthHeader {
     present : false,
     origin : origin_of(to),
-    value : Vec<u8>::new()
+    value : Vec<u8>::new(),
+    method : Vec<u8>::new(),
+    user : Vec<u8>::new()
   };
+}
+
+/// curl's line of `-v` for the credentials of a request, as libcurl's
+/// `Curl_http_output_auth`: `Server auth using Basic with user 'joe'`, or `Proxy auth ...` for
+/// a proxy. Empty when no method was used.
+pub fn auth_note(h : &AuthHeader, proxy : bool) -> Vec<u8> {
+  if h.method.len() == 0 {
+    return Vec<u8>::new();
+  }
+  let mut m = lit("Server auth using ");
+  if proxy {
+    m = lit("Proxy auth using ");
+  }
+  append(&mut m, &h.method);
+  push_lit(&mut m, " with user '");
+  append(&mut m, &h.user);
+  push_lit(&mut m, "'");
+  return m;
 }
 
 /// Whether `h` is a header for a request to `to`.
@@ -940,6 +964,7 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>) -> AuthHeader {
   let mut used = false;
   if a.picked == AUTH_DIGEST {
     used = true;
+    header.method = lit("Digest");
     // A Digest state belongs to one server and one set of credentials.
     let origin = origin_text(to);
     let same_creds = same_bytes(&d.creds_user, &c.user)
@@ -965,6 +990,7 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>) -> AuthHeader {
     // `--oauth2-bearer`: the token, as libcurl's `http_output_bearer`.
     if !custom && c.bearer.len() > 0 {
       used = true;
+      header.method = lit("Bearer");
       header.present = true;
       header.value = lit_then("Bearer ", &c.bearer);
     }
@@ -973,12 +999,16 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>) -> AuthHeader {
   if a.picked == AUTH_BASIC {
     if !custom && has_user_or_password(c) {
       used = true;
+      header.method = lit("Basic");
       header.present = true;
       header.value = basic_value(c);
     }
     a.done = true;
   }
   a.multipass = used && !a.done;
+  if used {
+    header.user = clone_bytes(&c.user);
+  }
   return header;
 }
 

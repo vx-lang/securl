@@ -101,10 +101,20 @@ fn push_port(out : &mut Vec<u8>, port : i32) -> void {
 
 /// The failure of a lookup of the server, as curl 8.23 gives it: its resolver's message and exit
 /// code 6, not the "error 6 resolving SOCKS destination" of its SOCKS code.
+/// With `-v`, curl says it once for each family of addresses, and then names the port, as for a
+/// connect (`resolve_failure`).
 fn lookup_failure(req : &SocksRequest) -> Failure {
   let mut m = lit("Could not resolve host: ");
   append(&mut m, &req.host);
-  return fail_with(COULDNT_RESOLVE_HOST, m);
+  let mut f = fail_with(COULDNT_RESOLVE_HOST, clone_bytes(&m));
+  f.notes.push(clone_bytes(&m));
+  f.notes.push(m);
+  let mut last = lit("Could not resolve: ");
+  append(&mut last, &req.host);
+  push_lit(&mut last, ":");
+  push_i64(&mut last, req.port as i64);
+  f.notes.push(last);
+  return f;
 }
 
 /// Ask the SOCKS proxy at the other end of `c` for a connection to the server of `req`. When

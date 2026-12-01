@@ -1058,4 +1058,74 @@ check "reuse: none for a --local-port that the first did not have" 0 "$(two 1 1)
   -o /dev/null -w "$nc" "https://localhost:$https/" --next -k --local-port 45400-45499 \
   -o /dev/null -w "$nc" "https://localhost:$https/"
 
+# -v as in curl 8.23: the lines about credentials, cookies, SOCKS, the DNS cache, the bind, the
+# errors, and what becomes of the connection.
+# stderr_lacks NAME TEXT: the standard error of the last check does not hold TEXT.
+stderr_lacks() {
+  if grep -qF "$2" "$work/stderr"; then
+    echo "FAIL $1: '$2' in the standard error"
+    fail=1
+  else
+    echo "ok   $1"
+  fi
+}
+check "-v names the credentials of the server" 0 "" -sv -u a:b -o /dev/null \
+  "http://127.0.0.1:$http/"
+stderr_has "  with the user" "* Server auth using Basic with user 'a'"
+check "  and of a proxy" 0 "" -sv -U p:q -x "127.0.0.1:$proxy" -o /dev/null \
+  "http://127.0.0.1:$http/"
+stderr_has "  with its user" "* Proxy auth using Basic with user 'p'"
+stderr_has "  and the connection that stays is to the proxy" \
+  "* Connection #0 to host 127.0.0.1:$proxy left intact"
+check "-v says what the cookie engine did" 0 "" -sv -b "" -o /dev/null \
+  "http://127.0.0.1:$http/cookies-50-bad"
+stderr_has "  with a cookie that it drops" \
+  "* skipped cookie with bad tailmatch domain: elsewhere.example"
+if tr -d '\r' < "$work/stderr" | grep -A2 -m1 "skipped cookie" \
+   | grep -q "^< Set-Cookie: bad0=1"; then
+  echo "ok     before the header of the cookie"
+else
+  echo "FAIL   before the header of the cookie"
+  fail=1
+fi
+stderr_has "  and one that it takes" '* Added cookie ok="1" for domain 127.0.0.1, path /, expire 0'
+check "-v of a SOCKS4 proxy" 0 "" -sv --socks4 "127.0.0.1:$socks" -o /dev/null \
+  "http://localhost:$http/"
+stderr_has "  with the lookup of the server" "* Host localhost:$http was resolved."
+opened="^\* Opened SOCKS connection from 127\.0\.0\.1 port [0-9]+ to localhost port $http"
+stderr_matches "  and the connection that it opened" "$opened \(via 127\.0\.0\.1 port $socks\)"
+check "-v: an address in the DNS cache" 0 "" -sv -H "Connection: close" -o /dev/null -o /dev/null \
+  "http://127.0.0.1:$http/" "http://127.0.0.1:$http/"
+stderr_has "  is found there the second time" "* Hostname 127.0.0.1 was found in DNS cache"
+check "-v of --interface" 0 "" -sv --interface 127.0.0.1 -o /dev/null "http://127.0.0.1:$http/"
+stderr_has "  with the address of the interface" \
+  "* Name '127.0.0.1' family 2 resolved to '127.0.0.1' family 2"
+stderr_has "  and the port" "* Local port: 0"
+check "-v of a URL that libcurl refuses" 3 "" -sv -g "http://[1:2:3]:1/"
+stderr_has "  with its line" "* URL rejected: Bad IPv6 address"
+check "-v of a chunk size that does not fit" 56 "" -sv "http://127.0.0.1:$http/huge-chunk"
+stderr_has "  with the line of the chunked decoder" \
+  "* Illegal or missing hexadecimal sequence in chunked-encoding"
+check "-v of a gzip body cut short" 61 "" -sv --compressed -o /dev/null \
+  "http://127.0.0.1:$http/gzip-cut"
+stderr_has "  keeps the connection" "* Connection #0 to host 127.0.0.1:$http left intact"
+check "-v of six encodings" 61 "" -sv --compressed -o /dev/null "http://127.0.0.1:$http/six"
+stderr_lacks "  stops before their header" "< Content-Encoding"
+check "-v of a 416 to -C" 0 "416" -sv -C - -o "$work/part" -w '%{http_code}' \
+  "http://127.0.0.1:$http/ranged"
+stderr_has "  ignores its body" "* setting size while ignoring"
+stderr_has "  and keeps the connection" "* Connection #0 to host 127.0.0.1:$http left intact"
+check "-v of a Unix-domain socket that is not there" 7 "" -sv --unix-socket "$work/no-such.sock" \
+  "http://example.com/"
+stderr_has "  fails at once" "* Immediate connect fail for "
+echo "older" > "$work/jdir/named.txt"
+check "-J and a file that is there" 23 "" -sS -J -O --output-dir "$work/jdir" \
+  "http://127.0.0.1:$http/cd/file"
+stderr_has "  fail at the header, with curl's message" "client returned ERROR on write of 55 bytes"
+curl_env="COLUMNS=40"
+check "a message longer than the terminal" 2 "" -sS --cacert no-such-file.pem \
+  "https://localhost:$https/"
+curl_env=
+stderr_has "  is cut at a blank" "curl: provided to --cacert does not"
+
 exit $fail

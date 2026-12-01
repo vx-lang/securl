@@ -58,6 +58,9 @@ struct CookieJar {
   last_creation : i64,
   // The files are loaded, and the transfers run.
   running : bool,
+  // libcurl's line of `-v` about the last cookie of a response that `add_cookie` took or
+  // dropped, or empty.
+  note : Vec<u8>,
 }
 
 /// An empty jar. `enabled` turns the engine on.
@@ -66,7 +69,8 @@ pub fn new_jar(enabled : bool) -> CookieJar {
     enabled : enabled,
     cookies : Vec<Cookie>::new(),
     last_creation : 0i64,
-    running : false
+    running : false,
+    note : Vec<u8>::new()
   };
 }
 
@@ -355,8 +359,11 @@ fn scan_token(s : &Vec<u8>, at : i32, stop_at_equals : bool) -> Span {
 /// Read the value of a `Set-Cookie` header into `c` (libcurl's `parse_cookie_header`).
 /// `domain` and `path` are the defaults: the host and the path of the request, or empty for a
 /// header line in a cookie file. False when the cookie is dropped.
+///
+/// `jar.note` gets libcurl's line of `-v` for a cookie that it drops. `s` may end with its line
+/// end, which the note about a domain includes, as in libcurl.
 fn parse_header_cookie(c : &mut Cookie, s : &Vec<u8>, has_domain : bool, domain : &Vec<u8>,
-has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
+has_path : bool, path : &Vec<u8>, secure_origin : bool, jar : &mut CookieJar) -> bool {
   if s.len() > MAX_COOKIE_LINE {
     return false;
   }
@@ -374,12 +381,14 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
     let name_start = i;
     let n = scan_token(s, i, true);
     if n.bad {
+      jar.note = lit("invalid octets in name, cookie dropped");
       return false;
     }
     let name = range_of(s, name_start, n.last);
     i = n.end;
     let mut sep = false;
     let mut value = Vec<u8>::new();
+    let mut value_at = i;
     if i < s.len() && s.get(i) == 61u8 {
       i = i + 1;
       sep = true;
@@ -387,8 +396,10 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
         i = i + 1;
       }
       let value_start = i;
+      value_at = i;
       let v = scan_token(s, i, false);
       if v.bad {
+        jar.note = lit("invalid octets in value, cookie dropped");
         return false;
       }
       value = range_of(s, value_start, v.last);
@@ -396,9 +407,16 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
     }
     if !have_name {
       if !sep || name.len() == 0 {
+        jar.note = lit("invalid cookie, dropped");
         return false;
       }
       if name.len() + value.len() > MAX_NAME {
+        let mut m = lit("oversized cookie dropped, name/val ");
+        push_i64(&mut m, name.len() as i64);
+        push_lit(&mut m, " + ");
+        push_i64(&mut m, value.len() as i64);
+        push_lit(&mut m, " bytes");
+        jar.note = m;
         return false;
       }
       if starts_lit(&name, "__Secure-") {
@@ -417,6 +435,7 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
       } else {
         if eq_lit_nocase(&name, "secure") {
           if !secure_origin {
+            jar.note = lit("skipped cookie because not 'secure'");
             return false;
           }
           c.secure = true;
@@ -426,6 +445,7 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
               let mut v = clone_bytes(&value);
               if v.get(0) == 46u8 {
                 v = rest_from(&v, 1);
+                value_at = value_at + 1;
               }
               if bad_domain(&v) {
                 has_default_domain = true;
@@ -440,6 +460,9 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool) -> bool {
                 || (is_ip && same_bytes(&v, &default_domain))
                 || (!is_ip && tailmatch(&v, &default_domain));
               if !ok {
+                // libcurl prints the rest of the header from the domain, with its line end.
+                jar.note = lit("skipped cookie with bad tailmatch domain: ");
+                append(&mut jar.note, &range_of(s, value_at, s.len()));
                 return false;
               }
               attr_domain = v;
@@ -657,7 +680,7 @@ fn accept_cookie(jar : &CookieJar, co : &Cookie, flags : i32, live : bool) -> i3
           }
           if cllen <= co.path.len() && same_bytes(&range_of(&old.path, 0, cllen),
               &range_of(&co.path, 0, cllen)) {
-            return -2;
+            return -3;
           }
         }
       }
@@ -691,8 +714,9 @@ path : &Vec<u8>, flags : i32) -> bool {
   let mut c = empty_cookie();
   let secure_origin = (flags & COOKIE_SECURE) != 0;
   let mut ok = false;
+  jar.note = Vec<u8>::new();
   if (flags & COOKIE_HTTPHEADER) != 0 {
-    ok = parse_header_cookie(&mut c, line, has_host, host, has_host, path, secure_origin);
+    ok = parse_header_cookie(&mut c, line, has_host, host, has_host, path, secure_origin, jar);
   } else {
     ok = parse_netscape(&mut c, line, secure_origin, jar.running);
   }
@@ -719,6 +743,15 @@ path : &Vec<u8>, flags : i32) -> bool {
   }
   let live = jar.running;
   let replace = accept_cookie(jar, &c, flags, live);
+  if replace == -3 {
+    let mut m = lit("cookie '");
+    append(&mut m, &c.name);
+    push_lit(&mut m, "' for domain '");
+    append(&mut m, &c.domain);
+    push_lit(&mut m, "' dropped, would overlay an existing cookie");
+    jar.note = m;
+    return false;
+  }
   if replace == -2 {
     return false;
   }
@@ -740,6 +773,23 @@ path : &Vec<u8>, flags : i32) -> bool {
   } else {
     jar.last_creation = jar.last_creation + 1i64;
     c.creation = jar.last_creation;
+  }
+  if live {
+    // libcurl says so for a cookie of a response, not for one of a file.
+    let mut m = lit("Added cookie ");
+    if replace >= 0 {
+      m = lit("Replaced cookie ");
+    }
+    append(&mut m, &c.name);
+    push_lit(&mut m, "=\"");
+    append(&mut m, &c.value);
+    push_lit(&mut m, "\" for domain ");
+    append(&mut m, &c.domain);
+    push_lit(&mut m, ", path ");
+    append(&mut m, &c.path);
+    push_lit(&mut m, ", expire ");
+    push_i64(&mut m, c.expires);
+    jar.note = m;
   }
   jar.cookies.push(c);
   return true;

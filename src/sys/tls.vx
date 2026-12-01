@@ -200,12 +200,15 @@ const POLL_SLICE_MS : i32 = 20;
 struct TlsError {
   code : i32,
   message : Vec<u8>,
+  // A second message of libcurl for the same error, which `-v` shows after the first, or empty.
+  note : Vec<u8>,
 }
 
 fn tls_error(code : i32, message : Vec<u8>) -> TlsError {
   return TlsError {
     code : code,
-    message : message
+    message : message,
+    note : Vec<u8>::new()
   };
 }
 
@@ -1317,7 +1320,10 @@ fn read_failure(e : i32, r : i32) -> TlsError {
   if e == SSL_ERROR_SYSCALL && detail.len() == 0 {
     // No reason from OpenSSL: the socket failed, or (in OpenSSL before 3) it closed.
     if r < 0 {
-      return tls_error(CURLE_RECV_ERROR, lit("Recv failure: Connection reset by peer"));
+      // The socket's failure, and then libcurl's OpenSSL code says it again.
+      let mut e = tls_error(CURLE_RECV_ERROR, lit("Recv failure: Connection reset by peer"));
+      e.note = lit("OpenSSL SSL_read: Connection reset by peer, errno 104");
+      return e;
     }
     return tls_error(CURLE_RECV_ERROR, lit("Connection closed abruptly"));
   }

@@ -205,9 +205,11 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
   // exist.
   for cfg in groups.iter() {
     if !cfg.show_help && !cfg.show_version && !cfg.show_manual
-       && (!file_given_exists(&mut console, &root.files, &cfg.cacert, "cacert")
-         || !file_given_exists(&mut console, &root.files, &cfg.proxy_cacert, "proxy-cacert")
-         || !file_given_exists(&mut console, &root.files, &cfg.netrc_file, "netrc-file")) {
+       && (!file_given_exists(&mut console, &root.files, &cfg.cacert, "cacert", columns)
+         || !file_given_exists(&mut console, &root.files, &cfg.proxy_cacert, "proxy-cacert",
+           columns)
+         || !file_given_exists(&mut console, &root.files, &cfg.netrc_file, "netrc-file",
+           columns)) {
       return FAILED_INIT;
     }
   }
@@ -1455,17 +1457,18 @@ cfg : &Config, session : &mut Session) -> i32 {
 }
 
 /// Whether the file `name` of the option `--option` exists, when it is given. curl stops with
-/// its message when it does not.
-fn file_given_exists(console : &mut Console, files : &Files, name : &Vec<u8>, option : *const i8)
--> bool {
+/// its message when it does not, cut into lines that fit `columns` as curl's `errorf` does.
+fn file_given_exists(console : &mut Console, files : &Files, name : &Vec<u8>, option : *const i8,
+columns : i32) -> bool {
   if name.len() == 0 || file_exists(files, name) {
     return true;
   }
-  let mut m = lit("curl: The file '");
-  append(&mut m, name);
-  push_lit(&mut m, "' provided to --");
-  push_lit(&mut m, option);
-  push_lit(&mut m, " does not exist\ncurl: option --");
+  let mut text = lit_then("The file '", name);
+  push_lit(&mut text, "' provided to --");
+  push_lit(&mut text, option);
+  push_lit(&mut text, " does not exist");
+  let mut m = message_lines("curl: ", &text, columns);
+  push_lit(&mut m, "curl: option --");
   push_lit(&mut m, option);
   push_lit(&mut m, ": is badly used here\ncurl: try 'curl --help' for more information\n");
   console.to_stderr(&m);

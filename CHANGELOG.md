@@ -64,7 +64,14 @@
   curl.
 - **Cookies:** a cookie that the jar refuses does not count in the 50 of one response.
 - **`-v`:** curl's line `connect to A port P from B port Q failed: E` for each address that does
-  not connect, with Vx's new `TcpStream::try_connect`.
+  not connect, with Vx's new `TcpStream::try_connect`, and curl's lines for the bind of
+  `--interface` and `--local-port`, credentials, cookies, SOCKS, the DNS cache, the decoders,
+  and an error before a request, each where curl writes it.
+- **Errors as in curl:** a bad chunk size gives curl's message, a chunked body cut short gives
+  `transfer closed with outstanding read data remaining`, and `-J` with a file that is there
+  gives `client returned ERROR on write of N bytes`. A long message is cut to the terminal.
+- **Connections as in curl:** a 416 to `-C` and a gzip body cut short leave the connection
+  open, and a connection that died in the pool closes with no line, as curl's check does.
 - **HSTS without `--hsts`:** as in curl, which shares one HSTS cache between all the transfers
   of a run, a Strict-Transport-Security header over HTTPS holds for the rest of the run, also
   without `--hsts`.
