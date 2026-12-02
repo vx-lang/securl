@@ -3847,6 +3847,18 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       push_lit(&mut m, "\" not supported");
       return Result<i32, Failure>::Err(fail_with(UNSUPPORTED_PROTOCOL, m));
     }
+    // `--proto`, and after a redirect `--proto-redir` too, as libcurl's `findprotocol`.
+    let scheme_bit = protocol_bit(&u.scheme);
+    if (cfg.protocols & scheme_bit) == 0
+       || (redirects > 0 && (cfg.redir_protocols & scheme_bit) == 0) {
+      let mut m = lit("Protocol \"");
+      append(&mut m, &u.scheme);
+      push_lit(&mut m, "\" is disabled");
+      if redirects > 0 {
+        push_lit(&mut m, " (in redirect)");
+      }
+      return Result<i32, Failure>::Err(fail_with(UNSUPPORTED_PROTOCOL, m));
+    }
     // A custom Host header goes only to the first host, with the same port and scheme.
     let same_host = eq_nocase(&u.host, &first_host) && u.port == first_port
       && eq_nocase(&u.scheme, &first_scheme);
@@ -3911,6 +3923,11 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       return Result<i32, Failure>::Err(fail_with(TOO_MANY_REDIRECTS, m));
     }
     let next = resolve_location(&u, &hop.location)?;
+    // libcurl parses the target with the schemes that it has.
+    if protocol_bit(&next.scheme) == 0 {
+      return Result<i32, Failure>::Err(fail_lit(UNSUPPORTED_PROTOCOL,
+        "The redirect target URL could not be parsed: Unsupported URL scheme"));
+    }
     let next_text = url_text(&next);
     if cfg.verbose {
       let mut m = lit("Issue another request to this URL: '");

@@ -18,7 +18,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--netrc-optional` `--netrc-file` `--variable` and `--expand-` before any option with a value, `--follow` `--post301` `--post302`
 `--post303` `--request-target` `--url-query` `--fail-early` `--disallow-username-in-url`
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
-`--ignore-content-length` `--proto-default` `-4` `-6` `--out-null` `--skip-existing` `--clobber`
+`--ignore-content-length` `--proto-default` `--proto` `--proto-redir` `-4` `-6` `--out-null`
+`--skip-existing` `--clobber`
 `--no-clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
 `--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `-#` `--no-progress-meter` `--styled-output`
@@ -67,6 +68,8 @@ does not have).
   and 5h, also over a Unix-domain socket. `--preproxy` is a SOCKS proxy before the HTTP proxy.
 - **`--interface`:** an interface, a host name or an address, as in curl. securl binds the
   socket to the interface, and where the system does not allow that, an address of it.
+- **`--proto` and `--proto-redir`:** as in a curl built with only HTTP and HTTPS: another
+  protocol name is an error, and a redirect to another scheme cannot be parsed.
 - **`localhost`:** securl connects to the addresses that the system gives the name. curl
   always tries `::1` first.
 

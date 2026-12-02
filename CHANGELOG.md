@@ -101,6 +101,9 @@
   `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
 - **`--speed-limit` and `--speed-time`:** a transfer slower than the limit for the whole time
   stops, with curl's message and exit 28.
+- **`--proto` and `--proto-redir`:** limit the protocols of the URLs and of the redirects, with
+  curl's messages. A redirect to a scheme that securl does not have now fails as in curl:
+  "The redirect target URL could not be parsed".
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

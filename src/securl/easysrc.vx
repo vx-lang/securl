@@ -758,6 +758,12 @@ forms : &Vec<FormPart>) -> bool {
   set_ptr(src, "CURLOPT_STDERR", false);
   set_slist(src, "CURLOPT_RESOLVE", &cfg.resolve);
   set_slist(src, "CURLOPT_CONNECT_TO", &cfg.connect_to);
+  if cfg.has_proto {
+    set_str(src, "CURLOPT_PROTOCOLS_STR", &protocols_text(cfg.protocols));
+  }
+  if cfg.has_proto_redir {
+    set_str(src, "CURLOPT_REDIR_PROTOCOLS_STR", &protocols_text(cfg.redir_protocols));
+  }
   if cfg.has_unix_socket {
     set_str(src, "CURLOPT_UNIX_SOCKET_PATH", &cfg.unix_socket);
   }

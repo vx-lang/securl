@@ -287,6 +287,12 @@ struct Config {
   // `--ignore-content-length`: the body goes to the end of the connection.
   ignore_content_length : bool,
   // `--proto-default`: the scheme of a URL that has none, instead of the one curl guesses.
+  // `--proto` and `--proto-redir`: the protocols that the URLs may use, and those that a
+  // redirect may go to, as bits of PROTO_HTTP and PROTO_HTTPS. Both are all when not given.
+  has_proto : bool,
+  protocols : i32,
+  has_proto_redir : bool,
+  redir_protocols : i32,
   has_proto_default : bool,
   proto_default : Vec<u8>,
   // The HTTP version that `--http1.0`, `--http1.1`, `--http2` or `--http2-prior-knowledge`
@@ -488,6 +494,10 @@ pub fn default_config() -> Config {
     clobber : CLOBBER_DEFAULT,
     expect100_ms : 1000i64,
     ignore_content_length : false,
+    has_proto : false,
+    protocols : PROTO_ALL,
+    has_proto_redir : false,
+    redir_protocols : PROTO_ALL,
     has_proto_default : false,
     proto_default : Vec<u8>::new(),
     http_version : 0,
@@ -683,6 +693,13 @@ const OPT_HAPROXY_PROTOCOL : i32 = 154;
 const OPT_HAPROXY_CLIENTIP : i32 = 155;
 const OPT_SPEED_LIMIT : i32 = 157;
 const OPT_SPEED_TIME : i32 = 158;
+const OPT_PROTO : i32 = 159;
+const OPT_PROTO_REDIR : i32 = 160;
+
+// The protocols of `--proto` and `--proto-redir`: the ones that securl has.
+const PROTO_HTTP : i32 = 1;
+const PROTO_HTTPS : i32 = 2;
+const PROTO_ALL : i32 = 3;
 const OPT_STYLED_OUTPUT : i32 = 156;
 const OPT_REMOTE_TIME : i32 = 145;
 const OPT_CREATE_DIRS : i32 = 146;
@@ -852,6 +869,8 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "expect100-timeout") { return OPT_EXPECT100_TIMEOUT; }
   if eq_lit(name, "ignore-content-length") { return OPT_IGNORE_CONTENT_LENGTH; }
   if eq_lit(name, "proto-default") { return OPT_PROTO_DEFAULT; }
+  if eq_lit(name, "proto") { return OPT_PROTO; }
+  if eq_lit(name, "proto-redir") { return OPT_PROTO_REDIR; }
   return OPT_UNKNOWN;
 }
 
@@ -927,7 +946,7 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_TLS_MAX || id == OPT_PROXY_SERVICE_NAME || id == OPT_SERVICE_NAME
     || id == OPT_PREPROXY || id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST
     || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP
-    || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME;
+    || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -937,6 +956,110 @@ fn takes_file(id : i32) -> bool {
     || id == OPT_PROXY_CAPATH || id == OPT_TRACE || id == OPT_TRACE_ASCII
     || id == OPT_UNIX_SOCKET || id == OPT_UPLOAD_FILE || id == OPT_STDERR
     || id == OPT_ETAG_SAVE || id == OPT_ETAG_COMPARE || id == OPT_NETRC_FILE;
+}
+
+/// The bit of the protocol `name` among those that securl has, as curl's `proto_token` finds
+/// it in any case, or 0.
+pub fn protocol_bit(name : &Vec<u8>) -> i32 {
+  if eq_lit_nocase(name, "http") {
+    return PROTO_HTTP;
+  }
+  if eq_lit_nocase(name, "https") {
+    return PROTO_HTTPS;
+  }
+  return 0;
+}
+
+/// The protocols of `bits`, as libcurl's `CURLOPT_PROTOCOLS_STR` names them: in alphabetic
+/// order, with commas.
+pub fn protocols_text(bits : i32) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  if (bits & PROTO_HTTP) != 0 {
+    push_lit(&mut out, "http");
+  }
+  if (bits & PROTO_HTTPS) != 0 {
+    if out.len() > 0 {
+      push_lit(&mut out, ",");
+    }
+    push_lit(&mut out, "https");
+  }
+  return out;
+}
+
+/// The value of `--proto` or `--proto-redir`, as curl's `proto2num` reads it: from all the
+/// protocols, each word of the list, with commas between, allows (`+` or none), denies (`-`)
+/// or sets (`=`) a protocol, or `all` of them. A protocol that securl does not have is an error,
+/// with curl's `errorf` line unless `quiet`, and so is a list that leaves none.
+fn parse_protocols(value : &Vec<u8>, shown : &Vec<u8>, quiet : bool) -> Result<i32, Failure> {
+  let mut bits = PROTO_ALL;
+  let mut at = 0;
+  while at < value.len() {
+    let comma = find_byte(value, 44u8, at);
+    if comma == at {
+      at = at + 1;
+      continue;
+    }
+    let mut end = value.len();
+    if comma >= 0 {
+      end = comma;
+    }
+    // 0 allows, 1 denies, 2 sets.
+    let mut action = 0;
+    let modifier = value.get(at);
+    if modifier == 61u8 {
+      action = 2;
+      at = at + 1;
+    } else if modifier == 45u8 {
+      action = 1;
+      at = at + 1;
+    } else if modifier == 43u8 {
+      at = at + 1;
+    }
+    let word = range_of(value, at, end);
+    if eq_lit_nocase(&word, "all") {
+      if action == 1 {
+        bits = 0;
+      } else {
+        bits = PROTO_ALL;
+      }
+    } else {
+      let bit = protocol_bit(&word);
+      if bit == 0 {
+        // curl copies the word into a buffer of 32 bytes for its message.
+        let mut m = Vec<u8>::new();
+        if !quiet {
+          m = lit("unrecognized protocol '");
+          if word.len() > 31 {
+            append(&mut m, &range_of(&word, 0, 31));
+          } else {
+            append(&mut m, &word);
+          }
+          push_lit(&mut m, "'\ncurl: ");
+        }
+        push_lit(&mut m, "option ");
+        append(&mut m, shown);
+        push_lit(&mut m, ": is badly used here");
+        return Result<i32, Failure>::Err(fail_with(FAILED_INIT, m));
+      }
+      if action == 1 {
+        if (bits & bit) != 0 {
+          bits = bits - bit;
+        }
+      } else if action == 2 {
+        bits = bit;
+      } else {
+        bits = bits | bit;
+      }
+    }
+    if comma < 0 {
+      break;
+    }
+    at = comma + 1;
+  }
+  if bits == 0 {
+    return Result<i32, Failure>::Err(option_error(shown, "is badly used here"));
+  }
+  return Result<i32, Failure>::Ok(bits);
 }
 
 /// A time in seconds, such as `2` or `2.5`, as milliseconds. None when it is not a number.
@@ -1415,6 +1538,16 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_HEADER {
     cfg.headers.push(clone_bytes(value));
+    return done();
+  }
+  if id == OPT_PROTO {
+    cfg.protocols = parse_protocols(value, shown, cfg.silent && !cfg.show_error)?;
+    cfg.has_proto = true;
+    return done();
+  }
+  if id == OPT_PROTO_REDIR {
+    cfg.redir_protocols = parse_protocols(value, shown, cfg.silent && !cfg.show_error)?;
+    cfg.has_proto_redir = true;
     return done();
   }
   if id == OPT_PROTO_DEFAULT {

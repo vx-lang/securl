@@ -115,6 +115,35 @@ check "1 MiB in chunks" 0 "200 1048576" \
   "https://localhost:$https/big"
 check "redirect from http to https" 0 "hello over tls" \
   -sSL --cacert "$certs/ca.pem" "http://localhost:$http/to-https"
+# --proto and --proto-redir: the protocols that the URLs and the redirects may use, as in curl.
+check "--proto refuses a protocol" 1 "" -sS --proto =https "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" 'curl: (1) Protocol "http" is disabled'
+check "  and allows the others" 0 "hello over tls" -sS --proto -all,https \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+check "  and holds for a redirect" 1 "" -sSL --proto =http "http://localhost:$http/to-https"
+stderr_has "  with curl's message" 'curl: (1) Protocol "https" is disabled (in redirect)'
+check "--proto-redir allows a redirect to https" 0 "hello over tls" -sSL --proto-redir =https \
+  --cacert "$certs/ca.pem" "http://localhost:$http/to-https"
+check "  and refuses one to http" 1 "" -sSL --proto-redir =https \
+  "http://127.0.0.1:$http/to?http://127.0.0.1:$http/"
+stderr_has "  with curl's message" 'curl: (1) Protocol "http" is disabled (in redirect)'
+check "  and a protocol it does not know" 2 "" -sS --proto-redir +nope "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: unrecognized protocol 'nope'"
+stderr_has "  and its second line" "curl: option --proto-redir: is badly used here"
+check "  and a list of none" 2 "" -sS --proto -all "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: option --proto: is badly used here"
+# shellcheck disable=SC2086
+got=$(env $curl_env "$curl" -s --proto =https --proto-redir -all,+https --libcurl - -o /dev/null \
+  "http://127.0.0.1:$http/" | grep -o 'PROTOCOLS_STR, "[a-z,]*"' | tr '\n' ' ')
+if [ "$got" = 'PROTOCOLS_STR, "https" PROTOCOLS_STR, "https" ' ]; then
+  echo "ok     and --libcurl"
+else
+  echo "FAIL   and --libcurl: '$got'"
+  fail=1
+fi
+check "a redirect to a scheme that is not there" 1 "" -sSL "http://127.0.0.1:$http/to?foo://x/"
+stderr_has "  with curl's message" \
+  "curl: (1) The redirect target URL could not be parsed: Unsupported URL scheme"
 check "https through a CONNECT proxy" 0 "hello over tls" \
   -sS --cacert "$certs/ca.pem" -x "127.0.0.1:$proxy" "https://localhost:$https/"
 if grep -q "^CONNECT localhost:$https HTTP/1.1\$" "$work/proxy.log"; then
