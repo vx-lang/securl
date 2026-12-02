@@ -36,13 +36,13 @@ ipv4 ipv6 out-null skip-existing clobber rate trace-config libcurl
 tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 tls-max proxy-tlsv1 proxy-service-name
 socks5-gssapi-service service-name preproxy parallel parallel-immediate parallel-max
 parallel-max-host remote-time create-dirs interface local-port haproxy-protocol haproxy-clientip
-styled-output
+styled-output speed-limit speed-time
 """.split())
-SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn461ZR")
+SUPPORTED_SHORT = set("AbcdDeFHjmorTuwXxU0fGiIkLOqsSvVhg#NpE:KCMJzn461ZRYy")
 # The `--no-` forms of supported options that securl refuses: none now.
 UNSUPPORTED_NEGATIONS = set()
 # The short options that take a value: the rest of the word is that value.
-SHORT_WITH_VALUE = set("AbcdDeFHmorTuwXxUEKCz")
+SHORT_WITH_VALUE = set("AbcdDeFHmorTuwXxUEKCzYy")
 
 
 def http_tests(data):

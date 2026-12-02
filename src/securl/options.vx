@@ -170,6 +170,10 @@ struct Config {
   // `--keepalive-cnt`: the probes with no answer before the connection is dropped, or 0 for
   // the 9 of libcurl.
   keepalive_cnt : i64,
+  // `--speed-limit` and `--speed-time`: a transfer slower than this many bytes per second for
+  // this many seconds stops, as in curl. 0 and 0 when not given.
+  speed_limit : i64,
+  speed_time : i64,
   // `--compressed`: ask for gzip and deflate, and decode them.
   compressed : bool,
   // `--tr-encoding`: ask for gzip as a transfer coding, and decode the transfer codings.
@@ -419,6 +423,8 @@ pub fn default_config() -> Config {
     keepalive : true,
     keepalive_time : 0i64,
     keepalive_cnt : 0i64,
+    speed_limit : 0i64,
+    speed_time : 0i64,
     compressed : false,
     tr_encoding : false,
     proxytunnel : false,
@@ -675,6 +681,8 @@ const OPT_INTERFACE : i32 = 152;
 const OPT_LOCAL_PORT : i32 = 153;
 const OPT_HAPROXY_PROTOCOL : i32 = 154;
 const OPT_HAPROXY_CLIENTIP : i32 = 155;
+const OPT_SPEED_LIMIT : i32 = 157;
+const OPT_SPEED_TIME : i32 = 158;
 const OPT_STYLED_OUTPUT : i32 = 156;
 const OPT_REMOTE_TIME : i32 = 145;
 const OPT_CREATE_DIRS : i32 = 146;
@@ -837,6 +845,8 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "local-port") { return OPT_LOCAL_PORT; }
   if eq_lit(name, "haproxy-protocol") { return OPT_HAPROXY_PROTOCOL; }
   if eq_lit(name, "haproxy-clientip") { return OPT_HAPROXY_CLIENTIP; }
+  if eq_lit(name, "speed-limit") { return OPT_SPEED_LIMIT; }
+  if eq_lit(name, "speed-time") { return OPT_SPEED_TIME; }
   if eq_lit(name, "remote-time") { return OPT_REMOTE_TIME; }
   if eq_lit(name, "create-dirs") { return OPT_CREATE_DIRS; }
   if eq_lit(name, "expect100-timeout") { return OPT_EXPECT100_TIMEOUT; }
@@ -896,6 +906,8 @@ fn short_option(letter : u8) -> i32 {
   if letter == 122u8 { return OPT_TIME_COND; }      // z
   if letter == 110u8 { return OPT_NETRC; }          // n
   if letter == 90u8 { return OPT_PARALLEL; }        // Z
+  if letter == 89u8 { return OPT_SPEED_LIMIT; }     // Y
+  if letter == 121u8 { return OPT_SPEED_TIME; }     // y
   return OPT_UNKNOWN;
 }
 
@@ -914,7 +926,8 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_PROTO_DEFAULT || id == OPT_RATE || id == OPT_TRACE_CONFIG || id == OPT_LIBCURL
     || id == OPT_TLS_MAX || id == OPT_PROXY_SERVICE_NAME || id == OPT_SERVICE_NAME
     || id == OPT_PREPROXY || id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST
-    || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP;
+    || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP
+    || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -1913,6 +1926,21 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_KEEPALIVE_CNT {
     cfg.keepalive_cnt = unsigned_arg(value, shown)?;
+    return done();
+  }
+  // As curl: either option alone gives the other its default, a second or 1 byte per second.
+  if id == OPT_SPEED_LIMIT {
+    cfg.speed_limit = unsigned_arg(value, shown)?;
+    if cfg.speed_time == 0i64 {
+      cfg.speed_time = 30i64;
+    }
+    return done();
+  }
+  if id == OPT_SPEED_TIME {
+    cfg.speed_time = unsigned_arg(value, shown)?;
+    if cfg.speed_limit == 0i64 {
+      cfg.speed_limit = 1i64;
+    }
     return done();
   }
   if id == OPT_FAIL {

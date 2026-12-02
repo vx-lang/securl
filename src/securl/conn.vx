@@ -15,6 +15,7 @@ import sys::tls;
 import securl::address;
 import securl::bytes;
 import securl::failure;
+import securl::progress;
 
 // A read takes at most this much, as the buffer that curl's tool sets (CURLOPT_BUFFERSIZE).
 const READ_BUFFER_SIZE : i32 = 102400;
@@ -32,6 +33,11 @@ struct Conn {
   closed : bool,
   // Each wait gives up at this time.
   deadline : Instant,
+  // The time that the wait of a read gives up at now: `deadline`, or earlier in
+  // `wait_readable`.
+  wait_until : Instant,
+  // `--speed-limit` and `--speed-time`.
+  speed : SpeedCheck,
   // `--limit-rate`, for the bytes that arrive and for those that go.
   recv_limit : RateLimit,
   send_limit : RateLimit,
@@ -57,6 +63,37 @@ struct RateLimit {
   // When the limit started, and how many bytes went since.
   started : Instant,
   count : i64,
+}
+
+/// curl's `--speed-limit` and `--speed-time`, as libcurl's `pgrs_speedcheck`: a transfer whose
+/// current speed stays under `limit` bytes per second for `seconds` fails. While a read waits,
+/// it wakes each second for the check, as libcurl's timer does.
+struct SpeedCheck {
+  // Bytes per second, or 0 for no check.
+  limit : i64,
+  seconds : i64,
+  // When the request started, and the bytes of its bodies so far, as the caller counts them.
+  started : Instant,
+  bytes : i64,
+  records : SpeedRecords,
+  // The speed is under the limit since `slow_since`.
+  slow : bool,
+  slow_since : Instant,
+  // When a read that waits wakes for the next check.
+  next_check : Instant,
+}
+
+fn no_speed_check() -> SpeedCheck {
+  return SpeedCheck {
+    limit : 0i64,
+    seconds : 0i64,
+    started : Instant::now(),
+    bytes : 0i64,
+    records : new_speed_records(),
+    slow : false,
+    slow_since : Instant::now(),
+    next_check : Instant::never()
+  };
 }
 
 fn no_limit() -> RateLimit {
@@ -1042,6 +1079,8 @@ fn conn_of(net : NetStream, deadline : Instant) -> Conn {
     end : 0,
     closed : false,
     deadline : deadline,
+    wait_until : deadline,
+    speed : no_speed_check(),
     recv_limit : no_limit(),
     send_limit : no_limit(),
     id : 0,
@@ -1118,8 +1157,10 @@ impl Conn {
     if wait < 1i64 {
       wait = 1i64;
     }
-    self.stream.set_deadline(deadline_after(Duration::from_millis(wait as u64)));
+    self.wait_until = deadline_after(Duration::from_millis(wait as u64));
+    self.stream.set_deadline(self.wait_until);
     let result = self.fill();
+    self.wait_until = self.deadline;
     self.stream.set_deadline(self.deadline);
     match result {
       Result<bool, Failure>::Ok(_more) => {
@@ -1140,6 +1181,7 @@ impl Conn {
     assert(self.start == self.end, "renew with bytes in the read buffer");
     self.recv_limit = no_limit();
     self.send_limit = no_limit();
+    self.speed = no_speed_check();
     if self.buffer.len() < READ_BUFFER_SIZE {
       self.buffer = full_buffer();
       self.start = 0;
@@ -1150,7 +1192,58 @@ impl Conn {
   /// Make each wait of the connection from now on give up at `at`.
   pub fn set_deadline(self : &mut Conn, at : Instant) -> void {
     self.deadline = at;
+    self.wait_until = at;
     self.stream.set_deadline(at);
+  }
+
+  /// Check the speed of the request that starts, as curl's `--speed-limit` and `--speed-time`
+  /// do: `limit` bytes per second for `seconds`, or no check when either is 0. The check counts
+  /// the bytes that `count_speed` gives.
+  pub fn check_speed(self : &mut Conn, limit : i64, seconds : i64) -> void {
+    self.speed = no_speed_check();
+    if limit <= 0i64 || seconds <= 0i64 {
+      return;
+    }
+    self.speed.limit = limit;
+    self.speed.seconds = seconds;
+    // libcurl checks as the request goes, before any byte of the response.
+    let _first = self.speed_check();
+  }
+
+  /// The bytes of the bodies of the request so far, both ways, for `check_speed`.
+  pub fn count_speed(self : &mut Conn, bytes : i64) -> void {
+    self.speed.bytes = bytes;
+  }
+
+  /// libcurl's `pgrs_speedcheck`: fail when the speed was under the limit for the whole time.
+  fn speed_check(self : &mut Conn) -> Result<i32, Failure> {
+    if self.speed.limit <= 0i64 {
+      return Result<i32, Failure>::Ok(0);
+    }
+    let elapsed = self.speed.started.elapsed().as_micros() as i64;
+    let average = both_speeds(self.speed.bytes, 0i64, elapsed);
+    let _taken = self.speed.records.take(elapsed, self.speed.bytes, average, false);
+    let current = self.speed.records.current();
+    if current >= 0i64 {
+      if current < self.speed.limit {
+        if !self.speed.slow {
+          self.speed.slow = true;
+          self.speed.slow_since = Instant::now();
+        } else if (self.speed.slow_since.elapsed().as_millis() as i64)
+          >= self.speed.seconds * 1000i64 {
+          let mut m = lit("Operation too slow. Less than ");
+          push_i64(&mut m, self.speed.limit);
+          push_lit(&mut m, " bytes/sec transferred the last ");
+          push_i64(&mut m, self.speed.seconds);
+          push_lit(&mut m, " seconds");
+          return Result<i32, Failure>::Err(fail_with(OPERATION_TIMEDOUT, m));
+        }
+      } else {
+        self.speed.slow = false;
+      }
+    }
+    self.speed.next_check = deadline_after(Duration::from_millis(1000u64));
+    return Result<i32, Failure>::Ok(0);
   }
 
   /// Limit the bytes that arrive and those that go to `rate` bytes per second from now on, as
@@ -1251,19 +1344,36 @@ impl Conn {
     if self.closed {
       return Result<bool, Failure>::Ok(false);
     }
-    match self.stream.read(&mut self.buffer) {
-      Result<u64, TlsError>::Ok(n) => {
-        if n == 0u64 {
-          self.closed = true;
-          return Result<bool, Failure>::Ok(false);
+    loop {
+      // Under `--speed-limit`, the wait wakes for the check each second.
+      let wakes = self.speed.limit > 0i64 && self.speed.next_check < self.wait_until;
+      if wakes {
+        self.stream.set_deadline(self.speed.next_check);
+      }
+      let result = self.stream.read(&mut self.buffer);
+      if wakes {
+        self.stream.set_deadline(self.wait_until);
+      }
+      match result {
+        Result<u64, TlsError>::Ok(n) => {
+          if n == 0u64 {
+            self.closed = true;
+            return Result<bool, Failure>::Ok(false);
+          }
+          self.start = 0;
+          self.end = n as i32;
+          pace(&mut self.recv_limit, n as i64, self.deadline);
+          let _checked = self.speed_check()?;
+          return Result<bool, Failure>::Ok(true);
+        },
+        Result<u64, TlsError>::Err(e) => {
+          if wakes && e.code == OPERATION_TIMEDOUT && !cancelled()
+             && !past_deadline(self.wait_until) {
+            let _checked = self.speed_check()?;
+            continue;
+          }
+          return Result<bool, Failure>::Err(failure_of(e));
         }
-        self.start = 0;
-        self.end = n as i32;
-        pace(&mut self.recv_limit, n as i64, self.deadline);
-        return Result<bool, Failure>::Ok(true);
-      },
-      Result<u64, TlsError>::Err(e) => {
-        return Result<bool, Failure>::Err(failure_of(e));
       }
     }
   }

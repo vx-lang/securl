@@ -99,6 +99,8 @@
   `--clobber`.
 - **Build:** Vx at commit 951e5eb, built by `tools/build-vx.sh`, as no Vx release has its new
   `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
+- **`--speed-limit` and `--speed-time`:** a transfer slower than the limit for the whole time
+  stops, with curl's message and exit 28.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

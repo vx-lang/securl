@@ -704,11 +704,8 @@ struct ProgressMeter {
   ul_now : i64,
   ul_total : i64,
   ul_known : bool,
-  // The current speed, from the bytes and the times of the last 6 records, a second apart.
-  records : i32,
-  record_bytes : Vec<i64>,
-  record_us : Vec<i64>,
-  current_speed : i64,
+  // The current speed.
+  speed : SpeedRecords,
   // When the last line went, or -1 when the next one must go.
   lastshow_us : i64,
 }
@@ -716,10 +713,109 @@ struct ProgressMeter {
 // libcurl's CURL_SPEED_RECORDS: 5 seconds of records, and one more.
 const SPEED_RECORDS : i32 = 6;
 
+/// The current speed of a transfer, as libcurl's `progress_calc` works it out: from the bytes
+/// and the times of the last 6 records, which it takes at most once a second. The progress
+/// meter shows it, and `--speed-limit` checks it.
+struct SpeedRecords {
+  count : i32,
+  bytes : Vec<i64>,
+  us : Vec<i64>,
+  current : i64,
+}
+
+/// Records with none taken yet.
+pub fn new_speed_records() -> SpeedRecords {
+  let mut r = SpeedRecords {
+    count : 0,
+    bytes : Vec<i64>::new(),
+    us : Vec<i64>::new(),
+    current : 0i64
+  };
+  let mut i = 0;
+  while i < SPEED_RECORDS {
+    r.bytes.push(0i64);
+    r.us.push(0i64);
+    i = i + 1;
+  }
+  return r;
+}
+
+/// The average speed of `dl` and `ul` bytes in `us` microseconds, as libcurl adds them.
+pub fn both_speeds(dl : i64, ul : i64, us : i64) -> i64 {
+  return add_capped(average_speed(dl, us), average_speed(ul, us));
+}
+
+impl SpeedRecords {
+  /// Forget the records, as libcurl does for each request.
+  pub fn reset(self : &mut SpeedRecords) -> void {
+    self.count = 0;
+    self.current = 0i64;
+  }
+
+  /// Whether no record is taken yet.
+  pub fn is_empty(self : &SpeedRecords) -> bool {
+    return self.count == 0;
+  }
+
+  /// The current speed in bytes per second.
+  pub fn current(self : &SpeedRecords) -> i64 {
+    return self.current;
+  }
+
+  /// Take the `bytes` so far, `elapsed` microseconds after the start: the first record, one a
+  /// second after the last, or with `done` one in the place of the last when there is no speed
+  /// yet. The first record makes `average` the current speed. Gives whether the current speed
+  /// was worked out again; it is not when less than a second passed and the request goes on.
+  pub fn take(self : &mut SpeedRecords, elapsed : i64, bytes : i64, average : i64, done : bool)
+  -> bool {
+    if self.count == 0 {
+      self.bytes.set(0, bytes);
+      self.us.set(0, elapsed);
+      self.count = 1;
+      self.current = average;
+      return true;
+    }
+    let next = self.count % SPEED_RECORDS;
+    let mut latest = SPEED_RECORDS - 1;
+    if next > 0 {
+      latest = next - 1;
+    }
+    if elapsed - self.us.get(latest) >= 1000000i64 {
+      self.count = self.count + 1;
+      latest = next;
+      self.bytes.set(latest, bytes);
+      self.us.set(latest, elapsed);
+    } else if done {
+      // A request that ends keeps the speed it had, unless it had none.
+      if self.current == 0i64 {
+        self.bytes.set(latest, bytes);
+        self.us.set(latest, elapsed);
+      }
+    } else {
+      return false;
+    }
+    let mut oldest = 0;
+    if self.count >= SPEED_RECORDS {
+      oldest = (latest + 1) % SPEED_RECORDS;
+    }
+    let amount = self.bytes.get(latest) - self.bytes.get(oldest);
+    let mut duration = self.us.get(latest) - self.us.get(oldest);
+    if duration <= 0i64 {
+      duration = 1i64;
+    }
+    if amount > BAR_OFFT_MAX / 1000000i64 {
+      self.current = ((amount as f64) * 1000000.0 / (duration as f64)) as i64;
+    } else {
+      self.current = amount * 1000000i64 / duration;
+    }
+    return true;
+  }
+}
+
 /// No progress meter: `-s`, `--no-progress-meter`, `-#`, `--parallel`, or output to a
 /// terminal.
 pub fn hidden_meter() -> ProgressMeter {
-  let mut m = ProgressMeter {
+  return ProgressMeter {
     shown : false,
     header : false,
     resume_from : 0i64,
@@ -732,19 +828,9 @@ pub fn hidden_meter() -> ProgressMeter {
     ul_now : 0i64,
     ul_total : 0i64,
     ul_known : false,
-    records : 0,
-    record_bytes : Vec<i64>::new(),
-    record_us : Vec<i64>::new(),
-    current_speed : 0i64,
+    speed : new_speed_records(),
     lastshow_us : 0i64
   };
-  let mut i = 0;
-  while i < SPEED_RECORDS {
-    m.record_bytes.push(0i64);
-    m.record_us.push(0i64);
-    i = i + 1;
-  }
-  return m;
 }
 
 /// The progress meter of the transfer of a URL, which goes on from the byte `resume_from`.
@@ -887,8 +973,7 @@ impl ProgressMeter {
     self.ul_now = 0i64;
     self.ul_total = 0i64;
     self.ul_known = false;
-    self.records = 0;
-    self.current_speed = 0i64;
+    self.speed.reset();
   }
 
   /// The connection of the request is up: the first line, and the head before it once.
@@ -951,47 +1036,14 @@ impl ProgressMeter {
     let elapsed = self.start.elapsed().as_micros() as i64;
     self.spent_us = elapsed;
     let bytes = add_capped(self.dl_now, self.ul_now);
-    if self.records == 0 {
-      self.record_bytes.set(0, bytes);
-      self.record_us.set(0, elapsed);
-      self.records = 1;
-      self.current_speed = add_capped(average_speed(self.dl_now, elapsed),
-        average_speed(self.ul_now, elapsed));
+    let average = both_speeds(self.dl_now, self.ul_now, elapsed);
+    if self.speed.is_empty() {
+      let _first = self.speed.take(elapsed, bytes, average, done);
       self.lastshow_us = elapsed;
       return true;
     }
-    let next = self.records % SPEED_RECORDS;
-    let mut latest = SPEED_RECORDS - 1;
-    if next > 0 {
-      latest = next - 1;
-    }
-    if elapsed - self.record_us.get(latest) >= 1000000i64 {
-      self.records = self.records + 1;
-      latest = next;
-      self.record_bytes.set(latest, bytes);
-      self.record_us.set(latest, elapsed);
-    } else if done {
-      // A request that ends keeps the speed it had, unless it had none.
-      if self.current_speed == 0i64 {
-        self.record_bytes.set(latest, bytes);
-        self.record_us.set(latest, elapsed);
-      }
-    } else {
+    if !self.speed.take(elapsed, bytes, average, done) {
       return false;
-    }
-    let mut oldest = 0;
-    if self.records >= SPEED_RECORDS {
-      oldest = (latest + 1) % SPEED_RECORDS;
-    }
-    let amount = self.record_bytes.get(latest) - self.record_bytes.get(oldest);
-    let mut duration = self.record_us.get(latest) - self.record_us.get(oldest);
-    if duration <= 0i64 {
-      duration = 1i64;
-    }
-    if amount > BAR_OFFT_MAX / 1000000i64 {
-      self.current_speed = ((amount as f64) * 1000000.0 / (duration as f64)) as i64;
-    } else {
-      self.current_speed = amount * 1000000i64 / duration;
     }
     if self.lastshow_us >= 0i64 && !done && elapsed - self.lastshow_us < 1000000i64 {
       return false;
@@ -1071,7 +1123,7 @@ impl ProgressMeter {
     out.push(32u8);
     append(&mut out, &meter_time(left));
     out.push(32u8);
-    append(&mut out, &meter_size(self.current_speed));
+    append(&mut out, &meter_size(self.speed.current()));
     return out;
   }
 }

@@ -707,6 +707,32 @@ fi
 check "  and -m still stops it" 28 "" -s --limit-rate 512k -m 1 -o /dev/null \
   "http://127.0.0.1:$http/big"
 
+# --speed-limit and --speed-time: a transfer slower than the limit for the whole time stops.
+check "--speed-limit stops a stalled body" 28 "" -sS -Y 1000 -y 1 -o "$work/stalled" \
+  "http://127.0.0.1:$http/stall"
+stderr_has "  with curl's message" \
+  "curl: (28) Operation too slow. Less than 1000 bytes/sec transferred the last 1 seconds"
+check "  and over TLS" 28 "" -sS -Y 1000 -y 1 --cacert "$certs/ca.pem" -o "$work/stalled" \
+  "https://localhost:$https/stall"
+check "  and leaves a fast body alone" 0 "1048576" -sS -Y 1000 -y 1 -o /dev/null \
+  -w '%{size_download}' "http://127.0.0.1:$http/big"
+check "  and a bad number" 2 "" -sS -Y 1k "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: option -Y: expected a proper numerical parameter"
+# Either option alone gives the other curl's default: 30 seconds, or 1 byte per second.
+for pair in "--speed-limit 5 5 30" "--speed-time 7 1 7"; do
+  # shellcheck disable=SC2086
+  set -- $pair
+  # shellcheck disable=SC2086
+  got=$(env $curl_env "$curl" -s "$1" "$2" --libcurl - -o /dev/null "http://127.0.0.1:$http/" \
+    | grep -o 'LOW_SPEED_[A-Z]*, [0-9]*' | tr '\n' ' ')
+  if [ "$got" = "LOW_SPEED_LIMIT, $3 LOW_SPEED_TIME, $4 " ]; then
+    echo "ok   $1 alone"
+  else
+    echo "FAIL $1 alone: '$got'"
+    fail=1
+  fi
+done
+
 # %{size_upload}: the body of the last request, chunks with their framing.
 check "%{size_upload}" 0 "6" -s -d abcdef -o /dev/null -w '%{size_upload}' \
   "http://127.0.0.1:$http/"

@@ -853,13 +853,14 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
 /// Write the piece `part` of a body to `out`. As libcurl, it counts in `%{size_download}` once
 /// the decoders and the output took it, and with `--max-filesize`, the bytes up to the limit
 /// count too.
-fn write_body(out : &mut Output, console : &mut Console, part : &Vec<u8>, info : &mut TransferInfo)
--> Result<i32, Failure> {
+fn write_body(c : &mut Conn, out : &mut Output, console : &mut Console, part : &Vec<u8>,
+info : &mut TransferInfo) -> Result<i32, Failure> {
   let before = out.raw_in;
   match out.write(console, part) {
     Result<i32, Failure>::Ok(_n) => {
       info.size_download = info.size_download + (part.len() as i64);
       console.progress_download(info.expected_size, info.size_download);
+      c.count_speed(info.size_download + info.size_upload);
       return Result<i32, Failure>::Ok(0);
     },
     Result<i32, Failure>::Err(f) => {
@@ -883,7 +884,7 @@ info : &mut TransferInfo)
       return Result<i32, Failure>::Err(fail_with(PARTIAL_FILE, m));
     }
     left = left - (part.len() as i64);
-    let _w = write_body(out, console, &part, info)?;
+    let _w = write_body(c, out, console, &part, info)?;
   }
   return Result<i32, Failure>::Ok(0);
 }
@@ -896,7 +897,7 @@ fn read_to_close(c : &mut Conn, out : &mut Output, console : &mut Console, info 
     if part.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
-    let _w = write_body(out, console, &part, info)?;
+    let _w = write_body(c, out, console, &part, info)?;
   }
 }
 
@@ -1069,7 +1070,7 @@ trailers : &mut Vec<u8>, raw : bool) -> Result<i32, Failure> {
           "transfer closed with outstanding read data remaining"));
       }
       left = left - (part.len() as i64);
-      match write_body(out, console, &part, info) {
+      match write_body(c, out, console, &part, info) {
         Result<i32, Failure>::Ok(_n) => {},
         Result<i32, Failure>::Err(f) => {
           return Result<i32, Failure>::Err(chunk_passthru(f));
@@ -3085,6 +3086,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   if cfg.limit_rate > 0i64 {
     c.limit_rate(cfg.limit_rate);
   }
+  c.check_speed(cfg.speed_limit, cfg.speed_time);
   // HTTP/2 when TLS chose it with ALPN, or with `--http2-prior-knowledge` on plain TCP.
   *use_h2 = c.is_h2() || (cfg.h2_prior_knowledge && !secure && !via_proxy);
   if c.version_seen == 10 {
@@ -3209,6 +3211,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     upload_total = -1i64;
   }
   console.progress_upload(upload_total, info.size_upload);
+  c.count_speed(info.size_download + info.size_upload);
   let head = match early {
     Option<ResponseHead>::Some(h) => { h },
     Option<ResponseHead>::None() => {
@@ -4012,7 +4015,7 @@ note : bool) -> Result<i32, Failure> {
     if note {
       console.data_in(part.len() as i64);
     }
-    let _w = write_body(out, console, &part, info)?;
+    let _w = write_body(c, out, console, &part, info)?;
   }
 }
 

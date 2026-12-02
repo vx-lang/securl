@@ -12,7 +12,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--proxy-anyauth` `--noproxy` `--resolve` `--connect-to` `--unix-socket` `--path-as-is` `--raw`
 `-0` `--http1.1` `--http2` `--http2-prior-knowledge` `--url` `-m` `--connect-timeout`
 `--compressed` `--tr-encoding` `--keepalive` `--keepalive-time` `--keepalive-cnt`
-`--tcp-nodelay` `--limit-rate` `--max-filesize` `--remove-on-error` `--next` `-K` `--stderr`
+`--tcp-nodelay` `--limit-rate` `-Y` `-y` `--max-filesize` `--remove-on-error` `--next` `-K` `--stderr`
 `--retry` `--retry-delay` `--retry-max-time` `--retry-connrefused` `--retry-all-errors` `-C`
 `-J` `-M` `-h` `-V` `-q` `--trace-ascii` `--trace-time` `-z` `--etag-save` `--etag-compare` `-n`
 `--netrc-optional` `--netrc-file` `--variable` and `--expand-` before any option with a value, `--follow` `--post301` `--post302`
@@ -43,6 +43,8 @@ does not have).
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
 - **`-Z`:** curl's meter and exit code of `--parallel`, but securl runs the transfers one after
   another. So `--parallel-max` changes nothing, and `--fail-early` stops before the next one.
+- **`--speed-limit` and `--speed-time`:** curl's check, while securl reads. An upload that
+  stops waits for `-m`.
 - **Progress meter and `-#`:** curl's meter and bar. The meter draws a line when bytes move,
   not each second while none do.
 - **`-v`:** curl's lines, also for TLS, HTTP/2, SOCKS, cookies and the bind. A CA file that
