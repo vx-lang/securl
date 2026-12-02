@@ -112,7 +112,7 @@ CVE-2021-22946	2021-09-15	Medium	CWE-325	cleartext	not in securl		--ssl-reqd for
 CVE-2021-22947	2021-09-15	Medium	CWE-349	input	not in securl		SMTP, IMAP, POP3	STARTTLS protocol injection via MITM
 CVE-2022-22576	2022-04-27	Medium	CWE-305	leak	not in securl		SASL	OAUTH2 bearer bypass in connection reuse
 CVE-2022-27774	2022-04-27	Medium	CWE-522	leak	securl	not affected	curl tests 974, 976; -u goes neither to another port nor to another scheme after -L, as in curl 8.23	Credential leak on redirect
-CVE-2022-27775	2022-04-27	Low	CWE-200	leak	securl	not affected	securl connects with no zone id, so a zone never changes where a connection goes	Bad local IPv6 connection reuse
+CVE-2022-27775	2022-04-27	Low	CWE-200	leak	securl	not affected	the scope id of the zone is in the key of a connection, as in curl; tests/tls/run.sh "reuse: none for another zone"	Bad local IPv6 connection reuse
 CVE-2022-27776	2022-04-27	Low	CWE-522	leak	securl	not affected	-H Authorization, -H Cookie and -b go neither to another port nor to another scheme after -L, as in curl 8.23	Auth/cookie leak on redirect
 CVE-2022-27778	2022-05-11	Medium	CWE-706	files	securl	not affected	curl test 379	curl removes wrong file on error
 CVE-2022-27779	2022-05-11	Medium	CWE-201	leak	securl	not affected	curl test 977	cookie for trailing dot TLD

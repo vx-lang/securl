@@ -10,6 +10,7 @@ import std::net;
 import std::sync::wait;
 import std::time;
 import std::vec;
+import sys::ifaddr;
 import sys::socket;
 import sys::text;
 import sys::tls;
@@ -2018,7 +2019,9 @@ fn socket_options(cfg : &Config) -> SocketOptions {
     idle : int_of(time),
     interval : int_of(time),
     count : int_of(count),
-    bind : no_bind()
+    bind : no_bind(),
+    scope_id : 0u32,
+    zone_scope : 0u32
   };
 }
 
@@ -2410,18 +2413,40 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
   let name = peer_name(cfg, u, proxy)?;
   let candidates = peer_addresses(network, cfg, &name, address, &names, looked_up, console)?;
   info.time_namelookup = info.time_namelookup + (looking.elapsed().as_micros() as i64);
+  // The scope id of the zone of an IPv6 address in the URL, as in `[fe80::1%25eth0]`.
+  options.zone_scope = zone_scope(&peer_zone(cfg, u, proxy)?);
   // Each address in turn, until one connects, as libcurl does when the first fails.
   let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
   for candidate in candidates.iter() {
+    let v6_try = candidate.len() > 0 && candidate.get(0) == 91u8;
+    // libcurl connects to each IPv6 address with the scope id of the zone, and finds one for
+    // a link-local address with none.
+    let mut scope = 0u32;
+    if v6_try {
+      scope = options.zone_scope;
+      if scope == 0u32 && is_link_local(&address_ip(candidate)) {
+        scope = link_local_scope();
+        if scope != 0u32 && cfg.verbose {
+          let mut determined = lit("determined scope_id=");
+          push_u64(&mut determined, scope as u64);
+          push_lit(&mut determined, " for link-local address from local interface");
+          verbose_info(console, &determined);
+        }
+      }
+    }
+    options.scope_id = scope;
     if cfg.verbose {
       let mut m = lit("  Trying ");
       append(&mut m, candidate);
+      if scope != 0u32 {
+        push_lit(&mut m, " scope_id=");
+        push_u64(&mut m, scope as u64);
+      }
       push_lit(&mut m, "...");
       verbose_info(console, &m);
     }
     // libcurl looks the host of `--interface` up for each try, with port 80 and the family of
     // the address, through its DNS cache.
-    let v6_try = candidate.len() > 0 && candidate.get(0) == 91u8;
     let mut found_ip = options.bind.for_v4.len() > 0;
     if v6_try {
       found_ip = options.bind.for_v6.len() > 0;
@@ -2562,6 +2587,22 @@ fn in_family_order(found : &Vec<Vec<u8>>, port : &Vec<u8>) -> Vec<Vec<u8>> {
     }
   }
   return out;
+}
+
+/// The zone of the IPv6 address of the host that `peer_name` gives, or empty. A server that
+/// `--connect-to` replaces has none.
+fn peer_zone(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Vec<u8>, Failure> {
+  if proxy.used && proxy.has_pre {
+    return Result<Vec<u8>, Failure>::Ok(clone_bytes(&proxy.pre_url.zone));
+  }
+  if proxy.used {
+    return Result<Vec<u8>, Failure>::Ok(clone_bytes(&proxy.url.zone));
+  }
+  let target = connect_target(cfg, u)?;
+  if !same_bytes(&target.host, &u.host) {
+    return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+  }
+  return Result<Vec<u8>, Failure>::Ok(clone_bytes(&u.zone));
 }
 
 /// The host that `open_peer` connects to before any `--resolve`: the SOCKS proxy before the
@@ -2761,11 +2802,20 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
     bind.range = 1;
   }
   let host = interface_host(&cfg.bind_interface)?;
+  bind.device = interface_device(&cfg.bind_interface);
+  if bind.device.len() > 0 {
+    bind.devices = interface_addresses();
+  }
   if host.len() == 0 {
     // `if!NAME`: an interface, and never a host.
+    bind.device_only = true;
     return Result<LocalBind, Failure>::Ok(bind);
   }
   bind.name = clone_bytes(&host);
+  if bind.device.len() > 0 && has_device(&bind.devices, &bind.device) {
+    // libcurl binds to an address of the interface, and never looks the name up.
+    return Result<LocalBind, Failure>::Ok(bind);
+  }
   if parse_ipv4(&host).is_some() || parse_ipv6(&host).is_some() {
     bind.for_v4 = clone_bytes(&host);
     bind.for_v6 = host;
@@ -2792,6 +2842,18 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
     }
   }
   return Result<LocalBind, Failure>::Ok(bind);
+}
+
+/// The interface of `--interface VALUE` whose address libcurl binds: NAME of `if!NAME` and of
+/// a plain `NAME`. Empty for `host!` and `ifhost!`, which bind the host.
+fn interface_device(value : &Vec<u8>) -> Vec<u8> {
+  if starts_lit(value, "if!") {
+    return rest_from(value, 3);
+  }
+  if starts_lit(value, "host!") || starts_lit(value, "ifhost!") {
+    return Vec<u8>::new();
+  }
+  return clone_bytes(value);
 }
 
 /// The host of `--interface VALUE`, as libcurl's `Curl_parse_interface` splits it, or empty for

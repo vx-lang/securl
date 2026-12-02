@@ -85,6 +85,9 @@ struct ConnKey {
   port : i32,
   // `HOST:PORT` of `--connect-to` when it sends the request to another place, or empty.
   via : Vec<u8>,
+  // The zones of the IPv6 addresses of the server and of the proxy, as libcurl compares them:
+  // the scope id of each, or the zone itself when it has none.
+  zones : Vec<u8>,
   // The file of `--unix-socket`, or empty.
   unix_socket : Vec<u8>,
   // The proxy: its kind, its host in lower case and its port, or its Unix-domain socket.
@@ -409,6 +412,14 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     proxy_port = proxy.url.port;
     proxy_credential = clone_credential(&proxy.credential);
   }
+  let mut zones = Vec<u8>::new();
+  if !forwards {
+    zones = zone_key(&u.zone);
+  }
+  if proxy.used {
+    push_lit(&mut zones, " ");
+    append(&mut zones, &zone_key(&proxy.url.zone));
+  }
   let mut pre = Vec<u8>::new();
   let mut pre_credential = no_credential(u);
   if proxy.used && proxy.has_pre {
@@ -426,6 +437,7 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     host : host,
     port : port,
     via : via_text,
+    zones : zones,
     unix_socket : unix_socket,
     has_proxy : proxy.used,
     proxy_kind : proxy.kind,
@@ -445,6 +457,18 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
     local_port : cfg.local_port,
     local_port_range : cfg.local_port_range
   };
+}
+
+/// The zone `zone` of an IPv6 address for a key: `#` and its scope id, or the zone itself when
+/// it names no interface, as libcurl's `Curl_peer_same_destination` compares them.
+fn zone_key(zone : &Vec<u8>) -> Vec<u8> {
+  let scope = zone_scope(zone);
+  if scope == 0u32 {
+    return clone_bytes(zone);
+  }
+  let mut out = lit("#");
+  push_u64(&mut out, scope as u64);
+  return out;
 }
 
 fn same_tls(a : &TlsKey, b : &TlsKey) -> bool {
@@ -469,7 +493,8 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
     return false;
   }
   return same_bytes(&a.scheme, &b.scheme) && same_bytes(&a.host, &b.host) && a.port == b.port
-    && same_bytes(&a.via, &b.via) && same_bytes(&a.unix_socket, &b.unix_socket)
+    && same_bytes(&a.via, &b.via) && same_bytes(&a.zones, &b.zones)
+    && same_bytes(&a.unix_socket, &b.unix_socket)
     && a.has_proxy == b.has_proxy && a.proxy_kind == b.proxy_kind
     && same_bytes(&a.proxy_host, &b.proxy_host) && a.proxy_port == b.proxy_port
     && same_bytes(&a.proxy_unix_path, &b.proxy_unix_path)

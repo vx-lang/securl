@@ -1,0 +1,128 @@
+// The network interfaces of this machine and their addresses, from the C library.
+//
+// TRUSTED CODE. `getifaddrs` gives a list of C structures, which this file reads at their
+// offsets on 64-bit Linux, and `if_nametoindex` gives the number of an interface. The rest of
+// securl sees only `interface_addresses` and `interface_index`, which give byte lists.
+import std::vec;
+
+extern "C" {
+  fn getifaddrs(list : *mut u64) -> i32;
+  fn freeifaddrs(list : *mut i8) -> void;
+  fn if_nametoindex(name : *const i8) -> u32;
+}
+
+// The address families of Linux.
+const AF_INET : i32 = 2;
+const AF_INET6 : i32 = 10;
+// The flags of an interface.
+const IFF_UP : u32 = 1u32;
+const IFF_LOOPBACK : u32 = 8u32;
+// The longest name of an interface that this file reads.
+const NAME_LIMIT : i32 = 64;
+
+/// An address of a network interface.
+struct IfAddress {
+  // The name of the interface, such as `eth0`.
+  name : Vec<u8>,
+  up : bool,
+  loopback : bool,
+  // The address family: 2 for IPv4, 10 for IPv6, or another one, as the link of the interface.
+  family : i32,
+  // The address: 4 bytes for IPv4 and 16 for IPv6, in network order. Empty for other families.
+  ip : Vec<u8>,
+  // The scope id of an IPv6 address, as in `fe80::1%2`, or 0.
+  scope_id : u32,
+}
+
+/// The addresses of the interfaces of this machine, in the order that `getifaddrs` gives them.
+/// Entries with no address are left out. Empty when the system gives none.
+pub fn interface_addresses() -> Vec<IfAddress> {
+  let mut found = Vec<IfAddress>::new();
+  let mut head = Vec<u64>::new();
+  head.push(0u64);
+  if unsafe { getifaddrs(head.as_mut_ptr()) } != 0 {
+    return found;
+  }
+  let first = head.get(0);
+  let mut entry = first;
+  while entry != 0u64 {
+    // struct ifaddrs: ifa_next at 0, ifa_name at 8, ifa_flags at 16 and ifa_addr at 24.
+    let words = unsafe { entry as *const u64 };
+    let next_entry = unsafe { words[0] };
+    let name_at = unsafe { words[1] };
+    let flags_at = unsafe { (entry + 16u64) as *const u32 };
+    let flags = unsafe { flags_at[0] };
+    let sockaddr = unsafe { words[3] };
+    if sockaddr != 0u64 && name_at != 0u64 {
+      found.push(address_at(sockaddr, name_at, flags));
+    }
+    entry = next_entry;
+  }
+  unsafe { freeifaddrs(first as *mut i8); }
+  return found;
+}
+
+/// The entry of the `sockaddr` at `sockaddr`, of the interface named by the C string at
+/// `name_at` with the flags `flags`.
+fn address_at(sockaddr : u64, name_at : u64, flags : u32) -> IfAddress {
+  let mut name = Vec<u8>::new();
+  let name_bytes = unsafe { name_at as *const u8 };
+  let mut n = 0;
+  let mut more = true;
+  while more && n < NAME_LIMIT {
+    let b = unsafe { name_bytes[n] };
+    if b == 0u8 {
+      more = false;
+    } else {
+      name.push(b);
+      n = n + 1;
+    }
+  }
+  // sa_family is the first 16 bits of each sockaddr.
+  let family_at = unsafe { sockaddr as *const u16 };
+  let family_word = unsafe { family_at[0] };
+  let family = family_word as i32;
+  let bytes = unsafe { sockaddr as *const u8 };
+  let mut ip = Vec<u8>::new();
+  let mut scope_id = 0u32;
+  if family == AF_INET {
+    // struct sockaddr_in: the address at 4.
+    let mut i = 4;
+    while i < 8 {
+      let v4_byte = unsafe { bytes[i] };
+      ip.push(v4_byte);
+      i = i + 1;
+    }
+  } else if family == AF_INET6 {
+    // struct sockaddr_in6: the address at 8, and sin6_scope_id at 24.
+    let mut j = 8;
+    while j < 24 {
+      let v6_byte = unsafe { bytes[j] };
+      ip.push(v6_byte);
+      j = j + 1;
+    }
+    let scope_at = unsafe { (sockaddr + 24u64) as *const u32 };
+    scope_id = unsafe { scope_at[0] };
+  }
+  return IfAddress {
+    name : name,
+    up : (flags & IFF_UP) != 0u32,
+    loopback : (flags & IFF_LOOPBACK) != 0u32,
+    family : family,
+    ip : ip,
+    scope_id : scope_id
+  };
+}
+
+/// The number of the interface named `name`, or 0 when there is none.
+pub fn interface_index(name : &Vec<u8>) -> u32 {
+  let mut c_name = Vec<u8>::new();
+  for b in name.iter() {
+    if *b == 0u8 {
+      return 0u32;
+    }
+    c_name.push(*b);
+  }
+  c_name.push(0u8);
+  return unsafe { if_nametoindex(c_name.as_mut_ptr() as *const i8) };
+}

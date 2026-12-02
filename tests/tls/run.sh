@@ -1129,4 +1129,138 @@ check "a message longer than the terminal" 2 "" -sS --cacert no-such-file.pem \
 curl_env=
 stderr_has "  is cut at a blank" "curl: provided to --cacert does not"
 
+# A jar of many cookies loads and saves in a time that grows with its size, not its square.
+python3 -I -c '
+import sys
+with open(sys.argv[1], "w") as f:
+    for i in range(30000):
+        f.write("h%d.example.com\tFALSE\t/p%d\tFALSE\t0\tname%d\tv%d\n" % (i % 300, i % 7, i, i))
+' "$work/jar30k"
+check "a jar of 30000 cookies" 0 "" -sS -b "$work/jar30k" -c "$work/jar30k.out" -o /dev/null \
+  "http://127.0.0.1:$http/"
+if [ "$(grep -c "	name" "$work/jar30k.out")" = 30000 ]; then
+  echo "ok     saves them all"
+else
+  echo "FAIL   saves them all"
+  fail=1
+fi
+
+# libcurl counts the cookies of Set-Cookie lines in a file against its limit of 50 for a
+# response, and once that is full it takes no more cookies from the files. A domain in such a
+# line always matches its subdomains too, also an address.
+python3 -I -c '
+import sys
+with open(sys.argv[1], "w") as f:
+    f.write("Set-Cookie: ip=1; domain=127.0.0.1; path=/\n")
+    for i in range(54):
+        f.write("Set-Cookie: f%d=1; domain=example.com; path=/\n" % i)
+    f.write("example.com\tFALSE\t/\tFALSE\t0\tlast\t1\n")
+' "$work/jar55"
+check "a cookie file with 55 Set-Cookie lines" 0 "" -sS -b "$work/jar55" -c "$work/jar55.out" \
+  -o /dev/null "http://127.0.0.1:$http/"
+if [ "$(grep -c "	1$" "$work/jar55.out")" = 50 ] && ! grep -q "	last	" "$work/jar55.out"; then
+  echo "ok     takes 50 of them, and nothing after"
+else
+  echo "FAIL   takes 50 of them, and nothing after"
+  fail=1
+fi
+if grep -q "^\.127\.0\.0\.1	TRUE	/	FALSE	0	ip	1$" "$work/jar55.out"; then
+  echo "ok     with the domain of an address for its subdomains"
+else
+  echo "FAIL   with the domain of an address for its subdomains"
+  fail=1
+fi
+
+# --interface with an interface binds an address of it, as libcurl does when it cannot bind
+# the socket to the device. curl 8.23 binds to the device on Linux, and says so in -v.
+check "--interface of an interface" 0 "127.0.0.1" -sS --interface 'if!lo' -o /dev/null \
+  -w '%{local_ip}' "http://127.0.0.1:$http/"
+check "  and a plain name of one" 0 "127.0.0.1" -sS --interface lo -o /dev/null \
+  -w '%{local_ip}' "http://127.0.0.1:$http/"
+check "  and an interface that is not there" 45 "" -sv --interface 'if!no-such-if' \
+  "http://127.0.0.1:$http/"
+stderr_has "  with curl's line" \
+  "* Could not bind to interface 'no-such-if' with errno 19: No such device"
+
+# The zone of an IPv6 address, as in [::1%25lo]: the connect has the scope id of the zone, and
+# a link-local address with none gets the one of an interface, as in curl 8.23. A server on ::
+# answers on ::1 and on the link-local addresses.
+if python3 -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1", 0))' 2> /dev/null; then
+  rm -f "$work/v6port"
+  python3 -I -c '
+import http.server, os, socket, sys
+class Server(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+    def log_message(self, *args):
+        pass
+server = Server(("::", 0), Handler)
+with open(sys.argv[1] + ".tmp", "w") as f:
+    f.write(str(server.server_address[1]))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+server.serve_forever()
+' "$work/v6port" &
+  v6server=$!
+  tries=0
+  while [ ! -s "$work/v6port" ] && [ $tries -lt 50 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  v6=$(cat "$work/v6port")
+  lo=$(cat /sys/class/net/lo/ifindex)
+  check "a zone that names an interface" 0 "ok" -sv "http://[::1%25lo]:$v6/"
+  stderr_has "  connects with its scope id" "*   Trying [::1]:$v6 scope_id=$lo..."
+  check "  and a zone that is its number" 0 "ok" -sv "http://[::1%25$lo]:$v6/"
+  stderr_has "  the same" "*   Trying [::1]:$v6 scope_id=$lo..."
+  check "  and a zone that names no interface" 0 "ok" -sv "http://[::1%25no-such-if]:$v6/"
+  stderr_has "  with none" "*   Trying [::1]:$v6..."
+  check "reuse: a zone with the same scope id" 0 "$(two 1 0)" -s -o /dev/null -o /dev/null -w "$nc" \
+    "http://[::1%25lo]:$v6/" "http://[::1%25$lo]:$v6/"
+  check "reuse: none for another zone" 0 "$(two 1 1)" -s -o /dev/null -o /dev/null -w "$nc" \
+    "http://[::1%25lo]:$v6/" "http://[::1]:$v6/"
+  check "--interface of an interface over IPv6" 0 "::1" -sS --interface 'if!lo' -o /dev/null \
+    -w '%{local_ip}' "http://[::1]:$v6/"
+  # The link-local address of the first interface that is up and not the loopback one, as
+  # libcurl picks it for an address with no zone, from /proc/net/if_inet6 (scope 20 is link).
+  ll=$(python3 -I -c '
+import ipaddress
+best = None
+for line in open("/proc/net/if_inet6"):
+    hexaddr, index, _, scope, _, name = line.split()
+    if scope != "20" or name == "lo":
+        continue
+    if not int(open("/sys/class/net/%s/flags" % name).read(), 16) & 1:
+        continue
+    if best is None or int(index, 16) < best[0]:
+        text = ":".join(hexaddr[i:i + 4] for i in range(0, 32, 4))
+        best = (int(index, 16), ipaddress.ip_address(text), name)
+if best:
+    print(*best)
+' 2> /dev/null)
+  if [ -n "$ll" ]; then
+    # shellcheck disable=SC2086
+    set -- $ll
+    llindex=$1
+    lladdr=$2
+    llname=$3
+    check "a link-local address with its zone" 0 "ok" -sv "http://[$lladdr%25$llname]:$v6/"
+    stderr_has "  connects with its scope id" "*   Trying [$lladdr]:$v6 scope_id=$llindex..."
+    stderr_has "  and names the local end without it" "from $lladdr port"
+    check "  and with no zone" 0 "ok" -sv "http://[$lladdr]:$v6/"
+    stderr_has "  gets the one of the interface" \
+      "* determined scope_id=$llindex for link-local address from local interface"
+    check "  and --interface of the interface" 0 "$lladdr" -sS --interface "if!$llname" \
+      -o /dev/null -w '%{local_ip}' "http://[$lladdr%25$llname]:$v6/"
+  else
+    echo "skip link-local addresses: no interface with one"
+  fi
+  kill $v6server 2> /dev/null
+fi
+
 exit $fail

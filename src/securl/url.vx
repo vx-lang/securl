@@ -19,8 +19,8 @@ struct Url {
   host : Vec<u8>,
   // The host is an IPv6 address. `host` holds it without the brackets, in its short form.
   ipv6 : bool,
-  // The zone of an IPv6 address, as in `[fe80::1%25eth0]`, or empty. securl keeps it for
-  // the URL that `-w` writes, but does not connect through the zone yet.
+  // The zone of an IPv6 address, as in `[fe80::1%25eth0]`, or empty. The connect goes
+  // through the interface of the zone, and the URL that `-w` writes keeps it.
   zone : Vec<u8>,
   port : i32,
   // The URL gave the port, even the default one, which then stays in its text as in curl.

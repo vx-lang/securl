@@ -77,6 +77,14 @@
   leaves the connection open, a WINDOW_UPDATE that breaks the rules gives nghttp2's messages, a
   header block takes at most 8 CONTINUATION frames, and an upload stops when an error response
   comes first. `-v` shows the trailers, a GOAWAY, and DATA after the head of a HEAD.
+- **IPv6 zones:** a URL such as `http://[fe80::1%25eth0]/` connects through the interface of
+  its zone, a link-local address with no zone through the first interface with one, and a
+  connection is reused only for the same zone, as in curl 8.23.
+- **`--interface` with an interface:** `if!NAME` and a plain interface name bind an address of
+  the interface.
+- **Cookie jars:** loading a jar of 10,000 cookies takes a tenth of a second, not four seconds.
+  As in curl, a cookie file gives at most 50 cookies of `Set-Cookie:` lines and then no more,
+  and the domain of such a line also matches its subdomains when it is an address.
 - **zstd and brotli errors:** as in curl, an error in the data has no message of its own, and
   then the line of the decoder that did not end gives it.
 - **Connections as in curl:** a 416 to `-C` and a gzip body cut short leave the connection

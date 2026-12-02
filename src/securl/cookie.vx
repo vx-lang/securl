@@ -55,12 +55,26 @@ struct CookieJar {
   // The engine is on: `-b` named a file, or `-c` a jar.
   enabled : bool,
   cookies : Vec<Cookie>,
+  // Whether the cookie at the same place in `cookies` is gone, replaced or expired. A gone
+  // cookie stays in the list until `compact` drops the gone ones.
+  dead : Vec<bool>,
+  dead_count : i32,
+  // An index of the cookies by bucket and name, so that a new cookie is not compared with
+  // each one of the jar: `heads` and `tails` are the first and last place of the chain of each
+  // slot, or -1, and `next` the place after each cookie in its chain, or -1. A chain goes in
+  // the order of the list.
+  heads : Vec<i32>,
+  tails : Vec<i32>,
+  next : Vec<i32>,
   last_creation : i64,
   // The files are loaded, and the transfers run.
   running : bool,
   // libcurl's line of `-v` about the last cookie of a response that `add_cookie` took or
   // dropped, or empty.
   note : Vec<u8>,
+  // The cookies of `Set-Cookie:` lines that the files of this load gave. libcurl counts them
+  // against its limit for a response, and once that is full it takes no more of the files.
+  file_header_cookies : i32,
 }
 
 /// An empty jar. `enabled` turns the engine on.
@@ -68,9 +82,15 @@ pub fn new_jar(enabled : bool) -> CookieJar {
   return CookieJar {
     enabled : enabled,
     cookies : Vec<Cookie>::new(),
+    dead : Vec<bool>::new(),
+    dead_count : 0,
+    heads : Vec<i32>::new(),
+    tails : Vec<i32>::new(),
+    next : Vec<i32>::new(),
     last_creation : 0i64,
     running : false,
-    note : Vec<u8>::new()
+    note : Vec<u8>::new(),
+    file_header_cookies : 0
   };
 }
 
@@ -451,11 +471,12 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool, jar : &mut CookieJar) ->
                 has_default_domain = true;
                 default_domain = lit(":");
               }
-              let mut checked = clone_bytes(&v);
+              // With no host, as for a line of a file, libcurl asks whether the rest of the
+              // line from the domain is an address. The line ends in a newline, so it never is.
+              let mut is_ip = false;
               if has_default_domain {
-                checked = clone_bytes(&default_domain);
+                is_ip = host_is_ip(&default_domain);
               }
-              let is_ip = host_is_ip(&checked);
               let ok = !has_default_domain
                 || (is_ip && same_bytes(&v, &default_domain))
                 || (!is_ip && tailmatch(&v, &default_domain));
@@ -642,26 +663,106 @@ fn parse_netscape(c : &mut Cookie, line : &Vec<u8>, secure_origin : bool, runnin
   return !invalid_octets(&c.name) && !invalid_octets(&c.value);
 }
 
+/// The number of slots of the index of a jar.
+const COOKIE_SLOTS : i32 = 4096;
+
+/// The slot of the index for the cookies of `bucket` named `name`: an FNV-1a hash of both.
+fn slot_of(bucket : &Vec<u8>, name : &Vec<u8>) -> i32 {
+  let mut h : u64 = 2166136261u64;
+  for b in bucket.iter() {
+    h = ((h ^ (*b as u64)) * 16777619u64) & 4294967295u64;
+  }
+  // A byte that no bucket has keeps `ab` + `c` apart from `a` + `bc`.
+  h = ((h ^ 256u64) * 16777619u64) & 4294967295u64;
+  for b in name.iter() {
+    h = ((h ^ (*b as u64)) * 16777619u64) & 4294967295u64;
+  }
+  return (h % (COOKIE_SLOTS as u64)) as i32;
+}
+
+/// Add `c` at the end of the jar and of the chain of its slot.
+fn put_cookie(jar : &mut CookieJar, c : Cookie) -> void {
+  if jar.heads.len() == 0 {
+    let mut i = 0;
+    while i < COOKIE_SLOTS {
+      jar.heads.push(-1);
+      jar.tails.push(-1);
+      i = i + 1;
+    }
+  }
+  let at = jar.cookies.len();
+  let slot = slot_of(&c.bucket, &c.name);
+  let tail = jar.tails.get(slot);
+  if tail < 0 {
+    jar.heads.set(slot, at);
+  } else {
+    jar.next.set(tail, at);
+  }
+  jar.tails.set(slot, at);
+  jar.next.push(-1);
+  jar.dead.push(false);
+  jar.cookies.push(c);
+}
+
+/// Mark the cookie at `at` gone.
+fn drop_cookie(jar : &mut CookieJar, at : i32) -> void {
+  if !jar.dead.get(at) {
+    jar.dead.set(at, true);
+    jar.dead_count = jar.dead_count + 1;
+  }
+}
+
+/// Drop the gone cookies from the list once they are many, and build the index again.
+fn compact(jar : &mut CookieJar) -> void {
+  if jar.dead_count < 64 || jar.dead_count * 2 < jar.cookies.len() {
+    return;
+  }
+  let mut live = Vec<Cookie>::new();
+  let mut i = 0;
+  while i < jar.cookies.len() {
+    if !jar.dead.get(i) {
+      live.push(copy_cookie(jar.cookies.get_ref(i)));
+    }
+    i = i + 1;
+  }
+  jar.cookies = Vec<Cookie>::new();
+  jar.dead = Vec<bool>::new();
+  jar.dead_count = 0;
+  jar.heads = Vec<i32>::new();
+  jar.tails = Vec<i32>::new();
+  jar.next = Vec<i32>::new();
+  for c in live.iter() {
+    put_cookie(jar, copy_cookie(c));
+  }
+}
+
 /// Drop the cookies that have expired.
 fn remove_expired(jar : &mut CookieJar) -> void {
   let now = now_seconds();
-  let mut kept = Vec<Cookie>::new();
-  for c in jar.cookies.iter() {
-    if c.expires == 0i64 || c.expires >= now {
-      kept.push(copy_cookie(c));
+  let mut i = 0;
+  while i < jar.cookies.len() {
+    let expires = jar.cookies.get_ref(i).expires;
+    if expires != 0i64 && expires < now {
+      drop_cookie(jar, i);
     }
+    i = i + 1;
   }
-  jar.cookies = kept;
+  compact(jar);
 }
 
 /// Whether the jar takes the new cookie `co` (libcurl's `cookie_accept`), and the index of the
 /// cookie that it replaces, or -1. Gives -2 when the jar drops `co`.
 fn accept_cookie(jar : &CookieJar, co : &Cookie, flags : i32, live : bool) -> i32 {
   let mut replace = -1;
-  let mut i = 0;
-  while i < jar.cookies.len() {
+  if jar.heads.len() == 0 {
+    return replace;
+  }
+  // The cookies of the bucket with the name, in the order of the list, as libcurl goes
+  // through the list of the bucket.
+  let mut i = jar.heads.get(slot_of(&co.bucket, &co.name));
+  while i >= 0 {
     let old = jar.cookies.get_ref(i);
-    if same_bytes(&old.bucket, &co.bucket) && same_bytes(&old.name, &co.name) {
+    if !jar.dead.get(i) && same_bytes(&old.bucket, &co.bucket) && same_bytes(&old.name, &co.name) {
       // A cookie that is not secure may not overlay a secure one.
       if old.secure && !co.secure && (flags & COOKIE_SECURE) == 0 && co.path.len() > 0 {
         let mut matching = false;
@@ -701,7 +802,7 @@ fn accept_cookie(jar : &CookieJar, co : &Cookie, flags : i32, live : bool) -> i3
         }
       }
     }
-    i = i + 1;
+    i = jar.next.get(i);
   }
   return replace;
 }
@@ -761,15 +862,7 @@ path : &Vec<u8>, flags : i32) -> bool {
     // Bound first: assigning the call's result to a field directly gives E4009 (Vx #4010).
     let created = jar.cookies.get_ref(replace).creation;
     c.creation = created;
-    let mut kept = Vec<Cookie>::new();
-    let mut i = 0;
-    while i < jar.cookies.len() {
-      if i != replace {
-        kept.push(copy_cookie(jar.cookies.get_ref(i)));
-      }
-      i = i + 1;
-    }
-    jar.cookies = kept;
+    drop_cookie(jar, replace);
   } else {
     jar.last_creation = jar.last_creation + 1i64;
     c.creation = jar.last_creation;
@@ -791,7 +884,8 @@ path : &Vec<u8>, flags : i32) -> bool {
     push_i64(&mut m, c.expires);
     jar.note = m;
   }
-  jar.cookies.push(c);
+  put_cookie(jar, c);
+  compact(jar);
   return true;
 }
 
@@ -810,14 +904,18 @@ pub fn load_cookie_text(jar : &mut CookieJar, text : &Vec<u8>, no_session : bool
       end = text.len();
     }
     let line = range_of(text, start, end);
-    if starts_lit_nocase(&line, "Set-Cookie:") {
+    // libcurl ignores each cookie once the limit is full.
+    let open = jar.file_header_cookies < MAX_SET_COOKIE_AMOUNT;
+    if open && starts_lit_nocase(&line, "Set-Cookie:") {
       let mut at = 11;
       while at < line.len() && is_blank(line.get(at)) {
         at = at + 1;
       }
-      let _added = add_cookie(jar, &rest_from(&line, at), false, &Vec<u8>::new(), &Vec<u8>::new(),
-        flags | COOKIE_HTTPHEADER);
-    } else {
+      if add_cookie(jar, &rest_from(&line, at), false, &Vec<u8>::new(), &Vec<u8>::new(),
+          flags | COOKIE_HTTPHEADER) {
+        jar.file_header_cookies = jar.file_header_cookies + 1;
+      }
+    } else if open {
       let _added = add_cookie(jar, &line, false, &Vec<u8>::new(), &Vec<u8>::new(), flags);
     }
     start = end + 1;
@@ -828,6 +926,7 @@ pub fn load_cookie_text(jar : &mut CookieJar, text : &Vec<u8>, no_session : bool
 /// The files are loaded: from now on, cookies come from servers.
 pub fn start_jar(jar : &mut CookieJar) -> void {
   jar.running = true;
+  jar.file_header_cookies = 0;
 }
 
 /// Whether `a` goes before `b` in a Cookie header: longer paths first, then longer domains,
@@ -886,7 +985,7 @@ pub fn cookie_header(jar : &CookieJar, host : &Vec<u8>, path : &Vec<u8>, secure 
   while i < jar.cookies.len() && matches.len() < MAX_COOKIE_SEND_AMOUNT {
     let c = jar.cookies.get_ref(i);
     let fresh = c.expires == 0i64 || c.expires >= now;
-    if same_bytes(&c.bucket, &bucket) && fresh && (!c.secure || secure) {
+    if !jar.dead.get(i) && same_bytes(&c.bucket, &bucket) && fresh && (!c.secure || secure) {
       let domain_ok = c.domain.len() == 0
         || (c.tailmatch && !is_ip && tailmatch(&c.domain, host))
         || ((!c.tailmatch || is_ip) && eq_nocase(host, &c.domain));
@@ -918,6 +1017,51 @@ pub fn cookie_header(jar : &CookieJar, host : &Vec<u8>, path : &Vec<u8>, secure 
   return out;
 }
 
+/// The places `list` of cookies of the jar, the newest first: a merge sort by age. No two
+/// cookies of a jar have the same age.
+fn newest_first(jar : &CookieJar, list : &Vec<i32>) -> Vec<i32> {
+  if list.len() < 2 {
+    return clone_places(list);
+  }
+  let half = list.len() / 2;
+  let mut first = Vec<i32>::new();
+  let mut second = Vec<i32>::new();
+  let mut i = 0;
+  while i < list.len() {
+    if i < half {
+      first.push(list.get(i));
+    } else {
+      second.push(list.get(i));
+    }
+    i = i + 1;
+  }
+  let a = newest_first(jar, &first);
+  let b = newest_first(jar, &second);
+  let mut out = Vec<i32>::new();
+  let mut x = 0;
+  let mut y = 0;
+  while x < a.len() || y < b.len() {
+    let take_a = y >= b.len() || (x < a.len()
+      && jar.cookies.get_ref(a.get(x)).creation > jar.cookies.get_ref(b.get(y)).creation);
+    if take_a {
+      out.push(a.get(x));
+      x = x + 1;
+    } else {
+      out.push(b.get(y));
+      y = y + 1;
+    }
+  }
+  return out;
+}
+
+fn clone_places(list : &Vec<i32>) -> Vec<i32> {
+  let mut out = Vec<i32>::new();
+  for p in list.iter() {
+    out.push(*p);
+  }
+  return out;
+}
+
 /// The cookie jar file of `-c`, in the Netscape format, newest cookies first.
 pub fn jar_text(jar : &mut CookieJar) -> Vec<u8> {
   remove_expired(jar);
@@ -928,24 +1072,12 @@ pub fn jar_text(jar : &mut CookieJar) -> Vec<u8> {
   let mut order = Vec<i32>::new();
   let mut i = 0;
   while i < jar.cookies.len() {
-    if jar.cookies.get_ref(i).domain.len() > 0 {
-      let mut placed = Vec<i32>::new();
-      let mut done = false;
-      let created = jar.cookies.get_ref(i).creation;
-      for o in order.iter() {
-        if !done && created > jar.cookies.get_ref(*o).creation {
-          placed.push(i);
-          done = true;
-        }
-        placed.push(*o);
-      }
-      if !done {
-        placed.push(i);
-      }
-      order = placed;
+    if !jar.dead.get(i) && jar.cookies.get_ref(i).domain.len() > 0 {
+      order.push(i);
     }
     i = i + 1;
   }
+  order = newest_first(jar, &order);
   for idx in order.iter() {
     let c = jar.cookies.get_ref(*idx);
     if c.httponly {

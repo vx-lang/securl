@@ -8,9 +8,11 @@ import std::string;
 import std::sync::wait;
 import std::time;
 import std::vec;
+import sys::ifaddr;
 import sys::socket;
 import sys::text;
 import sys::tls;
+import securl::address;
 import securl::bytes;
 import securl::failure;
 
@@ -100,6 +102,11 @@ struct SocketOptions {
   count : i32,
   // The local end of `--interface` and `--local-port`.
   bind : LocalBind,
+  // The scope id of the IPv6 address of this connect, as in `[fe80::1%2]`, or 0: the one of
+  // the zone of the URL, or one that libcurl finds for a link-local address.
+  scope_id : u32,
+  // The scope id of the zone of the URL alone, which the address of `--interface` must have.
+  zone_scope : u32,
 }
 
 /// Where `--interface` and `--local-port` bind the socket before the connect, as libcurl's
@@ -110,6 +117,12 @@ struct LocalBind {
   // `--interface`, and its host, for curl's lines of `-v`. The host is empty for `if!NAME`.
   interface : bool,
   name : Vec<u8>,
+  // The interface whose address to bind, for `if!NAME` and a plain `NAME`, or empty, and
+  // whether it is `if!NAME`, which is never a host. `devices` are the addresses of the
+  // interfaces of the machine.
+  device : Vec<u8>,
+  device_only : bool,
+  devices : Vec<IfAddress>,
   // The address of the host for a connection over IPv4 and over IPv6, as libcurl's lookup of
   // the name for the family of the connection finds it. An IP address is the same for both.
   // Empty when the lookup found none.
@@ -126,6 +139,9 @@ pub fn no_bind() -> LocalBind {
     used : false,
     interface : false,
     name : Vec<u8>::new(),
+    device : Vec<u8>::new(),
+    device_only : false,
+    devices : Vec<IfAddress>::new(),
     for_v4 : Vec<u8>::new(),
     for_v6 : Vec<u8>::new(),
     port : 0,
@@ -211,14 +227,224 @@ fn local_port_note(port : i32) -> Vec<u8> {
   return m;
 }
 
+/// What `device_address` found: an address, addresses of the interface of no fitting family
+/// or scope, or no interface of the name.
+const DEVICE_FOUND : i32 = 1;
+const DEVICE_OTHER_FAMILY : i32 = 2;
+const DEVICE_MISSING : i32 = 0;
+
+struct DeviceAddress {
+  found : i32,
+  // The address as text, with `%` and its scope id for an IPv6 address that has one.
+  ip : Vec<u8>,
+}
+
+/// The address of the interface `device` to bind for a connection over IPv6 (`v6`) or IPv4 to
+/// `remote`, as libcurl's `Curl_if2ip`: the first one of the family, and for IPv6 of the scope
+/// of `remote` and with the scope id `zone_scope_id` of its zone, when that is not 0.
+fn device_address(devices : &Vec<IfAddress>, device : &Vec<u8>, v6 : bool, remote : &Vec<u8>,
+zone_scope_id : u32) -> DeviceAddress {
+  let mut want = 4;
+  let mut remote_class = 0;
+  if v6 {
+    want = 16;
+    match parse_ipv6(remote) {
+      Option<Vec<u8>>::Some(bytes) => {
+        remote_class = ipv6_scope_class(&bytes);
+      },
+      Option<Vec<u8>>::None() => {}
+    }
+  }
+  let mut found = DEVICE_MISSING;
+  for d in devices.iter() {
+    let named = eq_nocase(&d.name, device);
+    if d.ip.len() == want {
+      if named {
+        let mut fits = true;
+        if v6 {
+          fits = ipv6_scope_class(&d.ip) == remote_class
+            && (zone_scope_id == 0u32 || d.scope_id == zone_scope_id);
+        }
+        if fits {
+          let mut text = Vec<u8>::new();
+          if v6 {
+            text = ipv6_text(&d.ip);
+            if d.scope_id != 0u32 {
+              push_lit(&mut text, "%");
+              push_u64(&mut text, d.scope_id as u64);
+            }
+          } else {
+            text = v4_text(&d.ip);
+          }
+          return DeviceAddress {
+            found : DEVICE_FOUND,
+            ip : text
+          };
+        }
+        if found == DEVICE_MISSING {
+          found = DEVICE_OTHER_FAMILY;
+        }
+      }
+    } else if named && found == DEVICE_MISSING {
+      found = DEVICE_OTHER_FAMILY;
+    }
+  }
+  return DeviceAddress {
+    found : found,
+    ip : Vec<u8>::new()
+  };
+}
+
+/// Whether the machine has an interface named `device`, with an address of any family.
+pub fn has_device(devices : &Vec<IfAddress>, device : &Vec<u8>) -> bool {
+  for d in devices.iter() {
+    if eq_nocase(&d.name, device) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The text of the IPv4 address of 4 bytes `a`.
+fn v4_text(a : &Vec<u8>) -> Vec<u8> {
+  let mut text = Vec<u8>::new();
+  let mut k = 0;
+  while k < a.len() {
+    if k > 0 {
+      push_lit(&mut text, ".");
+    }
+    push_u64(&mut text, a.get(k) as u64);
+    k = k + 1;
+  }
+  return text;
+}
+
+/// The scope of the IPv6 address of 16 bytes `ip`, as libcurl's `Curl_ipv6_scope`: 0 global,
+/// 1 link-local, 2 site-local, 3 unique local and 4 node-local, which is `::1`.
+fn ipv6_scope_class(ip : &Vec<u8>) -> i32 {
+  if ip.len() != 16 {
+    return 0;
+  }
+  if (ip.get(0) & 254u8) == 252u8 {
+    return 3;
+  }
+  let w = ((ip.get(0) as i32) * 256 + (ip.get(1) as i32)) & 65472;
+  if w == 65152 {
+    return 1;
+  }
+  if w == 65216 {
+    return 2;
+  }
+  if w == 0 {
+    let mut zero = true;
+    let mut k = 1;
+    while k < 15 {
+      if ip.get(k) != 0u8 {
+        zero = false;
+      }
+      k = k + 1;
+    }
+    if zero && ip.get(15) == 1u8 {
+      return 4;
+    }
+  }
+  return 0;
+}
+
+/// Whether the IPv6 address `ip`, as text, is a link-local one, in fe80::/10.
+pub fn is_link_local(ip : &Vec<u8>) -> bool {
+  match parse_ipv6(ip) {
+    Option<Vec<u8>>::Some(bytes) => {
+      return bytes.get(0) == 254u8 && (bytes.get(1) & 192u8) == 128u8;
+    },
+    Option<Vec<u8>>::None() => {
+      return false;
+    }
+  }
+}
+
+/// The scope id of the zone of an IPv6 address in a URL, as libcurl's `peer_create`: a number
+/// is the id itself, and else the zone names an interface, and the id is its number. 0 with
+/// no zone, and for a name that no interface has.
+pub fn zone_scope(zone : &Vec<u8>) -> u32 {
+  if zone.len() == 0 {
+    return 0u32;
+  }
+  let mut digits = true;
+  for b in zone.iter() {
+    if *b < 48u8 || *b > 57u8 {
+      digits = false;
+    }
+  }
+  if digits {
+    match parse_u64(zone) {
+      Option<u64>::Some(v) => {
+        if v <= 4294967295u64 {
+          return v as u32;
+        }
+      },
+      Option<u64>::None() => {}
+    }
+  }
+  return interface_index(zone);
+}
+
+/// The scope id that libcurl gives a link-local address with no zone: the one of the first
+/// interface that is up, is not the loopback one and has a link-local IPv6 address with a
+/// scope id. 0 when there is none.
+pub fn link_local_scope() -> u32 {
+  let all = interface_addresses();
+  for d in all.iter() {
+    if d.up && !d.loopback && d.ip.len() == 16 && d.scope_id != 0u32
+      && d.ip.get(0) == 254u8 && (d.ip.get(1) & 192u8) == 128u8 {
+      return d.scope_id;
+    }
+  }
+  return 0u32;
+}
+
+/// `[ip]:port` with the scope id `scope` after the IPv6 address `ip`, as `[ip%scope]:port`,
+/// which the connect of std::net reads. Any other address stays as it is.
+fn with_scope(address : &Vec<u8>, scope : u32) -> Vec<u8> {
+  if scope == 0u32 || address.len() == 0 || address.get(0) != 91u8 {
+    return clone_bytes(address);
+  }
+  let close = find_byte(address, 93u8, 0);
+  if close < 0 {
+    return clone_bytes(address);
+  }
+  let mut out = range_of(address, 0, close);
+  push_lit(&mut out, "%");
+  push_u64(&mut out, scope as u64);
+  append(&mut out, &rest_from(address, close));
+  return out;
+}
+
+/// `address` without the scope id of an IPv6 address, as `[ip]:port`: curl writes the local and
+/// the remote address without it.
+fn without_scope(address : &Vec<u8>) -> Vec<u8> {
+  if address.len() == 0 || address.get(0) != 91u8 {
+    return clone_bytes(address);
+  }
+  let pct = find_byte(address, 37u8, 0);
+  let close = find_byte(address, 93u8, 0);
+  if pct < 0 || close < pct {
+    return clone_bytes(address);
+  }
+  let mut out = range_of(address, 0, pct);
+  append(&mut out, &rest_from(address, close));
+  return out;
+}
+
 /// Connect to `address` from the local end of `bind`, as libcurl's `bindlocal`: the address of
 /// `--interface` for the family of `address`, or else the any address of that family, and each
 /// port of the range in turn while the bind fails. curl's lines of `-v` for the bind go to
 /// `notes`.
-fn connect_bound(network : &Network, address : &String, deadline : Instant, bind : &LocalBind,
-notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure> {
+fn connect_bound(network : &Network, address : &String, dial : &String, deadline : Instant,
+bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
+-> Result<TcpStream, ConnectFailure> {
   if !bind.used {
-    return connect_by(network, address, deadline);
+    return connect_by(network, dial, deadline);
   }
   let target = address.to_bytes();
   let v6 = target.len() > 0 && target.get(0) == 91u8;
@@ -226,7 +452,34 @@ notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure> {
   if v6 {
     local_ip = lit("::");
   }
-  if bind.interface {
+  let mut on_device = false;
+  if bind.interface && bind.device.len() > 0 {
+    let dev = device_address(&bind.devices, &bind.device, v6, &address_ip(&target),
+      zone_scope_id);
+    if dev.found == DEVICE_FOUND {
+      let mut iface_line = lit_then("Local Interface ", &bind.device);
+      push_lit(&mut iface_line, " is ip ");
+      append(&mut iface_line, &dev.ip);
+      push_lit(&mut iface_line, " using address family ");
+      push_i64(&mut iface_line, family_number(v6) as i64);
+      notes.push(iface_line);
+      local_ip = dev.ip;
+      on_device = true;
+    } else if dev.found == DEVICE_OTHER_FAMILY {
+      // libcurl tries the next address of the server.
+      notes.push(unbound_note(&target));
+      return failed_before_socket(NetError::CannotBind(BIND_FAMILY_ERRNO));
+    } else if bind.device_only {
+      // libcurl tried to bind the socket to the device first, which is what the error number
+      // is about.
+      let mut iface_fail = lit_then("Could not bind to interface '", &bind.device);
+      push_lit(&mut iface_fail, "' with errno 19: No such device");
+      notes.push(iface_fail);
+      notes.push(unbound_note(&target));
+      return failed_before_socket(NetError::CannotBind(19));
+    }
+  }
+  if bind.interface && !on_device {
     if bind.name.len() == 0 {
       return failed_before_socket(NetError::CannotBind(0));
     }
@@ -271,7 +524,7 @@ notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure> {
         return failed_before_socket(NetError::CannotBind(0));
       }
     }
-    let tried = connect_from_by(network, address, &local, deadline);
+    let tried = connect_from_by(network, dial, &local, deadline);
     match tried {
       Result<TcpStream, ConnectFailure>::Ok(stream) => {
         notes.push(local_port_note(port));
@@ -397,7 +650,7 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
 /// failed: E`. Empty when the socket had no local address, as after a failed bind, and when the
 /// time limit stopped the connect; curl has no such line for those.
 fn connect_note(target : &String, failed : &ConnectFailure) -> Vec<u8> {
-  let local = failed.local.to_bytes();
+  let local = without_scope(&failed.local.to_bytes());
   if local.len() == 0 {
     return Vec<u8>::new();
   }
@@ -420,9 +673,9 @@ fn connect_note(target : &String, failed : &ConnectFailure) -> Vec<u8> {
 /// system does not give it.
 fn end_of(stream : &TcpStream, peer : bool) -> Vec<u8> {
   if peer {
-    return text_or_empty(stream.peer_addr());
+    return without_scope(&text_or_empty(stream.peer_addr()));
   }
-  return text_or_empty(stream.local_addr());
+  return without_scope(&text_or_empty(stream.local_addr()));
 }
 
 fn text_or_empty(got : Result<String, NetError>) -> Vec<u8> {
@@ -473,7 +726,18 @@ deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Resu
         "URL rejected: Malformed input to a URL function"));
     }
   }
-  match connect_bound(network, &target, deadline, &options.bind, notes) {
+  let mut dial = String::new();
+  match to_string(&with_scope(address, options.scope_id)) {
+    Option<String>::Some(dial_text) => {
+      dial = dial_text;
+    },
+    Option<String>::None() => {
+      return Result<Conn, Failure>::Err(fail_lit(URL_MALFORMAT,
+        "URL rejected: Malformed input to a URL function"));
+    }
+  }
+  match connect_bound(network, &target, &dial, deadline, &options.bind, options.zone_scope,
+    notes) {
     Result<TcpStream, ConnectFailure>::Ok(stream) => {
       if options.nodelay {
         set_nodelay(&stream);
