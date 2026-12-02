@@ -23,7 +23,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--no-clobber`
 `--rate` `--trace-config` (which traces nothing more) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
 `--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `--ciphers` `--tls13-ciphers` `--curves`
-`--sigalgs` `-#` `--no-progress-meter` `--styled-output`
+`--sigalgs` `--no-alpn` `--no-sessionid` `-#` `--no-progress-meter` `--styled-output`
 `--preproxy` `-Z` `--parallel-max` `--parallel-immediate` `--parallel-max-host` `-R`
 `--create-dirs` `--interface`
 `--local-port` `--haproxy-protocol` `--haproxy-clientip`, and

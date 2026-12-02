@@ -1423,6 +1423,12 @@ cfg : &Config, session : &mut Session) -> i32 {
         });
       }
       tls.set_groups(&cfg.curves, &cfg.sigalgs);
+      if cfg.no_alpn {
+        tls.no_alpn();
+      }
+      if cfg.no_sessionid {
+        tls.no_sessions();
+      }
       // The settings for an HTTPS proxy. curl takes `--capath` for it too when there is no
       // `--proxy-capath`. A run that cannot meet an HTTPS proxy gets settings that load no
       // certificates, and never uses them.
@@ -1437,6 +1443,10 @@ cfg : &Config, session : &mut Session) -> i32 {
           // `--proxy-tlsv1`: TLS 1.0 and up. libcurl's default for a proxy is TLS 1.2 and up.
           if cfg.proxy_tlsv1 {
             proxy_tls.set_versions(1, 0);
+          }
+          // libcurl's CURLOPT_SSL_SESSIONID_CACHE holds for the proxy too.
+          if cfg.no_sessionid {
+            proxy_tls.no_sessions();
           }
           let settings = TlsSettings {
             server : tls,

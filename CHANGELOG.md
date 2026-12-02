@@ -110,6 +110,8 @@
 - **TLS lists:** `--ciphers`, `--tls13-ciphers`, `--curves` and `--sigalgs` go to OpenSSL as in
   curl, with its lines of `-v` and its errors, and a connection or a TLS session is reused only
   with the same lists.
+- **`--no-alpn` and `--no-sessionid`:** no ALPN, and so no HTTP/2 over TLS, and no reuse of
+  TLS sessions, as in curl. `--ssl-sessions` fails as in curl 8.23, which has no session export.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

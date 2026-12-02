@@ -49,6 +49,16 @@ check() {
 }
 
 # stderr_has NAME TEXT: the standard error of the last check holds TEXT.
+# stderr_lacks NAME TEXT: the standard error of the last check does not hold TEXT.
+stderr_lacks() {
+  if grep -qF "$2" "$work/stderr"; then
+    echo "FAIL $1: '$2' in the standard error"
+    fail=1
+  else
+    echo "ok   $1"
+  fi
+}
+
 stderr_has() {
   if grep -qF "$2" "$work/stderr"; then
     echo "ok   $1"
@@ -1072,6 +1082,20 @@ stderr_has "  with curl's message" "curl: (59) failed setting signature algorith
 check "  but not over plain HTTP" 0 "hello over tls" -sS --ciphers nope "http://127.0.0.1:$http/"
 check "--ciphers is not blank" 2 "" -sS --ciphers '' "https://localhost:$https/"
 stderr_has "  with curl's message" "curl: option --ciphers: blank argument where content is expected"
+# --no-alpn: no ALPN in the handshake, and no lines of -v about it. --no-sessionid: no session
+# of an earlier connection is resumed.
+check "--no-alpn" 0 "hello over tls" -sv --no-alpn --cacert "$certs/ca.pem" "https://localhost:$https/"
+stderr_lacks "  and no ALPN line" "ALPN"
+check "a session for the next connection" 0 "" -sv --cacert "$certs/ca.pem" -o /dev/null \
+  -H 'Connection: close' "https://localhost:$https/" -o /dev/null "https://localhost:$https/"
+stderr_has "  is resumed" "SSL reusing session"
+check "  but not with --no-sessionid" 0 "" -sv --no-sessionid --cacert "$certs/ca.pem" \
+  -o /dev/null -H 'Connection: close' "https://localhost:$https/" -o /dev/null \
+  "https://localhost:$https/"
+stderr_lacks "  resumes none" "SSL reusing session"
+check "--ssl-sessions" 2 "" -sS --ssl-sessions "$work/sessions" "https://localhost:$https/"
+stderr_has "  is not in this libcurl" \
+  "curl: option --ssl-sessions: the installed libcurl version does not support this"
 
 # --preproxy: a SOCKS proxy that connects to the HTTP proxy.
 s=127.0.0.1:$socks
@@ -1172,15 +1196,6 @@ check "reuse: none for a --local-port that the first did not have" 0 "$(two 1 1)
 
 # -v as in curl 8.23: the lines about credentials, cookies, SOCKS, the DNS cache, the bind, the
 # errors, and what becomes of the connection.
-# stderr_lacks NAME TEXT: the standard error of the last check does not hold TEXT.
-stderr_lacks() {
-  if grep -qF "$2" "$work/stderr"; then
-    echo "FAIL $1: '$2' in the standard error"
-    fail=1
-  else
-    echo "ok   $1"
-  fi
-}
 check "-v names the credentials of the server" 0 "" -sv -u a:b -o /dev/null \
   "http://127.0.0.1:$http/"
 stderr_has "  with the user" "* Server auth using Basic with user 'a'"

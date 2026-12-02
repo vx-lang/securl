@@ -2175,7 +2175,7 @@ peer : &SessionPeer) -> Result<i32, Failure> {
   }
   // libcurl loads the client certificate first: a key that does not load fails before these.
   let mut resume = Vec<u8>::new();
-  if !config.has_cert_error {
+  if !config.has_cert_error && config.keeps_sessions() {
     match sessions.take(peer) {
       Option<TlsSession>::Some(s) => {
         if config.verifies() && s.verify_result != 0i64 {
@@ -2205,12 +2205,14 @@ peer : &SessionPeer) -> Result<i32, Failure> {
     }
   }
   if verbose && !config.has_cert_error {
-    verbose_info(console, &alpn_offer_line(offer_h2));
+    if config.offers_alpn() {
+      verbose_info(console, &alpn_offer_line(offer_h2));
+    }
     console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
   }
   let trace = console.tls_trace();
   let started = c.start_tls(config, host, host_is_ip, offer_h2, &trace, &resume);
-  if started.is_ok() {
+  if started.is_ok() && config.keeps_sessions() {
     sessions.put(peer, c.tls_session(proxy));
   }
   if !verbose {
@@ -2223,7 +2225,10 @@ peer : &SessionPeer) -> Result<i32, Failure> {
     Result<i32, Failure>::Ok(_v) => {
       let report = c.tls_report(host, host_is_ip, checks);
       for line in handshake_lines(&report, proxy, host, checks).iter() {
-        verbose_info(console, line);
+        // With `--no-alpn`, curl has no line about ALPN.
+        if config.offers_alpn() || !starts_lit(line, "ALPN: ") {
+          verbose_info(console, line);
+        }
       }
     },
     Result<i32, Failure>::Err(f) => {

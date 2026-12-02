@@ -188,6 +188,9 @@ struct Config {
   tls13_ciphers : Vec<u8>,
   curves : Vec<u8>,
   sigalgs : Vec<u8>,
+  // `--no-alpn` and `--no-sessionid`.
+  no_alpn : bool,
+  no_sessionid : bool,
   // `--compressed`: ask for gzip and deflate, and decode them.
   compressed : bool,
   // `--tr-encoding`: ask for gzip as a transfer coding, and decode the transfer codings.
@@ -452,6 +455,8 @@ pub fn default_config() -> Config {
     tls13_ciphers : Vec<u8>::new(),
     curves : Vec<u8>::new(),
     sigalgs : Vec<u8>::new(),
+    no_alpn : false,
+    no_sessionid : false,
     compressed : false,
     tr_encoding : false,
     proxytunnel : false,
@@ -723,6 +728,9 @@ const OPT_CIPHERS : i32 = 165;
 const OPT_TLS13_CIPHERS : i32 = 166;
 const OPT_CURVES : i32 = 167;
 const OPT_SIGALGS : i32 = 168;
+const OPT_ALPN : i32 = 169;
+const OPT_SESSIONID : i32 = 170;
+const OPT_SSL_SESSIONS : i32 = 171;
 
 // curl's CURLAUTH_BASIC, for `--socks5-basic`.
 const SOCKS5_AUTH_BASIC : i32 = 1;
@@ -909,6 +917,9 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "tls13-ciphers") { return OPT_TLS13_CIPHERS; }
   if eq_lit(name, "curves") { return OPT_CURVES; }
   if eq_lit(name, "sigalgs") { return OPT_SIGALGS; }
+  if eq_lit(name, "alpn") { return OPT_ALPN; }
+  if eq_lit(name, "sessionid") { return OPT_SESSIONID; }
+  if eq_lit(name, "ssl-sessions") { return OPT_SSL_SESSIONS; }
   return OPT_UNKNOWN;
 }
 
@@ -985,7 +996,7 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_PREPROXY || id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST
     || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP
     || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR
-    || (id >= OPT_CIPHERS && id <= OPT_SIGALGS);
+    || (id >= OPT_CIPHERS && id <= OPT_SIGALGS) || id == OPT_SSL_SESSIONS;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -1582,6 +1593,20 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   if id == OPT_CRLF {
     cfg.crlf = enable;
     return done();
+  }
+  // `--alpn` and `--sessionid`, which curl documents as `--no-alpn` and `--no-sessionid`.
+  if id == OPT_ALPN {
+    cfg.no_alpn = !enable;
+    return done();
+  }
+  if id == OPT_SESSIONID {
+    cfg.no_sessionid = !enable;
+    return done();
+  }
+  // `--ssl-sessions` needs the session export of libcurl, which curl 8.23 builds without.
+  if id == OPT_SSL_SESSIONS {
+    return Result<i32, Failure>::Err(option_error(shown,
+      "the installed libcurl version does not support this"));
   }
   if id >= OPT_CIPHERS && id <= OPT_SIGALGS {
     if value.len() == 0 {

@@ -538,6 +538,9 @@ struct TlsConfig {
   cert_error : TlsError,
   // curl's lines of `-v` for the lists that it set, which each connection writes first.
   setup_notes : Vec<Vec<u8>>,
+  // `--no-alpn` turns ALPN off, and `--no-sessionid` the reuse of TLS sessions.
+  alpn : bool,
+  sessions : bool,
   // The file and the folder of certificate authorities that it loaded, for `-v`. Both are empty
   // with `-k`, and when the system has neither, so that it has only the paths of OpenSSL.
   ca_file : Vec<u8>,
@@ -652,6 +655,8 @@ impl TlsConfig {
       has_cert_error : false,
       cert_error : tls_error(0, Vec<u8>::new()),
       setup_notes : Vec<Vec<u8>>::new(),
+      alpn : true,
+      sessions : true,
       ca_file : Vec<u8>::new(),
       ca_dir : Vec<u8>::new()
     };
@@ -830,6 +835,26 @@ impl TlsConfig {
     if sigalgs.len() > 0 && !set_list(self.ctx, 3, sigalgs) {
       self.list_error("failed setting signature algorithms: ", sigalgs, true);
     }
+  }
+
+  /// `--no-alpn`: no ALPN in the handshakes, so no HTTP/2 over TLS.
+  pub fn no_alpn(self : &mut TlsConfig) -> void {
+    self.alpn = false;
+  }
+
+  /// Whether the handshakes offer protocols with ALPN.
+  pub fn offers_alpn(self : &TlsConfig) -> bool {
+    return self.alpn;
+  }
+
+  /// `--no-sessionid`: no TLS session is kept or resumed.
+  pub fn no_sessions(self : &mut TlsConfig) -> void {
+    self.sessions = false;
+  }
+
+  /// Whether the connections keep and resume TLS sessions.
+  pub fn keeps_sessions(self : &TlsConfig) -> bool {
+    return self.sessions;
   }
 
   /// curl's lines of `-v` for the lists of `set_cipher_lists`.
@@ -1475,6 +1500,9 @@ offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
     }
   }
   let identity = check_identity(config, host, host_is_ip);
+  if !config.alpn {
+    return Result<PeerIdentity, TlsError>::Ok(identity);
+  }
   let mut alpn = Vec<u8>::new();
   if offer_h2 {
     alpn.push(2u8);

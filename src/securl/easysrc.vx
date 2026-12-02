@@ -738,6 +738,12 @@ forms : &Vec<FormPart>) -> bool {
   if cfg.tls13_ciphers.len() > 0 {
     set_str(src, "CURLOPT_TLS13_CIPHERS", &cfg.tls13_ciphers);
   }
+  if cfg.no_sessionid {
+    set_long_force(src, "CURLOPT_SSL_SESSIONID_CACHE", 0i64);
+  }
+  if cfg.no_alpn {
+    set_long_force(src, "CURLOPT_SSL_ENABLE_ALPN", 0i64);
+  }
 
   // The network.
   if cfg.has_bind_interface {
