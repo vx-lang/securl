@@ -175,6 +175,9 @@ fn request_us(info : &TransferInfo) -> i64 {
 /// handshake, go with them.
 struct TlsSettings {
   server : TlsConfig,
+  // The settings for a server at another origin than the first one of a transfer, which leave
+  // out the client certificate. None when there is no `--cert`, and `server` holds for all.
+  other_origin : Option<TlsConfig>,
   proxy : TlsConfig,
   server_pin : PinnedKey,
   proxy_pin : PinnedKey,
@@ -2207,14 +2210,30 @@ looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions) -> Result<Conn, Fail
   }
   if secure {
     // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no. As libcurl,
-    // `--pinnedpubkey` is only for the first host of the transfer.
+    // `--pinnedpubkey` and the client certificate are only for the first origin of the
+    // transfer.
     let mut server_pin = no_pinned_key();
     if first_origin {
       server_pin = clone_pinned_key(&tls.server_pin);
     }
-    let _tls = tls_handshake(&mut c, &tls.server, &server_pin, &u.host,
-      host_is_address(&u.host, u.ipv6), !cfg.no_h2 && !cfg.http10, false, cfg.verbose, console,
-      sessions, &server_peer(cfg, u, first_origin))?;
+    let is_ip = host_is_address(&u.host, u.ipv6);
+    let offer_h2 = !cfg.no_h2 && !cfg.http10;
+    let peer = server_peer(cfg, u, first_origin);
+    let mut shaken = false;
+    if !first_origin {
+      match &tls.other_origin {
+        Option<TlsConfig>::Some(other) => {
+          let _other = tls_handshake(&mut c, other, &server_pin, &u.host, is_ip, offer_h2, false,
+            cfg.verbose, console, sessions, &peer)?;
+          shaken = true;
+        },
+        Option<TlsConfig>::None() => {}
+      }
+    }
+    if !shaken {
+      let _tls = tls_handshake(&mut c, &tls.server, &server_pin, &u.host, is_ip, offer_h2, false,
+        cfg.verbose, console, sessions, &peer)?;
+    }
     info.time_appconnect = info.time_appconnect + request_us(info);
   }
   if cfg.verbose {

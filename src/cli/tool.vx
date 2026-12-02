@@ -1332,6 +1332,39 @@ parts : &Vec<DataPart>) -> Vec<Vec<u8>> {
   return contents;
 }
 
+/// The TLS settings for the server, read with the file right. `with_cert` adds the client
+/// certificate of `--cert`, which only the first origin of a transfer gets.
+fn server_tls_config(files : &Files, cfg : &Config, with_cert : bool) -> Result<TlsConfig, TlsError> {
+  let mut tls = TlsConfig::new(files, cfg.insecure, &cfg.cacert, &cfg.capath)?;
+  tls.set_versions(cfg.tls_min, cfg.tls_max);
+  tls.set_cipher_lists(&cfg.ciphers, &cfg.tls13_ciphers, cfg.tls_min, cfg.tls_max);
+  if with_cert && cfg.cert.len() > 0 {
+    tls.use_client_cert(files, &ClientCert {
+      cert : clone_bytes(&cfg.cert),
+      cert_type : clone_bytes(&cfg.cert_type),
+      has_key : cfg.key.len() > 0,
+      key : clone_bytes(&cfg.key),
+      key_type : clone_bytes(&cfg.key_type),
+      has_pass : cfg.has_pass,
+      pass : clone_bytes(&cfg.pass)
+    });
+  }
+  tls.set_groups(&cfg.curves, &cfg.sigalgs);
+  if cfg.has_crlfile {
+    tls.use_crl_file(files, &cfg.crlfile);
+  }
+  if cfg.cert_status {
+    tls.request_status();
+  }
+  if cfg.no_alpn {
+    tls.no_alpn();
+  }
+  if cfg.no_sessionid {
+    tls.no_sessions();
+  }
+  return Result<TlsConfig, TlsError>::Ok(tls);
+}
+
 /// Run the transfers of one group of the command line, and give the exit code of the last one.
 fn run_group(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
 cfg : &Config, session : &mut Session) -> i32 {
@@ -1477,35 +1510,22 @@ cfg : &Config, session : &mut Session) -> i32 {
 
   // The TLS settings read the certificate authorities from files, so `main` makes them with its
   // file right. The transfers get them without that right.
-  match TlsConfig::new(files, cfg.insecure, &cfg.cacert, &cfg.capath) {
-    Result<TlsConfig, TlsError>::Ok(t) => {
-      let mut tls = t;
-      tls.set_versions(cfg.tls_min, cfg.tls_max);
-      tls.set_cipher_lists(&cfg.ciphers, &cfg.tls13_ciphers, cfg.tls_min, cfg.tls_max);
-      // The client certificate, read with the file right like the certificate authorities.
+  match server_tls_config(files, cfg, true) {
+    Result<TlsConfig, TlsError>::Ok(tls) => {
+      // As libcurl, `--cert` and its key are only for the first origin of a transfer. Another
+      // origin that a redirect goes to gets the settings without them.
+      let mut other_origin = Option<TlsConfig>::None();
       if cfg.cert.len() > 0 {
-        tls.use_client_cert(files, &ClientCert {
-          cert : clone_bytes(&cfg.cert),
-          cert_type : clone_bytes(&cfg.cert_type),
-          has_key : cfg.key.len() > 0,
-          key : clone_bytes(&cfg.key),
-          key_type : clone_bytes(&cfg.key_type),
-          has_pass : cfg.has_pass,
-          pass : clone_bytes(&cfg.pass)
-        });
-      }
-      tls.set_groups(&cfg.curves, &cfg.sigalgs);
-      if cfg.has_crlfile {
-        tls.use_crl_file(files, &cfg.crlfile);
-      }
-      if cfg.cert_status {
-        tls.request_status();
-      }
-      if cfg.no_alpn {
-        tls.no_alpn();
-      }
-      if cfg.no_sessionid {
-        tls.no_sessions();
+        match server_tls_config(files, cfg, false) {
+          Result<TlsConfig, TlsError>::Ok(other) => {
+            other_origin = Option<TlsConfig>::Some(other);
+          },
+          Result<TlsConfig, TlsError>::Err(e) => {
+            let f = fail_with(e.code, e.message);
+            report(console, cfg, &f);
+            return f.code;
+          }
+        }
       }
       // The settings for an HTTPS proxy. curl takes `--capath` for it too when there is no
       // `--proxy-capath`. A run that cannot meet an HTTPS proxy gets settings that load no
@@ -1556,6 +1576,7 @@ cfg : &Config, session : &mut Session) -> i32 {
           }
           let settings = TlsSettings {
             server : tls,
+            other_origin : other_origin,
             proxy : proxy_tls,
             server_pin : server_pin,
             proxy_pin : proxy_pin

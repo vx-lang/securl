@@ -26,7 +26,7 @@ while [ ! -s "$work/ports" ] && [ $tries -lt 50 ]; do
   tries=$((tries + 1))
 done
 read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 haproxy mtlsproxy \
-  < "$work/ports"
+  optmtls < "$work/ports"
 
 fail=0
 # check NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...
@@ -474,6 +474,31 @@ check "no client certificate" 56 "" -sS --cacert "$certs/ca.pem" "$who"
 stderr_has "  with curl's message" "SSL routines::tlsv13 alert certificate required, errno 0"
 check "--cert does nothing for http://" 0 "hello over tls" -sS --cert "$work/no-such.pem" \
   "http://127.0.0.1:$http/"
+# As libcurl, the client certificate is only for the first origin of a transfer: its scheme,
+# host and port. The server on $optmtls asks for one but does without, and its /whoami says
+# "hello nobody" when none came. A redirect to another origin shows that server none, even
+# with --location-trusted, and a connection or TLS session of one goes to no other.
+opt="https://localhost:$optmtls/whoami"
+check "--cert at the first origin" 0 "hello securl test client" -sS --cacert "$certs/ca.pem" \
+  -E "$certs/client-both.pem" "$opt"
+check "  not after a redirect to another origin" 0 "hello nobody" -sS -L \
+  --cacert "$certs/ca.pem" --cert "$certs/client.pem" --key "$certs/client.key" \
+  "https://localhost:$https/to?$opt"
+check "  nor from http:// to https://" 0 "hello nobody" -sS -L --cacert "$certs/ca.pem" \
+  -E "$certs/client-both.pem" "http://localhost:$http/to?$opt"
+check "  nor to another name of the same server" 0 "hello nobody" -sSk -L \
+  -E "$certs/client-both.pem" "https://localhost:$optmtls/to?https://127.0.0.1:$optmtls/whoami"
+check "  nor with --location-trusted" 0 "hello nobody" -sS -L --location-trusted \
+  --cacert "$certs/ca.pem" -E "$certs/client-both.pem" "https://localhost:$https/to?$opt"
+check "  but again back at the first origin" 0 "hello securl test client" -sS -L \
+  --cacert "$certs/ca.pem" -E "$certs/client-both.pem" -H "Connection: close" \
+  "https://localhost:$optmtls/to?https://localhost:$https/to?$opt"
+check "  and in the next transfer, on a connection of its own" 0 "hello nobody
+hello securl test client" -sS -L --cacert "$certs/ca.pem" -E "$certs/client-both.pem" \
+  "https://localhost:$https/to?$opt" "$opt"
+check "  whose session the redirect does not resume" 0 "hello securl test client
+hello nobody" -sS -L --cacert "$certs/ca.pem" -E "$certs/client-both.pem" \
+  -H "Connection: close" "$opt" "https://localhost:$https/to?$opt"
 
 # --compressed: gzip in chunks, and deflate (zlib), decoded as they arrive. The body has 5000
 # lines, 203890 bytes.

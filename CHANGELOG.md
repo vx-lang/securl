@@ -129,6 +129,9 @@
 - **Fixed:** a crash, a double free, when the TLS sessions of two servers were resumed in
   turn, such as `https://a/ https://b/ https://a/`. Vx frees a value twice when a loop moves a
   field of it in one turn and all of it in another; securl's session cache now moves it whole.
+- **Fixed:** the client certificate of `--cert` went to every server of a transfer. As in
+  curl, it now goes only to the first origin, and a redirect to another one shows none, even
+  with `--location-trusted`.
 - **Dot segments:** `.` and `..` go as libcurl's `dedotdotify` takes them, also written as
   `%2e`, so `/a/../b/%2e%2e/c` is `/c`, as in curl.
 - **A request again:** curl's `-v` line `Issue another request to this URL` when a request goes

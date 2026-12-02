@@ -23,6 +23,7 @@ Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
+- [#4470](https://github.com/vx-lang/Vx/issues/4470): a value freed twice when a loop moves a field of it in one turn and all of it in another, so `TlsSessions::take` in `src/securl/pool.vx` moves the whole entry.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
 - `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.
 - A raw pointer casts only to the same type or from a number, so `src/sys/tls.vx` keeps the address of its TLS trace as a number, from OpenSSL's allocator.

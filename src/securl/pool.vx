@@ -156,12 +156,25 @@ fn no_tls() -> TlsKey {
   };
 }
 
-/// The TLS settings of a connection to the server. As libcurl, `--pinnedpubkey` is only for the
-/// first host of a transfer (`first_origin`), not for one that a redirect goes to.
+/// The TLS settings of a connection to the server. As libcurl, `--pinnedpubkey` and the client
+/// certificate with its key are only for the first origin of a transfer (`first_origin`), not
+/// for another one that a redirect goes to.
 fn server_tls_key(cfg : &Config, first_origin : bool) -> TlsKey {
   let mut pinned = Vec<u8>::new();
+  let mut cert = Vec<u8>::new();
+  let mut cert_type = Vec<u8>::new();
+  let mut key = Vec<u8>::new();
+  let mut key_type = Vec<u8>::new();
+  let mut has_pass = false;
+  let mut pass = Vec<u8>::new();
   if first_origin {
     pinned = clone_bytes(&cfg.pinnedpubkey);
+    cert = clone_bytes(&cfg.cert);
+    cert_type = clone_bytes(&cfg.cert_type);
+    key = clone_bytes(&cfg.key);
+    key_type = clone_bytes(&cfg.key_type);
+    has_pass = cfg.has_pass;
+    pass = clone_bytes(&cfg.pass);
   }
   return TlsKey {
     verify : !cfg.insecure,
@@ -169,12 +182,12 @@ fn server_tls_key(cfg : &Config, first_origin : bool) -> TlsKey {
     version_max : cfg.tls_max,
     ca_file : clone_bytes(&cfg.cacert),
     ca_dir : clone_bytes(&cfg.capath),
-    cert : clone_bytes(&cfg.cert),
-    cert_type : clone_bytes(&cfg.cert_type),
-    key : clone_bytes(&cfg.key),
-    key_type : clone_bytes(&cfg.key_type),
-    has_pass : cfg.has_pass,
-    pass : clone_bytes(&cfg.pass),
+    cert : cert,
+    cert_type : cert_type,
+    key : key,
+    key_type : key_type,
+    has_pass : has_pass,
+    pass : pass,
     ciphers : clone_bytes(&cfg.ciphers),
     tls13_ciphers : clone_bytes(&cfg.tls13_ciphers),
     curves : clone_bytes(&cfg.curves),
@@ -352,7 +365,7 @@ impl TlsSessions {
     }
     // The session leaves the loop whole. Vx drops the rest of a value whose field moved in one
     // turn of a loop again when the same binding moves whole in a later turn, which freed the
-    // buffers of a session in the cache twice.
+    // buffers of a session in the cache twice (Vx #4470).
     let mut found = Option<CachedSession>::None();
     let mut reversed = Vec<CachedSession>::new();
     let mut k = self.cached.len() - 1;
