@@ -824,6 +824,12 @@ check "-v of a request again for Digest" 0 "ok" -sv --digest \
   "http://u:p@127.0.0.1:$http/digest"
 stderr_has "  says so" "* Issue another request to this URL: 'http://u:p@127.0.0.1:$http/digest'"
 
+# Dot segments go as in libcurl's dedotdotify, also when a dot is written %2e.
+check "dot segments" 0 "http://127.0.0.1:$http/c" -s -o /dev/null -w '%{url_effective}' \
+  "http://127.0.0.1:$http/a/../b/%2e%2e/c"
+check "  and %2E at the end" 0 "http://127.0.0.1:$http/a/b/" -s -o /dev/null \
+  -w '%{url_effective}' "http://127.0.0.1:$http/a/%2E/b/."
+
 # An HTTP/1.0 response: curl's lines of -v before the status line and the keep-alive header.
 check "-v of an HTTP/1.0 response" 0 "ok" -sv "http://127.0.0.1:$http/http10"
 if grep -A1 -F "* HTTP 1.0, assume close after body" "$work/stderr" | grep -qF "< HTTP/1.0 200 OK"; then

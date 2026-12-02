@@ -119,6 +119,8 @@
 - **The path of a request:** as libcurl sends it to a server, with each byte from 127 up as
   `%XX` and each `%xx` in upper case, also for Digest, AWS signatures and cookies. The query,
   and the URL to an HTTP proxy, go as given.
+- **Dot segments:** `.` and `..` go as libcurl's `dedotdotify` takes them, also written as
+  `%2e`, so `/a/../b/%2e%2e/c` is `/c`, as in curl.
 - **A request again:** curl's `-v` line `Issue another request to this URL` when a request goes
   again for credentials or after a 417.
 - **`-F` with `(` and `)`:** nested multipart parts with their own type and headers, as in curl.
