@@ -610,6 +610,7 @@ forms : &Vec<FormPart>) -> bool {
   set_offt(src, "CURLOPT_RESUME_FROM_LARGE", t.resume_from);
   set_flag(src, "CURLOPT_PATH_AS_IS", cfg.path_as_is);
   set_flag(src, "CURLOPT_FILETIME", cfg.head || cfg.remote_time);
+  set_flag(src, "CURLOPT_CRLF", cfg.crlf);
   if cfg.timecond == TIMECOND_IFMODSINCE {
     set_enum(src, "CURLOPT_TIMECONDITION", "CURL_TIMECOND_IFMODSINCE");
   } else if cfg.timecond == TIMECOND_IFUNMODSINCE {
@@ -737,6 +738,7 @@ forms : &Vec<FormPart>) -> bool {
   } else if cfg.ip_version == 6 {
     set_long(src, "CURLOPT_IPRESOLVE", 2i64);
   }
+  set_auth(src, "CURLOPT_SOCKS5_AUTH", cfg.socks5_auth as u64);
   if cfg.has_service_name {
     set_str(src, "CURLOPT_SERVICE_NAME", &cfg.service_name);
   }

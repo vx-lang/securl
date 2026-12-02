@@ -168,7 +168,10 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     line_open : false,
     tls : TlsTrace::new(),
     tls_anchors : Vec<Vec<u8>>::new(),
-    anchors_loaded : Vec<Vec<u8>>::new()
+    anchors_loaded : Vec<Vec<u8>>::new(),
+    trace_ids : false,
+    transfer_id : -1i64,
+    conn_id : -1i64
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -1912,6 +1915,18 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   // A `7bit` field with a byte above 127 fails when libcurl reads it.
   let bad_7bit = form_post && has_bad_7bit(forms);
   let post_size_unknown = form_post && has_unknown_size(forms);
+  // `--crlf`: as libcurl's line-end reader, each LF of a body that is not empty goes as CRLF,
+  // and the body then has no length that curl knows, so it goes in chunks.
+  let crlf_put = cfg.crlf && this_kind == REQ_PUT && upload_body.len() > 0;
+  if crlf_put {
+    let converted = crlf_lines(&upload_body);
+    upload_body = converted;
+  }
+  let crlf_post = cfg.crlf && this_kind == REQ_POST && request_body.len() > 0;
+  let mut crlf_body = Vec<u8>::new();
+  if crlf_post {
+    crlf_body = crlf_lines(request_body);
+  }
 
   method_notes(console, cfg, this_kind);
   rate_wait(console, cfg, session);
@@ -1935,6 +1950,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   // `-v` notes data only when the data does not show on the terminal.
   console.note_data(cfg.verbose && !to_terminal);
   console.trace_tls(cfg.verbose);
+  console.show_ids(cfg.trace_ids);
   if !cfg.no_progress_meter && !cfg.silent && !cfg.parallel && !to_terminal {
     if cfg.progress_bar {
       console.bar_start(new_bar(cfg.columns, first_resume));
@@ -1943,6 +1959,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     }
   }
   loop {
+    console.next_transfer();
     info = new_info();
     state = empty_output_state();
     state.keep = keep;
@@ -1978,7 +1995,11 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       result = Result<i32, Failure>::Err(fail_lit(READ_ERROR, "read error getting mime data"));
     } else if this_kind == REQ_PUT {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        &upload_body, this_kind, form_boundary, session, &plan, from_stdin, false, &mut info,
+        &upload_body, this_kind, form_boundary, session, &plan, from_stdin || crlf_put, false,
+        &mut info, &mut state);
+    } else if crlf_post {
+      result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
+        &crlf_body, this_kind, form_boundary, session, &plan, from_stdin, true, &mut info,
         &mut state);
     } else {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,

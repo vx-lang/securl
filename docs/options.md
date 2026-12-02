@@ -8,13 +8,13 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--max-redirs` `-o` `-O` `--remote-name-all` `--output-dir` `-g` `-r` `-s` `-S` `-T` `-u`
 `--digest` `--basic` `--anyauth` `-v` `-w` `-X` `-x` `-U` `-p` `--proxytunnel`
 `--suppress-connect-headers` `--proxy-insecure` `--proxy-cacert` `--proxy-capath` `--socks4`
-`--socks4a` `--socks5` `--socks5-hostname` `--hsts` `--proxy-digest` `--proxy-basic`
+`--socks4a` `--socks5` `--socks5-hostname` `--socks5-basic` `--hsts` `--proxy-digest` `--proxy-basic`
 `--proxy-anyauth` `--noproxy` `--resolve` `--connect-to` `--unix-socket` `--path-as-is` `--raw`
 `-0` `--http1.1` `--http2` `--http2-prior-knowledge` `--url` `-m` `--connect-timeout`
 `--compressed` `--tr-encoding` `--keepalive` `--keepalive-time` `--keepalive-cnt`
-`--tcp-nodelay` `--limit-rate` `-Y` `-y` `--max-filesize` `--remove-on-error` `--next` `-K` `--stderr`
+`--tcp-nodelay` `--limit-rate` `-Y` `-y` `--crlf` `--max-filesize` `--remove-on-error` `--next` `-K` `--stderr`
 `--retry` `--retry-delay` `--retry-max-time` `--retry-connrefused` `--retry-all-errors` `-C`
-`-J` `-M` `-h` `-V` `-q` `--trace-ascii` `--trace-time` `-z` `--etag-save` `--etag-compare` `-n`
+`-J` `-M` `-h` `-V` `-q` `--trace-ascii` `--trace-time` `--trace-ids` `-z` `--etag-save` `--etag-compare` `-n`
 `--netrc-optional` `--netrc-file` `--variable` and `--expand-` before any option with a value, `--follow` `--post301` `--post302`
 `--post303` `--request-target` `--url-query` `--fail-early` `--disallow-username-in-url`
 `--oauth2-bearer` `--proxy-header` `--proxy1.0` `--http0.9` `--expect100-timeout`
@@ -51,7 +51,8 @@ does not have).
 - **`-v`:** curl's lines, also for TLS, HTTP/2, SOCKS, cookies and the bind. A CA file that
   does not load fails before the handshake, with curl's message; curl sends its client hello
   first. Over HTTP/2, a `[N bytes data]` line can come at another place, as securl sends its
-  frames at other times than nghttp2.
+  frames at other times than nghttp2. `--trace-ids` puts curl's ids on each line. `--trace`,
+  `--trace-ascii` and `--trace-time` are taken, but write no trace and no times yet.
 - **Output to a terminal:** as in curl, no meter or bar, no `[N bytes data]` lines in `-v`,
   bold header names and a linked Location with `-i`, and no binary bytes unless `-o -`. curl
   then treats every later transfer as one to the terminal; securl decides for each transfer.

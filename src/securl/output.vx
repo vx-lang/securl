@@ -51,6 +51,11 @@ struct Console {
   // The certificate authorities that the transfer loaded, which curl caches for its later
   // handshakes, so they show only the first time.
   anchors_loaded : Vec<Vec<u8>>,
+  // `--trace-ids`: each line of `-v` starts with `[T-C] `, the number of the transfer, from 0
+  // for each try of each URL, and of its last connection, or `x` before it has one.
+  trace_ids : bool,
+  transfer_id : i64,
+  conn_id : i64,
 }
 
 impl Console {
@@ -96,17 +101,79 @@ impl Console {
   }
 
   /// `text`, which starts with the prefix of a line of `-v` such as `* ` or `< `. On a line that
-  /// is open, it goes on that line without its prefix.
+  /// is open, it goes on that line without its prefix. With `--trace-ids`, each line that
+  /// starts gets the ids first.
   fn open_text(self : &mut Console, text : &Vec<u8>) -> void {
     if text.len() == 0 {
       return;
     }
+    let mut from = 0;
     if self.line_open && text.len() >= 2 {
-      self.to_stderr(&rest_from(text, 2));
+      from = 2;
+    }
+    let ids = self.ids_text();
+    if ids.len() == 0 {
+      if from > 0 {
+        self.to_stderr(&rest_from(text, from));
+      } else {
+        self.to_stderr(text);
+      }
     } else {
-      self.to_stderr(text);
+      let mut out = Vec<u8>::new();
+      let mut at = from;
+      let mut starts = !self.line_open;
+      while at < text.len() {
+        if starts {
+          append(&mut out, &ids);
+        }
+        let mut end = find_byte(text, 10u8, at);
+        if end < 0 {
+          end = text.len();
+        } else {
+          end = end + 1;
+        }
+        append_range(&mut out, text, at, end);
+        starts = true;
+        at = end;
+      }
+      self.to_stderr(&out);
     }
     self.line_open = text.get(text.len() - 1) != 10u8;
+  }
+
+  /// curl's ids of `--trace-ids` for the line of `-v` now, as `[0-1] ` or `[0-x] `, or nothing
+  /// without the option or before the first transfer.
+  fn ids_text(self : &Console) -> Vec<u8> {
+    let mut out = Vec<u8>::new();
+    if !self.trace_ids || self.transfer_id < 0i64 {
+      return out;
+    }
+    push_lit(&mut out, "[");
+    push_i64(&mut out, self.transfer_id);
+    push_lit(&mut out, "-");
+    if self.conn_id < 0i64 {
+      push_lit(&mut out, "x");
+    } else {
+      push_i64(&mut out, self.conn_id);
+    }
+    push_lit(&mut out, "] ");
+    return out;
+  }
+
+  /// Whether the lines of `-v` start with the ids of `--trace-ids`.
+  pub fn show_ids(self : &mut Console, wanted : bool) -> void {
+    self.trace_ids = wanted;
+  }
+
+  /// A try of a transfer starts: it has the next number, and no connection yet.
+  pub fn next_transfer(self : &mut Console) -> void {
+    self.transfer_id = self.transfer_id + 1i64;
+    self.conn_id = -1i64;
+  }
+
+  /// The transfer goes on the connection with the number `id` from now on.
+  pub fn on_connection(self : &mut Console, id : i32) -> void {
+    self.conn_id = id as i64;
   }
 
   /// Whether the TLS connections of the transfer that starts report their messages to `-v`.

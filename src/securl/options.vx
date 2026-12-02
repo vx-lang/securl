@@ -174,6 +174,14 @@ struct Config {
   // this many seconds stops, as in curl. 0 and 0 when not given.
   speed_limit : i64,
   speed_time : i64,
+  // `--crlf`: each LF of a body goes as CRLF.
+  crlf : bool,
+  // `--socks5-basic`: the SOCKS5 auth methods that curl names, as CURLAUTH bits, or 0 for
+  // libcurl's own. securl has no GSS-API, so its user name and password stay the only way.
+  socks5_auth : i32,
+  // `--trace-ids`: each line of `-v` starts with the ids of its transfer and its connection. A
+  // global option.
+  trace_ids : bool,
   // `--compressed`: ask for gzip and deflate, and decode them.
   compressed : bool,
   // `--tr-encoding`: ask for gzip as a transfer coding, and decode the transfer codings.
@@ -431,6 +439,9 @@ pub fn default_config() -> Config {
     keepalive_cnt : 0i64,
     speed_limit : 0i64,
     speed_time : 0i64,
+    crlf : false,
+    socks5_auth : 0,
+    trace_ids : false,
     compressed : false,
     tr_encoding : false,
     proxytunnel : false,
@@ -695,6 +706,12 @@ const OPT_SPEED_LIMIT : i32 = 157;
 const OPT_SPEED_TIME : i32 = 158;
 const OPT_PROTO : i32 = 159;
 const OPT_PROTO_REDIR : i32 = 160;
+const OPT_SOCKS5_BASIC : i32 = 162;
+const OPT_CRLF : i32 = 163;
+const OPT_TRACE_IDS : i32 = 164;
+
+// curl's CURLAUTH_BASIC, for `--socks5-basic`.
+const SOCKS5_AUTH_BASIC : i32 = 1;
 
 // The protocols of `--proto` and `--proto-redir`: the ones that securl has.
 const PROTO_HTTP : i32 = 1;
@@ -871,6 +888,9 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "proto-default") { return OPT_PROTO_DEFAULT; }
   if eq_lit(name, "proto") { return OPT_PROTO; }
   if eq_lit(name, "proto-redir") { return OPT_PROTO_REDIR; }
+  if eq_lit(name, "socks5-basic") { return OPT_SOCKS5_BASIC; }
+  if eq_lit(name, "crlf") { return OPT_CRLF; }
+  if eq_lit(name, "trace-ids") { return OPT_TRACE_IDS; }
   return OPT_UNKNOWN;
 }
 
@@ -1538,6 +1558,19 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_HEADER {
     cfg.headers.push(clone_bytes(value));
+    return done();
+  }
+  if id == OPT_CRLF {
+    cfg.crlf = enable;
+    return done();
+  }
+  if id == OPT_SOCKS5_BASIC {
+    // curl's `togglebit`.
+    if enable {
+      cfg.socks5_auth = cfg.socks5_auth | SOCKS5_AUTH_BASIC;
+    } else if (cfg.socks5_auth & SOCKS5_AUTH_BASIC) != 0 {
+      cfg.socks5_auth = cfg.socks5_auth - SOCKS5_AUTH_BASIC;
+    }
     return done();
   }
   if id == OPT_PROTO {
@@ -2403,6 +2436,8 @@ struct Globals {
   parallel : bool,
   has_libcurl : bool,
   libcurl : Vec<u8>,
+  // `--trace-ids`, or `ids` or `all` in `--trace-config`.
+  trace_ids : bool,
 }
 
 /// What an option asks of the caller besides the change to the configuration.
@@ -2464,7 +2499,8 @@ pub fn new_arg_parser() -> ArgParser {
       styled_output : true,
       parallel : false,
       has_libcurl : false,
-      libcurl : Vec<u8>::new()
+      libcurl : Vec<u8>::new(),
+      trace_ids : false
     },
     still_flags : true,
     show_help : false,
@@ -2665,6 +2701,32 @@ impl ArgParser {
       self.globals.has_libcurl = true;
       self.globals.libcurl = clone_bytes(value);
       return done();
+    }
+    if id == OPT_TRACE_IDS {
+      self.globals.trace_ids = enable;
+      return done();
+    }
+    if id == OPT_TRACE_CONFIG {
+      // As curl's `set_trace_config`: `ids` and `all`, or with `-` before them, turn the ids of
+      // `--trace-ids` on or off. securl has none of the other parts of libcurl to trace.
+      let mut at = 0;
+      while at <= value.len() {
+        let mut end = find_byte(value, 44u8, at);
+        if end < 0 {
+          end = value.len();
+        }
+        let mut turned_on = true;
+        let mut name_at = at;
+        if end > at && (value.get(at) == 45u8 || value.get(at) == 43u8) {
+          turned_on = value.get(at) == 43u8;
+          name_at = at + 1;
+        }
+        let part = range_of(value, name_at, end);
+        if eq_lit_nocase(&part, "ids") || eq_lit_nocase(&part, "all") {
+          self.globals.trace_ids = turned_on;
+        }
+        at = end + 1;
+      }
     }
     if id == OPT_PROGRESS_BAR {
       self.globals.progress_bar = enable;
@@ -2981,6 +3043,7 @@ impl ArgParser {
       g.parallel = self.globals.parallel;
       g.has_libcurl = self.globals.has_libcurl;
       g.libcurl = clone_bytes(&self.globals.libcurl);
+      g.trace_ids = self.globals.trace_ids;
       g.show_help = self.show_help;
       g.show_version = self.show_version;
       g.show_manual = self.show_manual;

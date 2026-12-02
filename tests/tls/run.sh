@@ -394,6 +394,9 @@ check "a SOCKS5 user and password" 0 "hello over tls" -sS -x "socks5h://user:sec
 logged "  reach the proxy" "SOCKS5 atyp=3 localhost:$http user=user"
 check "  and -U too" 0 "hello over tls" -sS -x "socks5h://$s" -U user:secret \
   "http://localhost:$http/"
+check "  and --socks5-basic" 0 "hello over tls" -sS --socks5-basic -x "socks5h://$s" \
+  -U user:secret "http://localhost:$http/"
+logged "  reach the proxy" "SOCKS5 atyp=3 localhost:$http user=user"
 check "a SOCKS5 password that the proxy refuses" 97 "" -sS -x "socks5h://user:wrong@$s" \
   "http://localhost:$http/"
 stderr_has "  with curl's message" "User was rejected by the SOCKS5 server (1 1)."
@@ -768,6 +771,29 @@ check "%{size_upload}" 0 "6" -s -d abcdef -o /dev/null -w '%{size_upload}' \
 printf 'hello world' > "$work/upload.txt"
 check "  of a chunked upload" 0 "21" -s -T "$work/upload.txt" -H 'Transfer-Encoding: chunked' \
   -o /dev/null -w '%{size_upload}' "http://127.0.0.1:$http/"
+
+# --crlf: each LF of a body that does not follow a CR goes as CRLF, and the body goes in chunks,
+# as in curl. The 9 bytes become 11, and 21 with the chunks.
+printf 'a\nb\r\nc\rd\n' > "$work/lines.txt"
+check "--crlf with -T" 0 "21" -s --crlf -T "$work/lines.txt" -o /dev/null -w '%{size_upload}' \
+  "http://127.0.0.1:$http/"
+check "  and with --data-binary" 0 "21" -s --crlf --data-binary @"$work/lines.txt" -o /dev/null \
+  -w '%{size_upload}' "http://127.0.0.1:$http/"
+check "  and an empty body" 0 "0" -s --crlf -d '' -o /dev/null -w '%{size_upload}' \
+  "http://127.0.0.1:$http/"
+check "  and HTTP/1.0" 25 "" -sS --crlf -0 -T "$work/lines.txt" "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: (25) Chunky upload is not supported by HTTP 1.0"
+
+# --trace-ids: the transfer and the connection of each line of -v, as in curl.
+check "--trace-ids" 0 "" -sv --trace-ids -o /dev/null -o /dev/null "http://127.0.0.1:$http/" \
+  "http://127.0.0.1:$http/"
+stderr_has "  on the first transfer" "[0-0] *   Trying 127.0.0.1:$http..."
+stderr_has "  and on the second, on the same connection" "[1-0] > GET / HTTP/1.1"
+check "  and --trace-config ids" 0 "" -sv --trace-config ids -o /dev/null \
+  "http://127.0.0.1:$http/"
+stderr_has "  the same" "[0-0] > GET / HTTP/1.1"
+check "  and with no connection yet" 6 "" -sv --trace-ids "http://nonexistent.invalid/"
+stderr_has "  has the transfer" "[0-0] * Could not resolve host: nonexistent.invalid"
 
 # The TCP options of libcurl, in its order: TCP_NODELAY, then keepalive after 60 seconds, every
 # 60 seconds, 9 times.

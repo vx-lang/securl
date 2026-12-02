@@ -2955,6 +2955,7 @@ sinks : &mut Sinks)
         if alive {
           link.conn.reused = true;
           info.conn_id = link.conn.id;
+          console.on_connection(link.conn.id);
           info.remote_address = clone_bytes(&link.conn.remote_address);
           info.local_address = clone_bytes(&link.conn.local_address);
           if cfg.verbose {
@@ -2995,6 +2996,7 @@ session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks 
   // As libcurl, the connection has its number before it connects, so one that fails has one.
   let id = session.pool.new_id();
   info.conn_id = id;
+  console.on_connection(id);
   let mut c = connected(connect_phase(network, tls, cfg, u, proxy, address, secure, tunnel,
     connect_deadline, auth, info, console, sinks, &mut session.looked_up,
     &mut session.tls_sessions), &started)?;

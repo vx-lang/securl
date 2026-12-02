@@ -141,6 +141,21 @@ pub fn starts_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
   return true;
 }
 
+/// `bytes` with each LF that does not follow a CR as CRLF, as libcurl's line-end reader of
+/// `--crlf` makes it.
+pub fn crlf_lines(bytes : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut after_cr = false;
+  for b in bytes.iter() {
+    if *b == 10u8 && !after_cr {
+      out.push(13u8);
+    }
+    out.push(*b);
+    after_cr = *b == 13u8;
+  }
+  return out;
+}
+
 /// The index of the first `b` in `a` at or after `from`, or -1.
 pub fn find_byte(a : &Vec<u8>, b : u8, from : i32) -> i32 {
   let mut i = from;
