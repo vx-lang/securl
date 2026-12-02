@@ -119,6 +119,9 @@
 - **The path of a request:** as libcurl sends it to a server, with each byte from 127 up as
   `%XX` and each `%xx` in upper case, also for Digest, AWS signatures and cookies. The query,
   and the URL to an HTTP proxy, go as given.
+- **Fixed:** a crash, a double free, when the TLS sessions of two servers were resumed in
+  turn, such as `https://a/ https://b/ https://a/`. Vx frees a value twice when a loop moves a
+  field of it in one turn and all of it in another; securl's session cache now moves it whole.
 - **Dot segments:** `.` and `..` go as libcurl's `dedotdotify` takes them, also written as
   `%2e`, so `/a/../b/%2e%2e/c` is `/c`, as in curl.
 - **A request again:** curl's `-v` line `Issue another request to this URL` when a request goes

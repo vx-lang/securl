@@ -1157,6 +1157,11 @@ stderr_lacks "  and no ALPN line" "ALPN"
 check "a session for the next connection" 0 "" -sv --cacert "$certs/ca.pem" -o /dev/null \
   -H 'Connection: close' "https://localhost:$https/" -o /dev/null "https://localhost:$https/"
 stderr_has "  is resumed" "SSL reusing session"
+# Sessions of two servers in turn: each comes out of the cache whole (securl freed one twice).
+check "sessions of two servers in turn" 0 "200 200 200 200 " -s -k -H 'Connection: close' \
+  -o /dev/null -o /dev/null -o /dev/null -o /dev/null -w '%{http_code} ' \
+  "https://localhost:$https/" "https://127.0.0.1:$https/" "https://localhost:$https/" \
+  "https://127.0.0.1:$https/"
 check "  but not with --no-sessionid" 0 "" -sv --no-sessionid --cacert "$certs/ca.pem" \
   -o /dev/null -H 'Connection: close' "https://localhost:$https/" -o /dev/null \
   "https://localhost:$https/"

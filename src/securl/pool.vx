@@ -317,14 +317,17 @@ impl TlsSessions {
     if at < 0 {
       return Option<TlsSession>::None();
     }
-    let mut taken = Option<TlsSession>::None();
+    // The session leaves the loop whole. Vx drops the rest of a value whose field moved in one
+    // turn of a loop again when the same binding moves whole in a later turn, which freed the
+    // buffers of a session in the cache twice.
+    let mut found = Option<CachedSession>::None();
     let mut reversed = Vec<CachedSession>::new();
     let mut k = self.cached.len() - 1;
     loop {
       match self.cached.pop() {
         Option<CachedSession>::Some(c) => {
           if k == at {
-            taken = Option<TlsSession>::Some(c.session);
+            found = Option<CachedSession>::Some(c);
           } else {
             reversed.push(c);
           }
@@ -345,7 +348,14 @@ impl TlsSessions {
         }
       }
     }
-    return taken;
+    match found {
+      Option<CachedSession>::Some(hit) => {
+        return Option<TlsSession>::Some(hit.session);
+      },
+      Option<CachedSession>::None() => {
+        return Option<TlsSession>::None();
+      }
+    }
   }
 
   /// Keep `session` of `peer`, as libcurl's `cf_scache_peer_add_session`: a TLS 1.2 session
