@@ -63,9 +63,8 @@ does not have).
   `--hsts` reads and writes the cache with a file.
 - **Proxies:** `-x`, the proxy variables of the environment, `--noproxy`, and SOCKS 4, 4a, 5
   and 5h, also over a Unix-domain socket. `--preproxy` is a SOCKS proxy before the HTTP proxy.
-- **`--interface`:** an interface, a host name or an address. For an interface, securl binds
-  an address of it, as curl does where it cannot bind the socket to the device. curl 8.23 on
-  Linux binds to the device, which Vx's `std::net` cannot do yet.
+- **`--interface`:** an interface, a host name or an address, as in curl. securl binds the
+  socket to the interface, and where the system does not allow that, an address of it.
 - **`localhost`:** securl connects to the addresses that the system gives the name. curl
   always tries `::1` first.
 

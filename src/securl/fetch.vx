@@ -2803,7 +2803,9 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
   }
   let host = interface_host(&cfg.bind_interface)?;
   bind.device = interface_device(&cfg.bind_interface);
-  if bind.device.len() > 0 {
+  bind.host_given = starts_lit(&cfg.bind_interface, "host!")
+    || starts_lit(&cfg.bind_interface, "ifhost!");
+  if bind.device.len() > 0 && !bind.host_given {
     bind.devices = interface_addresses();
   }
   if host.len() == 0 {
@@ -2812,8 +2814,8 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
     return Result<LocalBind, Failure>::Ok(bind);
   }
   bind.name = clone_bytes(&host);
-  if bind.device.len() > 0 && has_device(&bind.devices, &bind.device) {
-    // libcurl binds to an address of the interface, and never looks the name up.
+  if bind.device.len() > 0 && !bind.host_given && has_device(&bind.devices, &bind.device) {
+    // libcurl binds to the interface or an address of it, and never looks the name up.
     return Result<LocalBind, Failure>::Ok(bind);
   }
   if parse_ipv4(&host).is_some() || parse_ipv6(&host).is_some() {
@@ -2844,13 +2846,21 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
   return Result<LocalBind, Failure>::Ok(bind);
 }
 
-/// The interface of `--interface VALUE` whose address libcurl binds: NAME of `if!NAME` and of
-/// a plain `NAME`. Empty for `host!` and `ifhost!`, which bind the host.
+/// The network device of `--interface VALUE` that libcurl binds the socket to: NAME of
+/// `if!NAME` and of a plain `NAME`, and IFACE of `ifhost!IFACE!HOST`. Empty for `host!`.
 fn interface_device(value : &Vec<u8>) -> Vec<u8> {
   if starts_lit(value, "if!") {
     return rest_from(value, 3);
   }
-  if starts_lit(value, "host!") || starts_lit(value, "ifhost!") {
+  if starts_lit(value, "ifhost!") {
+    let rest = rest_from(value, 7);
+    let bang = find_byte(&rest, 33u8, 0);
+    if bang > 0 {
+      return range_of(&rest, 0, bang);
+    }
+    return Vec<u8>::new();
+  }
+  if starts_lit(value, "host!") {
     return Vec<u8>::new();
   }
   return clone_bytes(value);

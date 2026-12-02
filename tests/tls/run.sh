@@ -1171,10 +1171,18 @@ else
   fail=1
 fi
 
-# --interface with an interface binds an address of it, as libcurl does when it cannot bind
-# the socket to the device. curl 8.23 binds to the device on Linux, and says so in -v.
+# A connect that the system refuses at once: Linux has no TCP to the broadcast address.
+check "-v of a connect that fails at once" 7 "" -sv "http://255.255.255.255:80/"
+stderr_has "  says so" "* Immediate connect fail for 255.255.255.255: Network is unreachable"
+stderr_has "  and names the any address" \
+  "* connect to 255.255.255.255 port 80 from 0.0.0.0 port 0 failed: Network is unreachable"
+
+# --interface with an interface binds the socket to that network device, as curl does.
 check "--interface of an interface" 0 "127.0.0.1" -sS --interface 'if!lo' -o /dev/null \
   -w '%{local_ip}' "http://127.0.0.1:$http/"
+check "  and -v" 0 "" -sv --interface 'if!lo' -o /dev/null "http://127.0.0.1:$http/"
+stderr_has "  says so" "* socket successfully bound to interface 'lo'"
+stderr_lacks "  and binds no port" "* Local port:"
 check "  and a plain name of one" 0 "127.0.0.1" -sS --interface lo -o /dev/null \
   -w '%{local_ip}' "http://127.0.0.1:$http/"
 check "  and an interface that is not there" 45 "" -sv --interface 'if!no-such-if' \
@@ -1257,6 +1265,15 @@ if best:
       "* determined scope_id=$llindex for link-local address from local interface"
     check "  and --interface of the interface" 0 "$lladdr" -sS --interface "if!$llname" \
       -o /dev/null -w '%{local_ip}' "http://[$lladdr%25$llname]:$v6/"
+    # On that device, the socket cannot reach 127.0.0.1, which is on lo.
+    "$curl" -sS -m 2 --interface "if!$llname" "http://127.0.0.1:$http/" > /dev/null 2>&1
+    got=$?
+    if [ "$got" = 28 ] || [ "$got" = 7 ]; then
+      echo "ok     and with it 127.0.0.1 is out of reach"
+    else
+      echo "FAIL   and with it 127.0.0.1 is out of reach: exit $got (want 28 or 7)"
+      fail=1
+    fi
   else
     echo "skip link-local addresses: no interface with one"
   fi

@@ -117,10 +117,13 @@ struct LocalBind {
   // `--interface`, and its host, for curl's lines of `-v`. The host is empty for `if!NAME`.
   interface : bool,
   name : Vec<u8>,
-  // The interface whose address to bind, for `if!NAME` and a plain `NAME`, or empty, and
-  // whether it is `if!NAME`, which is never a host. `devices` are the addresses of the
-  // interfaces of the machine.
+  // The network device to bind the socket to: NAME of `if!NAME`, IFACE of `ifhost!IFACE!HOST`
+  // and a plain `NAME`, or empty. `host_given` is for `host!` and `ifhost!`, whose host is
+  // never an interface, and `device_only` for `if!NAME`, which is never a host. `devices` are
+  // the addresses of the interfaces of the machine, to bind an address of the device where the
+  // system does not bind the socket to it.
   device : Vec<u8>,
+  host_given : bool,
   device_only : bool,
   devices : Vec<IfAddress>,
   // The address of the host for a connection over IPv4 and over IPv6, as libcurl's lookup of
@@ -140,6 +143,7 @@ pub fn no_bind() -> LocalBind {
     interface : false,
     name : Vec<u8>::new(),
     device : Vec<u8>::new(),
+    host_given : false,
     device_only : false,
     devices : Vec<IfAddress>::new(),
     for_v4 : Vec<u8>::new(),
@@ -187,6 +191,46 @@ fn connect_from_by(network : &Network, address : &String, local : &String, deadl
   return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
     return TcpStream::try_connect_from(network, address, local);
   });
+}
+
+/// `TcpStream::try_connect_on`, which gives up at `deadline`.
+fn connect_on_by(network : &Network, address : &String, device : &String, local : &String,
+deadline : Instant) -> Result<TcpStream, ConnectFailure> {
+  if deadline == Instant::never() {
+    return TcpStream::try_connect_on(network, address, device, local);
+  }
+  if past_deadline(deadline) {
+    return failed_before_socket(NetError::Cancelled);
+  }
+  return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
+    return TcpStream::try_connect_on(network, address, device, local);
+  });
+}
+
+/// Whether `tried` failed because the system did not bind the socket to the network device.
+fn device_bind_failed(tried : &Result<TcpStream, ConnectFailure>) -> bool {
+  match tried {
+    Result<TcpStream, ConnectFailure>::Err(f) => {
+      match f.error {
+        NetError::CannotBindDevice(_code) => {
+          return true;
+        },
+        _ => {
+          return false;
+        }
+      }
+    },
+    Result<TcpStream, ConnectFailure>::Ok(_s) => {
+      return false;
+    }
+  }
+}
+
+/// curl's line of `-v` for a socket that it bound to the network device `device`.
+fn device_note(device : &Vec<u8>) -> Vec<u8> {
+  let mut m = lit_then("socket successfully bound to interface '", device);
+  push_lit(&mut m, "'");
+  return m;
 }
 
 /// `ip:port`, with the IPv6 address `ip` in brackets.
@@ -452,8 +496,43 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
   if v6 {
     local_ip = lit("::");
   }
+  // As libcurl's `bindlocal`, the socket goes on the network device first. For `if!NAME` and a
+  // plain `NAME` that is all: no address is bound. Where the system does not bind the socket to
+  // the device, libcurl binds an address of the device instead.
+  let mut device_errno = 19;
+  let mut also_device = false;
+  let mut device_text = String::new();
+  match to_string(&bind.device) {
+    Option<String>::Some(named) => {
+      device_text = named;
+    },
+    Option<String>::None() => {}
+  }
+  if bind.interface && device_text.len() > 0 && !bind.host_given {
+    let no_local = String::new();
+    match connect_on_by(network, dial, &device_text, &no_local, deadline) {
+      Result<TcpStream, ConnectFailure>::Ok(on_stream) => {
+        notes.push(device_note(&bind.device));
+        return Result<TcpStream, ConnectFailure>::Ok(on_stream);
+      },
+      Result<TcpStream, ConnectFailure>::Err(on_failed) => {
+        match on_failed.error {
+          NetError::CannotBindDevice(errno) => {
+            device_errno = errno;
+          },
+          _ => {
+            notes.push(device_note(&bind.device));
+            return Result<TcpStream, ConnectFailure>::Err(on_failed);
+          }
+        }
+      }
+    }
+  } else if bind.interface && device_text.len() > 0 {
+    // `ifhost!IFACE!HOST` binds both, and goes on without the device when it cannot bind it.
+    also_device = true;
+  }
   let mut on_device = false;
-  if bind.interface && bind.device.len() > 0 {
+  if bind.interface && bind.device.len() > 0 && !bind.host_given {
     let dev = device_address(&bind.devices, &bind.device, v6, &address_ip(&target),
       zone_scope_id);
     if dev.found == DEVICE_FOUND {
@@ -473,10 +552,13 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
       // libcurl tried to bind the socket to the device first, which is what the error number
       // is about.
       let mut iface_fail = lit_then("Could not bind to interface '", &bind.device);
-      push_lit(&mut iface_fail, "' with errno 19: No such device");
+      push_lit(&mut iface_fail, "' with errno ");
+      push_i64(&mut iface_fail, device_errno as i64);
+      push_lit(&mut iface_fail, ": ");
+      append(&mut iface_fail, &connect_error_text(NetError::Os(device_errno)));
       notes.push(iface_fail);
       notes.push(unbound_note(&target));
-      return failed_before_socket(NetError::CannotBind(19));
+      return failed_before_socket(NetError::CannotBind(device_errno));
     }
   }
   if bind.interface && !on_device {
@@ -491,10 +573,13 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
       // libcurl tried the name as a device first, which is what the error number is about.
       notes.push(lit_then("Could not resolve host: ", &bind.name));
       let mut m = lit_then("Could not bind to '", &bind.name);
-      push_lit(&mut m, "' with errno 19: No such device");
+      push_lit(&mut m, "' with errno ");
+      push_i64(&mut m, device_errno as i64);
+      push_lit(&mut m, ": ");
+      append(&mut m, &connect_error_text(NetError::Os(device_errno)));
       notes.push(m);
       notes.push(unbound_note(&target));
-      return failed_before_socket(NetError::CannotBind(19));
+      return failed_before_socket(NetError::CannotBind(device_errno));
     }
     let ip_v6 = find_byte(&ip, 58u8, 0) >= 0;
     let mut m = lit_then("Name '", &bind.name);
@@ -524,7 +609,17 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
         return failed_before_socket(NetError::CannotBind(0));
       }
     }
-    let tried = connect_from_by(network, dial, &local, deadline);
+    let mut tried = failed_before_socket(NetError::CannotBind(0));
+    if also_device {
+      tried = connect_on_by(network, dial, &device_text, &local, deadline);
+      if device_bind_failed(&tried) {
+        // libcurl goes on with the host alone.
+        also_device = false;
+        tried = connect_from_by(network, dial, &local, deadline);
+      }
+    } else {
+      tried = connect_from_by(network, dial, &local, deadline);
+    }
     match tried {
       Result<TcpStream, ConnectFailure>::Ok(stream) => {
         notes.push(local_port_note(port));
@@ -606,6 +701,9 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
       if code == 13 {
         return lit("Permission denied");
       }
+      if code == 19 {
+        return lit("No such device");
+      }
       if code == 22 {
         return lit("Invalid argument");
       }
@@ -646,27 +744,50 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
   }
 }
 
-/// curl's `-v` line for a connect to `target` that failed: `connect to A port P from B port Q
-/// failed: E`. Empty when the socket had no local address, as after a failed bind, and when the
-/// time limit stopped the connect; curl has no such line for those.
-fn connect_note(target : &String, failed : &ConnectFailure) -> Vec<u8> {
-  let local = without_scope(&failed.local.to_bytes());
-  if local.len() == 0 {
-    return Vec<u8>::new();
-  }
+/// curl's `-v` lines for a connect to `target` that failed: `connect to A port P from B port Q
+/// failed: E`. A connect that the system refused at once, as with no route, leaves the socket
+/// with no local address, and curl says `Immediate connect fail` first and names the any
+/// address with port 0. None when a bind failed, which has lines of its own, and when the time
+/// limit stopped the connect.
+fn connect_notes(target : &String, failed : &ConnectFailure) -> Vec<Vec<u8>> {
+  let mut out = Vec<Vec<u8>>::new();
   match failed.error {
     NetError::Cancelled() => {
-      return Vec<u8>::new();
+      return out;
+    },
+    NetError::CannotBind(_bind_code) => {
+      return out;
+    },
+    NetError::CannotBindDevice(_device_code) => {
+      return out;
+    },
+    NetError::BadAddress() => {
+      return out;
     },
     _ => {}
   }
+  let target_bytes = target.to_bytes();
+  let mut local = without_scope(&failed.local.to_bytes());
+  if local.len() == 0 {
+    if target_bytes.len() > 0 && target_bytes.get(0) == 91u8 {
+      local = lit("[::]:0");
+    } else {
+      local = lit("0.0.0.0:0");
+    }
+    let mut first = lit("Immediate connect fail for ");
+    append(&mut first, &address_ip(&target_bytes));
+    push_lit(&mut first, ": ");
+    append(&mut first, &connect_error_text(failed.error));
+    out.push(first);
+  }
   let mut m = lit("connect to ");
-  push_ip_port(&mut m, &target.to_bytes());
+  push_ip_port(&mut m, &target_bytes);
   push_lit(&mut m, " from ");
   push_ip_port(&mut m, &local);
   push_lit(&mut m, " failed: ");
   append(&mut m, &connect_error_text(failed.error));
-  return m;
+  out.push(m);
+  return out;
 }
 
 /// The local end of `stream` as `ip:port`, or the end of its peer with `peer`. Empty when the
@@ -756,9 +877,9 @@ deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Resu
       return Result<Conn, Failure>::Ok(c);
     },
     Result<TcpStream, ConnectFailure>::Err(failed) => {
-      let tried = connect_note(&target, &failed);
-      if tried.len() > 0 {
-        notes.push(tried);
+      let tried_lines = connect_notes(&target, &failed);
+      for tried_line in tried_lines.iter() {
+        notes.push(clone_bytes(tried_line));
       }
       match failed.error {
         NetError::CannotBind(errno) => {

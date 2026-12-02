@@ -17,6 +17,7 @@ Fixed in Vx:
 - [PR #3613](https://github.com/vx-lang/Vx/pull/3613): `std::fs` had no create that fails when the file is there, for `--no-clobber`.
 - [#4284](https://github.com/vx-lang/Vx/issues/4284): a name seen only through another import clashed with a module's own, so `core::ptr::find_byte` clashed with securl's `find_byte`.
 - [#4423](https://github.com/vx-lang/Vx/issues/4423): `std::net` gave no local address of a connect that failed, for curl's `-v` line `connect to A port P from B port Q failed`.
+- [#4450](https://github.com/vx-lang/Vx/issues/4450): `std::net` could not bind a socket to a network device before the connect, for `--interface`.
 
 Open:
 
