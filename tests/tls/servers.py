@@ -38,6 +38,7 @@ the decoded VALUE, for `--hsts`, and `/sts-to?URL` sends one with a redirect to 
 that, for `--retry`. `/ranged` and `/no-ranges` send the text of `ENCODED` with and without
 Range requests, for `-C`. A path under `/cd/` names its file in a Content-Disposition, for `-J`.
 `/http10` answers with HTTP/1.0, and `/http10-keep` with `Connection: keep-alive` too.
+`/digest` asks for Digest credentials, and answers any request that has some.
 
 It runs until it is killed.
 """
@@ -342,6 +343,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", self.path[4:])
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path == "/digest":
+            # A Digest challenge, and "ok" for any request with credentials.
+            if "Authorization" in self.headers:
+                self.send_body(b"ok\n")
+            else:
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Digest realm="r", nonce="n1", qop="auth"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
         elif self.path in ("/http10", "/http10-keep"):
             # An HTTP/1.0 response, which closes the connection unless it says keep-alive.
             keep = self.path == "/http10-keep"

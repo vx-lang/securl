@@ -573,6 +573,51 @@ fn bracket_host(inside : &Vec<u8>) -> Option<BracketHost> {
 
 /// The URL that a redirect to `location` leads to from `base`. `location` can be a whole URL,
 /// a URL with no scheme (`//host/path`), an absolute path, a query or a relative path.
+/// The path and query `target` as libcurl sends them to a server: the path as libcurl's
+/// `urlencode_str` gives it for CURLU_URLENCODE, with a space as %20, a control byte or a byte
+/// from 127 up as %XX, and the hex digits of each %xx in upper case, and the query as it is.
+pub fn request_path(target : &Vec<u8>) -> Vec<u8> {
+  let mut end = find_byte(target, 63u8, 0);
+  if end < 0 {
+    end = target.len();
+  }
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < end {
+    let b = target.get(i);
+    if b == 32u8 {
+      push_lit(&mut out, "%20");
+      i = i + 1;
+    } else if b < 32u8 || b >= 127u8 {
+      out.push(37u8);
+      out.push(hex_digit(b / 16u8));
+      out.push(hex_digit(b % 16u8));
+      i = i + 1;
+    } else if b == 37u8 && i + 2 < end && is_hex(target.get(i + 1)) && is_hex(target.get(i + 2)) {
+      out.push(37u8);
+      out.push(upper_hex(target.get(i + 1)));
+      out.push(upper_hex(target.get(i + 2)));
+      i = i + 3;
+    } else {
+      out.push(b);
+      i = i + 1;
+    }
+  }
+  append_range(&mut out, target, end, target.len());
+  return out;
+}
+
+fn is_hex(b : u8) -> bool {
+  return (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 70u8) || (b >= 97u8 && b <= 102u8);
+}
+
+fn upper_hex(b : u8) -> u8 {
+  if b >= 97u8 && b <= 102u8 {
+    return b - 32u8;
+  }
+  return b;
+}
+
 pub fn resolve_location(base : &Url, location : &Vec<u8>) -> Result<Url, Failure> {
   // As libcurl's `urlencode_str`: after the host, a space becomes %20 in the path and + in the
   // query, and a control byte or a byte from 127 up becomes %XX.

@@ -794,6 +794,17 @@ check "  and an empty body" 0 "0" -s --crlf -d '' -o /dev/null -w '%{size_upload
 check "  and HTTP/1.0" 25 "" -sS --crlf -0 -T "$work/lines.txt" "http://127.0.0.1:$http/"
 stderr_has "  with curl's message" "curl: (25) Chunky upload is not supported by HTTP 1.0"
 
+# The path of a request goes as libcurl's CURLU_URLENCODE makes it: bytes from 127 up as %XX,
+# and %xx in upper case. The query goes as it is.
+e=$(printf '\303\251')
+check "the path of a request" 0 "" -sv -o /dev/null "http://127.0.0.1:$http/d%2fx/caf$e%7e?q=%2f$e"
+stderr_has "  is encoded as in curl" "> GET /d%2Fx/caf%C3%A9%7E?q=%2f$e HTTP/1.1"
+
+# A request that goes again for credentials gets curl's line, with the URL as given.
+check "-v of a request again for Digest" 0 "ok" -sv --digest \
+  "http://u:p@127.0.0.1:$http/digest"
+stderr_has "  says so" "* Issue another request to this URL: 'http://u:p@127.0.0.1:$http/digest'"
+
 # An HTTP/1.0 response: curl's lines of -v before the status line and the keep-alive header.
 check "-v of an HTTP/1.0 response" 0 "ok" -sv "http://127.0.0.1:$http/http10"
 if grep -A1 -F "* HTTP 1.0, assume close after body" "$work/stderr" | grep -qF "< HTTP/1.0 200 OK"; then

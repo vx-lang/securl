@@ -116,6 +116,11 @@
   `HTTP/1.0 connection set to keep alive` before that header.
 - **`--aws-sigv4`:** AWS Signature Version 4, with curl's canonical request, so the headers
   match curl's byte for byte. The secret key of `-u` goes only into the signing key.
+- **The path of a request:** as libcurl sends it to a server, with each byte from 127 up as
+  `%XX` and each `%xx` in upper case, also for Digest, AWS signatures and cookies. The query,
+  and the URL to an HTTP proxy, go as given.
+- **A request again:** curl's `-v` line `Issue another request to this URL` when a request goes
+  again for credentials or after a 417.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

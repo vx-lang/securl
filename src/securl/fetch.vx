@@ -1169,6 +1169,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   // What `--aws-sigv4` signs: the body of `-d` even after a redirect made a GET of the POST,
   // as libcurl.
+  // The path of the request as libcurl takes it for Digest, AWS signatures and cookies: with
+  // its bytes encoded and its %XX in upper case.
+  let req_path = request_path(&u.path);
   let mut aws_request = no_aws_request();
   if cfg.has_aws_sigv4 {
     let mut postfields = Vec<u8>::new();
@@ -1181,7 +1184,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       hostname : clone_bytes(&u.host),
       host : host_header_value(u),
       method : clone_bytes(&method),
-      target : clone_bytes(&u.path),
+      target : clone_bytes(&req_path),
       headers : clone_lines(headers),
       has_postfields : sinks.post_fields,
       postfields : postfields,
@@ -1194,7 +1197,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   // The credentials go only where their scope allows (`server_credential`).
   let allowed = may_send(creds, u);
-  let auth_header = output_auth(&mut auth.host, &mut auth.digest, creds, u, &u.path,
+  let auth_header = output_auth(&mut auth.host, &mut auth.digest, creds, u, &req_path,
     has_custom(headers, "Authorization"), &method, &aws_request);
   // The credentials of an HTTP proxy go with each request that goes through it. The CONNECT of
   // a tunnel sends its own.
@@ -1206,14 +1209,14 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   let proxy_allowed = may_send(&proxy_creds, &proxy.url);
   let proxy_header = output_auth(&mut auth.proxy, &mut auth.proxy_digest, &proxy_creds,
-    &proxy.url, &u.path, has_custom(headers, "Proxy-Authorization"), &method,
+    &proxy.url, &req_path, has_custom(headers, "Proxy-Authorization"), &method,
     &no_aws_request());
   // Before Digest has its nonce, a POST or a PUT goes with an empty body, as a probe.
   let probe = needs_probe(auth) && sends_body;
   // The cookies of the engine that match the host and the path. `build_request` adds those of
   // `-b`, where the scope allows.
   let cookie_host = cookie_host_of(headers, u, same_host);
-  let cookie_path = path_of(&u.path);
+  let cookie_path = path_of(&req_path);
   let secure_context = secure || (!proxy.used && (eq_lit_nocase(&cookie_host, "localhost")
     || eq_lit(&cookie_host, "127.0.0.1") || eq_lit(&cookie_host, "::1")));
   let cookies = cookie_header(&session.jar, &cookie_host, &cookie_path, secure_context);
@@ -3888,7 +3891,14 @@ form_boundary : &Vec<u8>, session : &mut Session, console : &mut Console, sinks 
 info : &mut TransferInfo,
 opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   let parsed = parse_url(url_text, cfg.path_as_is)?;
+  let given_scheme = clone_bytes(&parsed.scheme);
   let first = hsts_upgrade(console, cfg, &mut session.hsts, parsed);
+  // The URL of the transfer as libcurl keeps it, for its line when it asks again for the same
+  // URL: as given, the HSTS form of it, or the target of the last redirect.
+  let mut again_text = clone_bytes(url_text);
+  if !same_bytes(&given_scheme, &first.scheme) {
+    again_text = url_text(&first);
+  }
   // Where the credentials of `-u` and the cookies of the user may go, for the whole transfer.
   let scope = transfer_scope(&first, cfg.location_trusted);
   // `--aws-sigv4` replaces the other methods, as libcurl's CURLOPT_AWS_SIGV4.
@@ -3966,10 +3976,16 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     };
     if hop.expect_failed && !no_expect {
       no_expect = true;
+      if cfg.verbose {
+        verbose_info(console, &again_line(&again_text));
+      }
       continue;
     }
     if hop.retry && auth_rounds < MAX_AUTH_ROUNDS {
       auth_rounds = auth_rounds + 1;
+      if cfg.verbose {
+        verbose_info(console, &again_line(&again_text));
+      }
       continue;
     }
     if !hop.follow {
@@ -4003,10 +4019,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     }
     let next_text = url_text(&next);
     if cfg.verbose {
-      let mut m = lit("Issue another request to this URL: '");
-      append(&mut m, &next_text);
-      push_lit(&mut m, "'");
-      verbose_info(console, &m);
+      verbose_info(console, &again_line(&next_text));
     }
     // 301, 302 and 303 turn a POST into a GET, as browsers do. 303 turns a PUT into a GET too.
     // 307 and 308 keep the method and the body.
@@ -4040,9 +4053,22 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       has_referer = true;
       referer = url_text_without_login(&u);
     }
+    let next_scheme = clone_bytes(&next.scheme);
     u = hsts_upgrade(console, cfg, &mut session.hsts, next);
+    again_text = clone_bytes(&next_text);
+    if !same_bytes(&next_scheme, &u.scheme) {
+      again_text = url_text(&u);
+    }
     info.num_redirects = redirects;
   }
+}
+
+/// libcurl's line of `-v` when it sends a request again to `url`, or follows a redirect to it.
+fn again_line(url : &Vec<u8>) -> Vec<u8> {
+  let mut m = lit("Issue another request to this URL: '");
+  append(&mut m, url);
+  push_lit(&mut m, "'");
+  return m;
 }
 
 /// The next response head, over HTTP/2 or HTTP/1. `informational` says that a 1xx response
