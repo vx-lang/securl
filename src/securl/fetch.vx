@@ -1886,7 +1886,7 @@ fn no_head_notes() -> HeadNotes {
 }
 
 /// The notes of `head` itself: those of nghttp2 about the fields of an HTTP/2 head that it
-/// ignored.
+/// ignored, and those about HTTP/1.0.
 fn head_notes_of(head : &ResponseHead) -> HeadNotes {
   let mut notes = no_head_notes();
   let mut k = 0;

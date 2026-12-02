@@ -551,8 +551,9 @@ struct ResponseHead {
   error_quiet : bool,
   // The lines of `-v` for the error, when they are not just `error`.
   error_notes : Vec<Vec<u8>>,
-  // nghttp2's notes about fields of an HTTP/2 head that it ignored, each before the line of
-  // `raw` at its number in `field_note_at`.
+  // The lines of `-v` that libcurl writes as it reads the head, each before the line of `raw` at
+  // its number in `field_note_at`: nghttp2's notes about fields of an HTTP/2 head that it
+  // ignored, and those about HTTP/1.0 and its keep-alive.
   field_note_at : Vec<i32>,
   field_notes : Vec<Vec<u8>>,
   // The request asked for transfer codings (`--tr-encoding`), so the Transfer-Encoding codings
@@ -696,7 +697,10 @@ pub fn parse_status_line(line : &Vec<u8>, head : &mut ResponseHead) -> bool {
     }
   }
   if head.version == 10 {
+    // libcurl's line of `-v`, before the status line.
     head.close = true;
+    head.field_note_at.push(0);
+    head.field_notes.push(lit("HTTP 1.0, assume close after body"));
   }
   return true;
 }
@@ -859,6 +863,9 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
       head.close = true;
     } else if head.version == 10 && find_seq(&words, &lit("keep-alive"), 0) >= 0 {
       head.close = false;
+      // `index` counts the status line as 1, the notes as 0.
+      head.field_note_at.push(index - 1);
+      head.field_notes.push(lit("HTTP/1.0 connection set to keep alive"));
     }
     return;
   }

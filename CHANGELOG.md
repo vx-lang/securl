@@ -112,6 +112,8 @@
   with the same lists.
 - **`--no-alpn` and `--no-sessionid`:** no ALPN, and so no HTTP/2 over TLS, and no reuse of
   TLS sessions, as in curl. `--ssl-sessions` fails as in curl 8.23, which has no session export.
+- **HTTP/1.0 in `-v`:** curl's `HTTP 1.0, assume close after body` before the status line, and
+  `HTTP/1.0 connection set to keep alive` before that header.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

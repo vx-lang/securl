@@ -794,6 +794,23 @@ check "  and an empty body" 0 "0" -s --crlf -d '' -o /dev/null -w '%{size_upload
 check "  and HTTP/1.0" 25 "" -sS --crlf -0 -T "$work/lines.txt" "http://127.0.0.1:$http/"
 stderr_has "  with curl's message" "curl: (25) Chunky upload is not supported by HTTP 1.0"
 
+# An HTTP/1.0 response: curl's lines of -v before the status line and the keep-alive header.
+check "-v of an HTTP/1.0 response" 0 "ok" -sv "http://127.0.0.1:$http/http10"
+if grep -A1 -F "* HTTP 1.0, assume close after body" "$work/stderr" | grep -qF "< HTTP/1.0 200 OK"; then
+  echo "ok     says it closes, before the status line"
+else
+  echo "FAIL   says it closes, before the status line"
+  fail=1
+fi
+check "  and one with keep-alive" 0 "ok" -sv "http://127.0.0.1:$http/http10-keep"
+if grep -A1 -F "* HTTP/1.0 connection set to keep alive" "$work/stderr" \
+    | grep -qF "< Connection: keep-alive"; then
+  echo "ok     says it stays open, before that header"
+else
+  echo "FAIL   says it stays open, before that header"
+  fail=1
+fi
+
 # --trace-ids: the transfer and the connection of each line of -v, as in curl.
 check "--trace-ids" 0 "" -sv --trace-ids -o /dev/null -o /dev/null "http://127.0.0.1:$http/" \
   "http://127.0.0.1:$http/"

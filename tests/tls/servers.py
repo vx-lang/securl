@@ -37,6 +37,7 @@ system (libbrotlienc), brotli bodies. `/sts?VALUE` sends a Strict-Transport-Secu
 the decoded VALUE, for `--hsts`, and `/sts-to?URL` sends one with a redirect to URL. A path under `/flaky/` answers 503 the first time and 200 after
 that, for `--retry`. `/ranged` and `/no-ranges` send the text of `ENCODED` with and without
 Range requests, for `-C`. A path under `/cd/` names its file in a Content-Disposition, for `-J`.
+`/http10` answers with HTTP/1.0, and `/http10-keep` with `Connection: keep-alive` too.
 
 It runs until it is killed.
 """
@@ -341,6 +342,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", self.path[4:])
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif self.path in ("/http10", "/http10-keep"):
+            # An HTTP/1.0 response, which closes the connection unless it says keep-alive.
+            keep = self.path == "/http10-keep"
+            head = b"HTTP/1.0 200 OK\r\nContent-Length: 3\r\n"
+            if keep:
+                head += b"Connection: keep-alive\r\n"
+            self.wfile.write(head + b"\r\nok\n")
+            self.close_connection = not keep
         elif self.path == "/to-https":
             https_port = self.server.https_port
             self.send_response(302)
