@@ -1,0 +1,7 @@
+aws:amz:us-east-1:s3
+s3.us-east-1.amazonaws.com
+GET
+/a%20b/c?x=1&b=2&a
+X-Amz-Meta-A:  b  c 
+x-amz-date: 20231114T221320Z
+

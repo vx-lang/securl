@@ -1,0 +1,67 @@
+// libFuzzer target: AWS Signature Version 4, securl::sigv4. tools/build-fuzzers.sh builds it,
+// and `make fuzz` runs it. The input is lines: the value of `--aws-sigv4`, the host name, the
+// method, the path and query, then `-H` headers up to an empty line, then the body. A panic,
+// which stops the program, is a crash for libFuzzer.
+import core::option;
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::failure;
+import securl::sigv4;
+
+/// The input of libFuzzer as bytes.
+fn input_of(data : *const u8, len : i64) -> Vec<u8> {
+  let mut bytes = Vec<u8>::new();
+  let mut i = 0i64;
+  while i < len {
+    bytes.push(unsafe { data[i] });
+    i = i + 1i64;
+  }
+  return bytes;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  let mut lines = Vec<Vec<u8>>::new();
+  let mut start = 0;
+  let mut body = Vec<u8>::new();
+  let mut in_body = false;
+  while start < input.len() && !in_body {
+    let mut end = find_byte(&input, 10u8, start);
+    if end < 0 {
+      end = input.len();
+    }
+    let line = range_of(&input, start, end);
+    if lines.len() >= 4 && line.len() == 0 {
+      in_body = true;
+      body = rest_from(&input, end + 1);
+    } else {
+      lines.push(line);
+    }
+    start = end + 1;
+  }
+  while lines.len() < 4 {
+    lines.push(Vec<u8>::new());
+  }
+  let mut request = no_aws_request();
+  request.present = true;
+  request.params = clone_bytes(lines.get_ref(0));
+  request.hostname = clone_bytes(lines.get_ref(1));
+  request.host = clone_bytes(lines.get_ref(1));
+  request.method = clone_bytes(lines.get_ref(2));
+  request.target = clone_bytes(lines.get_ref(3));
+  let mut i = 4;
+  while i < lines.len() {
+    request.headers.push(clone_bytes(lines.get_ref(i)));
+    i = i + 1;
+  }
+  request.has_postfields = body.len() > 0;
+  request.postfields = body;
+  request.post_payload = request.has_postfields;
+  request.empty_method = !request.has_postfields;
+  request.now = 1700000000i64;
+  let mut notes = Vec<Vec<u8>>::new();
+  let _plan = aws_plan(&request, &mut notes);
+  return 0;
+}

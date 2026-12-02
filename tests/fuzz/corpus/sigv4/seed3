@@ -1,0 +1,5 @@
+aws:amz
+127.0.0.1
+PUT
+/%2Fx?%41=1&=2&a=&a
+host: other
