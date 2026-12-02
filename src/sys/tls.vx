@@ -64,6 +64,7 @@ extern "C" {
   fn SSL_get0_alpn_selected(ssl : *const i8, data : *mut u64, len : *mut u32) -> void;
   fn SSL_connect(ssl : *mut i8) -> i32;
   fn SSL_read(ssl : *mut i8, buffer : *mut u8, len : i32) -> i32;
+  fn SSL_pending(ssl : *const i8) -> i32;
   fn SSL_write(ssl : *mut i8, buffer : *const u8, len : i32) -> i32;
   fn SSL_shutdown(ssl : *mut i8) -> i32;
   fn SSL_get_error(ssl : *mut i8, ret : i32) -> i32;
@@ -146,6 +147,8 @@ extern "C" {
   fn X509_STORE_add_lookup(store : *mut i8, method : *const i8) -> *mut i8;
   fn X509_load_crl_file(lookup : *mut i8, file : *const i8, kind : i32) -> i32;
   fn X509_STORE_set_flags(store : *mut i8, flags : u64) -> i32;
+  fn X509_STORE_get0_param(store : *mut i8) -> *mut i8;
+  fn X509_VERIFY_PARAM_clear_flags(param : *mut i8, flags : u64) -> i32;
   // `--pinnedpubkey`: the public key of a certificate, which the certificate owns, and its DER
   // form. `out` points at the address to write at, which the call moves past what it wrote.
   fn X509_get_X509_PUBKEY(cert : *const i8) -> *const i8;
@@ -320,6 +323,11 @@ const TLSEXT_STATUSTYPE_OCSP : i64 = 1i64;
 // libcurl's flags of the store with a CRL file: X509_V_FLAG_CRL_CHECK, X509_V_FLAG_CRL_CHECK_ALL
 // and X509_V_FLAG_TRUSTED_FIRST.
 const CRL_FLAGS : u64 = 32780u64;
+// libcurl's flags of the store without one: X509_V_FLAG_TRUSTED_FIRST and
+// X509_V_FLAG_PARTIAL_CHAIN, so that a certificate in the store that is not self-signed is a
+// trust anchor too, and `--cacert` may name an intermediate or the certificate of the server.
+const ANCHOR_FLAGS : u64 = 557056u64;
+const X509_V_FLAG_PARTIAL_CHAIN : u64 = 524288u64;
 const X509_FILETYPE_PEM : i32 = 1;
 
 // The file types of OpenSSL.
@@ -753,6 +761,12 @@ impl TlsConfig {
       // As a curl built with CURL_CA_FALLBACK: the paths that OpenSSL knows.
       let _paths = unsafe { SSL_CTX_set_default_verify_paths(ctx) };
     }
+    // libcurl's flags of the store. `use_crl_file` takes the partial chains away again, as
+    // libcurl does with a CRL file.
+    let store = unsafe { SSL_CTX_get_cert_store(ctx as *const i8) };
+    if !is_null(store as *const i8) {
+      let _flags = unsafe { X509_STORE_set_flags(store, ANCHOR_FLAGS) };
+    }
     unsafe { ERR_clear_error(); }
     return Result<TlsConfig, TlsError>::Ok(config);
   }
@@ -880,6 +894,10 @@ impl TlsConfig {
     if loaded {
       // As libcurl: each certificate of the chain needs the CRL of its issuer.
       let _flags = unsafe { X509_STORE_set_flags(store, CRL_FLAGS) };
+      // OpenSSL cannot check the CRLs of a partial chain.
+      let _partial = unsafe {
+        X509_VERIFY_PARAM_clear_flags(X509_STORE_get0_param(store), X509_V_FLAG_PARTIAL_CHAIN)
+      };
       self.crl_file = clone_of(file);
     } else {
       self.has_crl_error = true;
@@ -1267,6 +1285,28 @@ impl NetStream {
   /// Make each wait of the stream from now on give up at `at`.
   pub fn set_deadline(self : &mut NetStream, at : Instant) -> void {
     self.deadline = at;
+  }
+
+  /// Whether input waits on the connection: bytes, its end or an error. As libcurl's check of
+  /// an idle connection, whose TLS filter asks the socket and the socket polls with no wait,
+  /// it reads nothing, so OpenSSL does not answer the end of the connection with an alert.
+  /// Bytes that OpenSSL already holds count too.
+  pub fn input_pending(self : &NetStream) -> bool {
+    if !is_null(self.ssl as *const i8) && unsafe { SSL_pending(self.ssl as *const i8) } > 0 {
+      return true;
+    }
+    if !is_null(self.inner as *const i8) {
+      if unsafe { SSL_pending(self.inner as *const i8) } > 0 {
+        return true;
+      }
+      if unsafe { BIO_ctrl(self.inner_in, BIO_CTRL_PENDING, 0i64, 0 as *mut i8) } > 0i64 {
+        return true;
+      }
+    }
+    let mut pollfd = Vec<i32>::new();
+    pollfd.push(socket_fd(&self.sock));
+    pollfd.push(POLLIN);
+    return unsafe { poll(pollfd.as_mut_ptr(), 1u64, 0) } != 0;
   }
 
   /// Start TLS on this connection, for the server `host`, with the settings of `config`. It

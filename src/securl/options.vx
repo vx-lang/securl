@@ -1119,6 +1119,35 @@ fn takes_file(id : i32) -> bool {
     || id == OPT_PROXY_KEY;
 }
 
+/// The name of an option whose file must exist when curl reads it (`existingfile`), or empty.
+fn checked_file_name(id : i32) -> Vec<u8> {
+  if id == OPT_CACERT {
+    return lit("cacert");
+  }
+  if id == OPT_PROXY_CACERT {
+    return lit("proxy-cacert");
+  }
+  if id == OPT_NETRC_FILE {
+    return lit("netrc-file");
+  }
+  if id == OPT_CRLFILE {
+    return lit("crlfile");
+  }
+  if id == OPT_PROXY_CRLFILE {
+    return lit("proxy-crlfile");
+  }
+  return Vec<u8>::new();
+}
+
+/// Whether `--no-` may come before the option: curl's `ARG_BOOL` options. Those with a value,
+/// and those of `ARG_NONE` such as `--http1.1`, `--ipv4` and `--next`, cannot be reversed.
+fn is_boolean(id : i32) -> bool {
+  return !takes_value(id) && id != OPT_ANYAUTH && id != OPT_HTTP10 && id != OPT_HTTP11
+    && id != OPT_HTTP2 && id != OPT_HTTP2_PRIOR_KNOWLEDGE && id != OPT_IPV4 && id != OPT_IPV6
+    && id != OPT_NEXT && id != OPT_PROXY_TLSV1 && id != OPT_TLSV1 && id != OPT_TLSV1_0
+    && id != OPT_TLSV1_1 && id != OPT_TLSV1_2 && id != OPT_TLSV1_3;
+}
+
 /// The bit of the protocol `name` among those that securl has, as curl's `proto_token` finds
 /// it in any case, or 0.
 pub fn protocol_bit(name : &Vec<u8>) -> i32 {
@@ -2694,6 +2723,12 @@ struct Step {
   // `add_variable`.
   has_variable : bool,
   variable : Vec<u8>,
+  // `--cacert`, `--proxy-cacert`, `--netrc-file`, `--crlfile` and `--proxy-crlfile`: the
+  // caller checks that the file `check_file` exists, as curl's `existingfile`, with the name
+  // of the option for its message.
+  has_file_check : bool,
+  check_file : Vec<u8>,
+  check_name : Vec<u8>,
   // `-h` or `-V`: curl stops reading the command line and shows the help or the version.
   stop : bool,
 }
@@ -2763,6 +2798,10 @@ struct WordsStop {
   // A `--variable` option: its argument, for the caller to read.
   has_variable : bool,
   variable : Vec<u8>,
+  // An option whose file must exist: the file, and the name of the option for curl's message.
+  has_file_check : bool,
+  check_file : Vec<u8>,
+  check_name : Vec<u8>,
   // The words ended, or `-h` or `-V` stopped the reading.
   finished : bool,
 }
@@ -2780,6 +2819,9 @@ fn no_step() -> Step {
     line_kind : LINES_URLS,
     has_variable : false,
     variable : Vec<u8>::new(),
+    has_file_check : false,
+    check_file : Vec<u8>::new(),
+    check_name : Vec<u8>::new(),
     stop : false
   };
 }
@@ -2849,6 +2891,12 @@ impl ArgParser {
       append(&mut m, value);
       push_lit(&mut m, "' looks like a flag.");
       self.warnings.push(m);
+    }
+    let checked = checked_file_name(id);
+    if checked.len() > 0 {
+      step.has_file_check = true;
+      step.check_file = clone_bytes(value);
+      step.check_name = checked;
     }
     if id == OPT_NEXT {
       step.next_group = true;
@@ -3017,7 +3065,11 @@ impl ArgParser {
       if id == OPT_UNKNOWN && starts_lit(&name, "no-") {
         let rest = rest_from(&name, 3);
         let base = long_option(&rest);
-        if base != OPT_UNKNOWN && !takes_value(base) {
+        if base != OPT_UNKNOWN && !is_boolean(base) {
+          return Result<Step, Failure>::Err(option_error(shown,
+            "the given option cannot be reversed with a --no- prefix"));
+        }
+        if base != OPT_UNKNOWN {
           id = base;
           enable = false;
         }
@@ -3208,6 +3260,14 @@ impl ArgParser {
           stop.config_option = clone_bytes(word);
           return Result<WordsStop, Failure>::Ok(stop);
         }
+        if step.has_file_check {
+          let mut stop = words_stop(i, false);
+          stop.has_file_check = true;
+          stop.check_file = step.check_file;
+          stop.check_name = step.check_name;
+          stop.config_option = clone_bytes(word);
+          return Result<WordsStop, Failure>::Ok(stop);
+        }
       } else {
         let _added = add_url(&mut self.current, word, word)?;
         i = i + 1;
@@ -3292,6 +3352,9 @@ fn words_stop(at : i32, finished : bool) -> WordsStop {
     line_kind : LINES_URLS,
     has_variable : false,
     variable : Vec<u8>::new(),
+    has_file_check : false,
+    check_file : Vec<u8>::new(),
+    check_name : Vec<u8>::new(),
     finished : finished
   };
 }
@@ -3469,9 +3532,17 @@ fn config_warning(file : &Vec<u8>, lineno : i32, option : &Vec<u8>, what : *cons
 /// unit tests.
 pub fn parse_args(args : &Vec<Vec<u8>>) -> Result<Config, Failure> {
   let mut p = new_arg_parser();
-  let stop = p.words(args, 0)?;
-  if stop.has_config {
-    return Result<Config, Failure>::Err(fail_lit(FAILED_INIT, "-K needs the tool"));
+  let mut at = 0;
+  loop {
+    let stop = p.words(args, at)?;
+    if stop.has_config {
+      return Result<Config, Failure>::Err(fail_lit(FAILED_INIT, "-K needs the tool"));
+    }
+    if stop.finished {
+      break;
+    }
+    // The other stops are for the tool's file right, which this has not: it reads on.
+    at = stop.at;
   }
   let mut groups = p.finish();
   if groups.len() != 1 {

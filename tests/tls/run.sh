@@ -139,8 +139,50 @@ check "an IPv6 zone is not part of the name" 3 "" \
 check "missing --cacert file" 2 "" \
   -sS --cacert "$work/no-such-file.pem" "https://localhost:$https/"
 stderr_has "  with curl's message" "provided to --cacert does not exist"
+# As curl's `existingfile`: in the order of the command line, before the options after it, and
+# with no line of its own after -s without -S.
+check "  with -s before it" 2 "" -s --cacert "$work/no-such-file.pem" \
+  "https://localhost:$https/"
+stderr_lacks "  says only that the option is badly used" "does not exist"
+check "  and the first missing file" 2 "" -sS --crlfile "$work/no-such-crl.pem" \
+  --cacert "$work/no-such-file.pem" "https://localhost:$https/"
+stderr_has "  is the one curl names" "curl: option --crlfile: is badly used here"
+check "  before an unknown option" 2 "" -sS --cacert "$work/no-such-file.pem" --no-such-option \
+  "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: option --cacert: is badly used here"
+check "  and an empty name" 2 "" -sS --cacert= "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: The file '' provided to --cacert does not exist"
+printf 'cacert = %s\n' "$work/no-such-file.pem" > "$work/cacert.cfg"
+# Wide lines, so that curl does not cut the long path.
+curl_env="COLUMNS=1000"
+check "  in a config file" 2 "" -sS -K "$work/cacert.cfg" "https://localhost:$https/"
+curl_env=
+stderr_order "  with curl's lines" "curl: The file '$work/no-such-file.pem' provided to --cacert" \
+  "curl: $work/cacert.cfg:1 config file option 'cacert' is badly used here" \
+  "curl: option -K: is badly used here"
 check "a --cacert file that holds no certificate" 77 "" \
   -sS --cacert "$here/run.sh" "https://localhost:$https/"
+# As libcurl, a certificate of --cacert that is not self-signed is a trust anchor too, here the
+# certificate of the server itself. Not with --crlfile, below.
+check "--cacert with the certificate of the server" 0 "hello over tls" -sS \
+  --cacert "$certs/server.pem" "https://localhost:$https/"
+check "  and --proxy-cacert with that of the proxy" 0 "hello over tls" -sS -k \
+  -x "https://localhost:$tlsproxy" --proxy-cacert "$certs/server.pem" "https://localhost:$https/"
+# --no- reverses only the options of curl that are on or off.
+check "--no- before an option with a value" 2 "" -sS --no-cacert x "https://localhost:$https/"
+stderr_has "  with curl's message" \
+  "curl: option --no-cacert: the given option cannot be reversed with a --no- prefix"
+check "  and before --http1.1" 2 "" -sS --no-http1.1 "https://localhost:$https/"
+stderr_has "  with curl's message" \
+  "curl: option --no-http1.1: the given option cannot be reversed with a --no- prefix"
+# libcurl keeps the message of an error in 256 bytes with the zero, so curl prints at most 255
+# bytes of it, and -w %{errormsg} has as many.
+long=$(printf '%060d' 0 | tr 0 a)
+long="$long.$long.$long.$long.$long.invalid"
+cut=$(printf 'Could not resolve host: %s' "$long" | head -c 255)
+check "an error of more than 255 bytes" 6 "$cut" -sS -w '%{errormsg}' "http://$long/"
+stderr_has "  is cut as curl cuts it" "curl: (6) $cut"
+stderr_lacks "  and not longer" ".invalid"
 check "1 MiB in chunks" 0 "200 1048576" \
   -sS --cacert "$certs/ca.pem" -o "$work/big" -w '%{http_code} %{size_download}' \
   "https://localhost:$https/big"
@@ -1060,6 +1102,13 @@ check "no reuse: after Connection: close" 0 "$(two 1 1)" -s -o /dev/null -w "$nc
 check "no reuse: a connection that the server closed" 0 "$(two 1 1)" -s -o /dev/null \
   -w "$nc" "http://127.0.0.1:$http/linger" --next -m 1 -o /dev/null "http://127.0.0.1:$mute/" \
   --next -o /dev/null -w "$nc" "http://127.0.0.1:$http/"
+# As libcurl, the check of an idle TLS connection reads nothing, so OpenSSL sends no alert of
+# its own when the server closed it.
+check "no reuse: a TLS connection that the server closed" 0 "$(two 1 1)" -s -v -k \
+  -H 'Connection: close' -o /dev/null -w "$nc" "https://localhost:$https/" --next -k \
+  -o /dev/null -w "$nc" "https://localhost:$https/"
+stderr_has "  with curl's line" "Connection 0 seems to be dead, terminating"
+stderr_lacks "  and no alert" "TLS alert"
 # After /die-next, the server closes the connection at the next request, with no response. As
 # curl, securl sends the request again on a new connection.
 check "a reused connection that dies is tried again" 0 "$(two 1 1)" -s -v -o /dev/null \
@@ -1488,6 +1537,10 @@ if command -v openssl > /dev/null 2>&1 \
     --crlfile "$rev/crl-empty.pem" "https://localhost:$https/"
   stderr_has "  with curl's message" \
     "curl: (60) SSL certificate problem: unable to get certificate CRL"
+  check "  and no partial chain" 60 "" -sS --cacert "$certs/server.pem" \
+    --crlfile "$rev/crl-empty.pem" "https://localhost:$https/"
+  stderr_has "  with curl's message" \
+    "curl: (60) SSL certificate problem: unable to get local issuer certificate"
   check "  a file that holds no CRL" 82 "" -sS --cacert "$rev/ca.pem" --crlfile "$rev/ca.pem" \
     "https://localhost:$rhttps/"
   stderr_has "  with curl's message" "curl: (82) error loading CRL file: $rev/ca.pem"

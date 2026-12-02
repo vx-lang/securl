@@ -3157,7 +3157,7 @@ fn show_failure(console : &mut Console, f : &Failure, conn_id : i32) -> void {
       verbose_info(console, note);
     }
   } else if f.message.len() > 0 && !f.quiet {
-    verbose_info(console, &f.message);
+    verbose_info(console, &error_text(&f.message));
   }
   if f.head_tail.len() > 0 {
     // curl's tool writes header data with its prefix only where a line starts.

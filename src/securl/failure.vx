@@ -25,6 +25,22 @@ struct Failure {
   head_tail : Vec<u8>,
 }
 
+// The size of libcurl's buffer for the message of an error, CURL_ERROR_SIZE, with its zero.
+const ERROR_SIZE : i32 = 256;
+
+/// `message` as libcurl's buffer for the error holds it, as `Curl_failf` writes it there: at
+/// most 255 bytes. curl prints that after `curl: (code) `, `-v` shows it, and `-w` has it as
+/// `%{errormsg}`.
+pub fn error_text(message : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < message.len() && i < ERROR_SIZE - 1 {
+    out.push(message.get(i));
+    i = i + 1;
+  }
+  return out;
+}
+
 /// A failure with exit code `code` and the message `message`.
 pub fn fail_with(code : i32, message : Vec<u8>) -> Failure {
   return Failure {

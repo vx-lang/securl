@@ -206,23 +206,6 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
       time_of_file(&mut console, &root.files, cfg);
     }
   }
-  // As curl does while it reads the command line: a `--cacert`, `--proxy-cacert`,
-  // `--netrc-file`, `--crlfile` or `--proxy-crlfile` file must exist. The CRL files may not be
-  // empty names either.
-  for cfg in groups.iter() {
-    if !cfg.show_help && !cfg.show_version && !cfg.show_manual
-       && (!file_given_exists(&mut console, &root.files, &cfg.cacert, "cacert", columns)
-         || !file_given_exists(&mut console, &root.files, &cfg.proxy_cacert, "proxy-cacert",
-           columns)
-         || !file_given_exists(&mut console, &root.files, &cfg.netrc_file, "netrc-file",
-           columns)
-         || !named_file_exists(&mut console, &root.files, cfg.has_crlfile, &cfg.crlfile,
-           "crlfile", columns)
-         || !named_file_exists(&mut console, &root.files, cfg.has_proxy_crlfile,
-           &cfg.proxy_crlfile, "proxy-crlfile", columns)) {
-      return FAILED_INIT;
-    }
-  }
   for cfg in groups.iter_mut() {
     ca_from_env(&root.env, cfg);
     if cfg.use_netrc || cfg.netrc_optional || cfg.has_netrc_file {
@@ -338,6 +321,13 @@ stdin : &mut Stdin, console : &mut Console, columns : i32) -> Result<i32, Failur
     let stop = read?;
     if stop.has_stderr {
       redirect_stderr(console, parser, files, &stop.stderr_file, columns);
+    }
+    if stop.has_file_check && !file_exists(files, &stop.check_file) {
+      error_line(console, parser, &missing_file(&stop.check_file, &stop.check_name), columns);
+      let mut m = lit("option ");
+      append(&mut m, &stop.config_option);
+      push_lit(&mut m, ": is badly used here");
+      return Result<i32, Failure>::Err(fail_with(FAILED_INIT, m));
     }
     if stop.has_line_file {
       if !read_line_file(parser, stop.line_kind, &stop.line_file, files, stdin, console, columns) {
@@ -598,6 +588,13 @@ console : &mut Console, columns : i32, levels : i32) -> Result<i32, ConfigError>
         if step.has_stderr {
           redirect_stderr(console, parser, files, &step.stderr_file, columns);
         }
+        if step.has_file_check && !file_exists(files, &step.check_file) {
+          error_line(console, parser, &missing_file(&step.check_file, &step.check_name), columns);
+          let reason = lit("is badly used here");
+          let e = config_error(&shown, line.lineno, &line.option, &reason, &reason, FAILED_INIT);
+          error_line(console, parser, &e.text, columns);
+          return Result<i32, ConfigError>::Err(e);
+        }
         if step.has_variable {
           match set_variable(parser, files, env, stdin, console, &step.variable, columns) {
             Result<i32, VariableError>::Ok(_n) => {},
@@ -668,7 +665,7 @@ fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
   let mut m = lit("curl: (");
   push_i64(&mut m, f.code as i64);
   push_lit(&mut m, ") ");
-  append(&mut m, &f.message);
+  append(&mut m, &error_text(&f.message));
   push_lit(&mut m, "\n");
   if f.code == PEER_FAILED_VERIFICATION {
     // curl's advice after a certificate that it could not check.
@@ -1602,30 +1599,14 @@ cfg : &Config, session : &mut Session) -> i32 {
   }
 }
 
-/// Whether the file `name` of the option `--option` exists, when it is given. curl stops with
-/// its message when it does not, cut into lines that fit `columns` as curl's `errorf` does.
-fn file_given_exists(console : &mut Console, files : &Files, name : &Vec<u8>, option : *const i8,
-columns : i32) -> bool {
-  return named_file_exists(console, files, name.len() > 0, name, option, columns);
-}
-
-/// `file_given_exists` for an option that `given`, where an empty name is a file that does not
-/// exist.
-fn named_file_exists(console : &mut Console, files : &Files, given : bool, name : &Vec<u8>,
-option : *const i8, columns : i32) -> bool {
-  if !given || file_exists(files, name) {
-    return true;
-  }
+/// curl's `errorf` line for the file `name` of the option `--option` that does not exist, as
+/// `existingfile` says it while it reads the command line.
+fn missing_file(name : &Vec<u8>, option : &Vec<u8>) -> Vec<u8> {
   let mut text = lit_then("The file '", name);
   push_lit(&mut text, "' provided to --");
-  push_lit(&mut text, option);
+  append(&mut text, option);
   push_lit(&mut text, " does not exist");
-  let mut m = message_lines("curl: ", &text, columns);
-  push_lit(&mut m, "curl: option --");
-  push_lit(&mut m, option);
-  push_lit(&mut m, ": is badly used here\ncurl: try 'curl --help' for more information\n");
-  console.to_stderr(&m);
-  return false;
+  return text;
 }
 
 /// The key of `--pinnedpubkey` or `--proxy-pinnedpubkey` with the value `value`, and the bytes
@@ -2184,7 +2165,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       Result<i32, Failure>::Err(f) => {
         report(console, cfg, &f);
         code = f.code;
-        message = f.message;
+        message = error_text(&f.message);
         refused = f.refused;
       }
     }

@@ -132,6 +132,15 @@
 - **Fixed:** the client certificate of `--cert` went to every server of a transfer. As in
   curl, it now goes only to the first origin, and a redirect to another one shows none, even
   with `--location-trusted`.
+- **Missing files:** a file of `--cacert`, `--proxy-cacert`, `--netrc-file`, `--crlfile` or
+  `--proxy-crlfile` that does not exist, or an empty name, now fails where the command line
+  or a config file names it, as in curl, and without its own line after `-s`.
+- **Option messages:** `--no-` before an option that is not on or off fails with curl's
+  message, and the message of an error is cut at 255 bytes, as libcurl's buffer holds it.
+- **Partial chains:** as in curl, a certificate of `--cacert` that is not self-signed is a trust
+  anchor too, unless `--crlfile` is given.
+- **`-v`:** no TLS alert of securl's own when a connection in the pool turns out to be closed.
+  securl polls its socket, as libcurl does, instead of reading from it.
 - **Dot segments:** `.` and `..` go as libcurl's `dedotdotify` takes them, also written as
   `%2e`, so `/a/../b/%2e%2e/c` is `/c`, as in curl.
 - **A request again:** curl's `-v` line `Issue another request to this URL` when a request goes
