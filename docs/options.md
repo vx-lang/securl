@@ -39,7 +39,7 @@ does not have).
 - **`--url @FILE`, `-H @FILE`:** one URL or header on each line. Each URL goes as with `-O`.
 - **`-4` and `-6`:** securl looks the name up and connects to its first address of that family.
 - **`-F`:** text, files, `name=@a,b` for several files as multipart/mixed, `type=`,
-  `filename=`, `encoder=` and `headers=`. Nested parts with `(` and `)` are not done yet.
+  `filename=`, `encoder=` and `headers=`, and nested parts with `(` and `)`.
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.
 - **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.

@@ -1264,6 +1264,41 @@ fn read_form_files(files : &Files, stdin : &mut Stdin, part : &mut FormPart) -> 
   return true;
 }
 
+/// Add `field` to the multipart part that is open, or to the form.
+fn add_form_field(open_fields : &mut Vec<Vec<FormPart>>, parts : &mut Vec<FormPart>,
+field : FormPart) -> void {
+  match open_fields.pop() {
+    Option<Vec<FormPart>>::Some(top) => {
+      let mut fields = top;
+      fields.push(field);
+      open_fields.push(fields);
+    },
+    Option<Vec<FormPart>>::None() => {
+      parts.push(field);
+    }
+  }
+}
+
+/// Close the multipart part that is open: it becomes a field of the one around it, or of the
+/// form, with a boundary of its own.
+fn close_form_group(open_parts : &mut Vec<FormPart>, open_fields : &mut Vec<Vec<FormPart>>,
+parts : &mut Vec<FormPart>) -> void {
+  match open_parts.pop() {
+    Option<FormPart>::Some(open) => {
+      let mut fields = Vec<FormPart>::new();
+      match open_fields.pop() {
+        Option<Vec<FormPart>>::Some(f) => {
+          fields = f;
+        },
+        Option<Vec<FormPart>>::None() => {}
+      }
+      let group = group_of(open, fields, make_boundary(&random_bytes(22)));
+      add_form_field(open_fields, parts, group);
+    },
+    Option<FormPart>::None() => {}
+  }
+}
+
 fn read_data_files(files : &Files, stdin : &mut Stdin, console : &mut Console, cfg : &Config,
 parts : &Vec<DataPart>) -> Vec<Vec<u8>> {
   let mut contents = Vec<Vec<u8>>::new();
@@ -1310,19 +1345,45 @@ cfg : &Config, session : &mut Session) -> i32 {
   let mut form_boundary = Vec<u8>::new();
   let mut parts = Vec<FormPart>::new();
   if cfg.forms.len() > 0 {
+    // The multipart parts that `(` opened and no `)` closed yet, each with its fields so far.
+    let mut open_parts = Vec<FormPart>::new();
+    let mut open_fields = Vec<Vec<FormPart>>::new();
     for arg in cfg.forms.iter() {
       let mut warnings = Vec<u8>::new();
-      let parsed_form = parse_form(&arg.text, arg.literal, &mut warnings);
-      console.to_stderr(&warnings);
+      let mut parsed_form = parse_form(&arg.text, arg.literal, &mut warnings);
+      let mut bad_close = false;
+      match &parsed_form {
+        Result<FormPart, Failure>::Ok(checked) => {
+          bad_close = closes_group(checked) && open_parts.len() == 0;
+        },
+        Result<FormPart, Failure>::Err(_e) => {}
+      }
+      if bad_close {
+        push_lit(&mut warnings, "Warning: no multipart to terminate\n");
+        parsed_form = Result<FormPart, Failure>::Err(fail_lit(FAILED_INIT,
+          "option -F: is badly used here"));
+      }
+      // As curl's `warnf`, `-s` hides the warnings.
+      if !cfg.silent {
+        console.to_stderr(&warnings);
+      }
       match parsed_form {
         Result<FormPart, Failure>::Ok(parsed) => {
           let mut part = parsed;
-          if !read_form_files(files, stdin, &mut part) {
-            let f = fail_lit(READ_ERROR, "Failed to open/read local data from file/application");
-            report(console, cfg, &f);
-            return f.code;
+          if opens_group(&part) {
+            open_parts.push(part);
+            open_fields.push(Vec<FormPart>::new());
+          } else if closes_group(&part) {
+            close_form_group(&mut open_parts, &mut open_fields, &mut parts);
+          } else {
+            if !read_form_files(files, stdin, &mut part) {
+              let f = fail_lit(READ_ERROR,
+                "Failed to open/read local data from file/application");
+              report(console, cfg, &f);
+              return f.code;
+            }
+            add_form_field(&mut open_fields, &mut parts, part);
           }
-          parts.push(part);
         },
         Result<FormPart, Failure>::Err(f) => {
           let mut m = lit("curl: ");
@@ -1332,6 +1393,10 @@ cfg : &Config, session : &mut Session) -> i32 {
           return f.code;
         }
       }
+    }
+    // A part that no `)` closed still goes, as in curl.
+    while open_parts.len() > 0 {
+      close_form_group(&mut open_parts, &mut open_fields, &mut parts);
     }
     form_boundary = make_boundary(&random_bytes(22));
     // A `-H "Content-Type: ..."` gives the type of the whole body.

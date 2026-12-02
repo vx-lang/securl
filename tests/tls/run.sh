@@ -800,6 +800,25 @@ e=$(printf '\303\251')
 check "the path of a request" 0 "" -sv -o /dev/null "http://127.0.0.1:$http/d%2fx/caf$e%7e?q=%2f$e"
 stderr_has "  is encoded as in curl" "> GET /d%2Fx/caf%C3%A9%7E?q=%2f$e HTTP/1.1"
 
+# -F with ( and ): a multipart part with its own type and boundary, as in curl.
+form=$(env $curl_env "$curl" -s -F '=(;type=multipart/alternative' -F '=plain' \
+  -F '= <b>h</b>;type=text/html' -F '=)' -F 'x=(' -F 'y=1' "http://127.0.0.1:$http/echo-body" \
+  | tr -d '\r' | sed -E 's/-{10,}[0-9A-Za-z]+/B/g' | tr '\n' '|')
+want='B|Content-Disposition: form-data|Content-Type: multipart/alternative; boundary=B||B||plain|B|'
+want="${want}Content-Type: text/html||<b>h</b>|B--||B|Content-Disposition: form-data; name=\"x\"|"
+want="${want}Content-Type: multipart/mixed; boundary=B||B|Content-Disposition: attachment; "
+want="${want}name=\"y\"||1|B--||B--|"
+if [ "$form" = "$want" ]; then
+  echo "ok   -F with ( and )"
+else
+  echo "FAIL -F with ( and ): '$form'"
+  fail=1
+fi
+check "  and a ) with no (" 2 "" -F '=)' "http://127.0.0.1:$http/echo-body"
+stderr_has "  with curl's warning" "Warning: no multipart to terminate"
+check "  which -s hides" 2 "" -s -F '=)' "http://127.0.0.1:$http/echo-body"
+stderr_lacks "  and hides" "Warning"
+
 # A request that goes again for credentials gets curl's line, with the URL as given.
 check "-v of a request again for Digest" 0 "ok" -sv --digest \
   "http://u:p@127.0.0.1:$http/digest"

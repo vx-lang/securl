@@ -22,6 +22,10 @@ const FORM_FILE : i32 = 1;
 const FORM_FILE_TEXT : i32 = 2;
 // `@a,b`: a group of files, which goes as a multipart/mixed part.
 const FORM_GROUP : i32 = 3;
+// `(` opens a multipart part, with its type and headers, and `)` closes it. Only `parse_form`
+// gives these: the tool puts the fields in between into the open part, which becomes a group.
+const FORM_OPEN : i32 = 4;
+const FORM_CLOSE : i32 = 5;
 
 /// One field of a form.
 struct FormPart {
@@ -314,10 +318,22 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
     part.content = clone_bytes(&part.data);
     return Result<FormPart, Failure>::Ok(part);
   }
-  if first == 40u8 || (!part.has_name && eq_lit(&rest_from(input, eq + 1), ")")) {
-    // Nested multipart parts with `(` and `)`.
-    warn_lit(warnings, "securl does not support nested multipart forms yet");
-    return Result<FormPart, Failure>::Err(bad_form());
+  if first == 40u8 {
+    // A multipart part, whose type and headers follow the `(` as those of a field.
+    let opened = param_part(input, eq + 1, false, warnings);
+    if opened.unsupported {
+      warn_lit(warnings, "securl does not support headers=@file in a form yet");
+      return Result<FormPart, Failure>::Err(bad_form());
+    }
+    part.kind = FORM_OPEN;
+    part.has_type = opened.has_type;
+    part.mime_type = opened.mime_type;
+    part.headers = opened.headers;
+    return Result<FormPart, Failure>::Ok(part);
+  }
+  if !part.has_name && eq_lit(&rest_from(input, eq + 1), ")") {
+    part.kind = FORM_CLOSE;
+    return Result<FormPart, Failure>::Ok(part);
   }
   if first == 64u8 {
     // One file, or several with a `,` between them, each with its own parameters.
@@ -398,6 +414,25 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
   return Result<FormPart, Failure>::Ok(part);
 }
 
+/// Whether the field is `(`, which opens a multipart part.
+pub fn opens_group(part : &FormPart) -> bool {
+  return part.kind == FORM_OPEN;
+}
+
+/// Whether the field is `)`, which closes the multipart part that is open.
+pub fn closes_group(part : &FormPart) -> bool {
+  return part.kind == FORM_CLOSE;
+}
+
+/// The multipart part that `open` opened, with `fields` in it and `boundary` between them.
+pub fn group_of(open : FormPart, fields : Vec<FormPart>, boundary : Vec<u8>) -> FormPart {
+  let mut group = open;
+  group.kind = FORM_GROUP;
+  group.parts = fields;
+  group.boundary = boundary;
+  return group;
+}
+
 /// Whether the field is a group of files, whose `parts` read their files.
 pub fn is_group(part : &FormPart) -> bool {
   return part.kind == FORM_GROUP;
@@ -472,7 +507,12 @@ pub fn type_is(ct : &Vec<u8>, target : *const i8) -> bool {
 /// The content type of a field (libcurl's `mime_prepare_headers` for a form).
 fn part_type(part : &FormPart) -> Option<Vec<u8>> {
   if part.kind == FORM_GROUP {
-    let mut t = lit("multipart/mixed; boundary=");
+    // libcurl's type of a multipart part: the one given with `(`, or multipart/mixed.
+    let mut t = lit("multipart/mixed");
+    if part.has_type {
+      t = clone_bytes(&part.mime_type);
+    }
+    push_lit(&mut t, "; boundary=");
     append(&mut t, &part.boundary);
     return Option<Vec<u8>>::Some(t);
   }
@@ -599,7 +639,10 @@ backslash : bool) -> Vec<u8> {
     }
     push_lit(&mut out, "\r\n");
     if part.kind == FORM_GROUP {
-      append(&mut out, &multipart_body(&part.parts, &part.boundary, false, backslash));
+      // The fields of a multipart/form-data part are form-data too; those of another type,
+      // such as multipart/alternative, are not.
+      let inner_form = part.has_type && type_is(&part.mime_type, "multipart/form-data");
+      append(&mut out, &multipart_body(&part.parts, &part.boundary, inner_form, backslash));
     } else {
       if eq_lit(&encoder, "base64") {
         append(&mut out, &base64_lines(&part.content));

@@ -121,6 +121,8 @@
   and the URL to an HTTP proxy, go as given.
 - **A request again:** curl's `-v` line `Issue another request to this URL` when a request goes
   again for credentials or after a 417.
+- **`-F` with `(` and `)`:** nested multipart parts with their own type and headers, as in curl.
+  As curl's warnings, those of `-F` keep quiet with `-s`.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

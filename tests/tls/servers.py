@@ -38,7 +38,8 @@ the decoded VALUE, for `--hsts`, and `/sts-to?URL` sends one with a redirect to 
 that, for `--retry`. `/ranged` and `/no-ranges` send the text of `ENCODED` with and without
 Range requests, for `-C`. A path under `/cd/` names its file in a Content-Disposition, for `-J`.
 `/http10` answers with HTTP/1.0, and `/http10-keep` with `Connection: keep-alive` too.
-`/digest` asks for Digest credentials, and answers any request that has some.
+`/digest` asks for Digest credentials, and answers any request that has some. A POST to
+`/echo-body` answers with the body of the request.
 
 It runs until it is killed.
 """
@@ -147,6 +148,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        # /echo-body answers with the body of the request; any other POST gets the 501 of
+        # http.server, as before there was a do_POST.
+        if self.path != "/echo-body":
+            self.send_error(501, "Unsupported method (%r)" % self.command)
+            return
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            body = b""
+            while True:
+                size = int(self.rfile.readline().split(b";")[0], 16)
+                if size == 0:
+                    self.rfile.readline()
+                    break
+                body += self.rfile.read(size)
+                self.rfile.readline()
+        else:
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.send_body(body)
 
     def do_GET(self):
         if getattr(self, "die_next", False):
