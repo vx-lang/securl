@@ -25,7 +25,8 @@ while [ ! -s "$work/ports" ] && [ $tries -lt 50 ]; do
   sleep 0.1
   tries=$((tries + 1))
 done
-read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 haproxy < "$work/ports"
+read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 haproxy mtlsproxy \
+  < "$work/ports"
 
 fail=0
 # check NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...
@@ -67,6 +68,26 @@ stderr_has() {
     sed 's/^/     /' "$work/stderr"
     fail=1
   fi
+}
+
+# stderr_order NAME TEXT...: the standard error of the last check has lines that hold these
+# texts, in this order.
+stderr_order() {
+  name=$1
+  shift
+  at=0
+  for text in "$@"; do
+    found=$(T="$text" awk -v from="$at" 'NR > from && index($0, ENVIRON["T"]) { print NR; exit }' \
+      "$work/stderr")
+    if [ -z "$found" ]; then
+      echo "FAIL $name: no '$text' after line $at of the standard error:"
+      sed 's/^/     /' "$work/stderr"
+      fail=1
+      return
+    fi
+    at=$found
+  done
+  echo "ok   $name"
 }
 
 # sockopts NAME EXPECTED CURL_ARGUMENTS...: the TCP options that securl sets on its connection,
@@ -1157,6 +1178,10 @@ stderr_lacks "  and no ALPN line" "ALPN"
 check "a session for the next connection" 0 "" -sv --cacert "$certs/ca.pem" -o /dev/null \
   -H 'Connection: close' "https://localhost:$https/" -o /dev/null "https://localhost:$https/"
 stderr_has "  is resumed" "SSL reusing session"
+check "  also with --tls13-ciphers" 0 "" -sv --tls13-ciphers TLS_AES_128_GCM_SHA256 \
+  --cacert "$certs/ca.pem" -o /dev/null -H 'Connection: close' "https://localhost:$https/" \
+  -o /dev/null "https://localhost:$https/"
+stderr_has "  is resumed" "SSL reusing session"
 # Sessions of two servers in turn: each comes out of the cache whole (securl freed one twice).
 check "sessions of two servers in turn" 0 "200 200 200 200 " -s -k -H 'Connection: close' \
   -o /dev/null -o /dev/null -o /dev/null -o /dev/null -w '%{http_code} ' \
@@ -1169,6 +1194,363 @@ stderr_lacks "  resumes none" "SSL reusing session"
 check "--ssl-sessions" 2 "" -sS --ssl-sessions "$work/sessions" "https://localhost:$https/"
 stderr_has "  is not in this libcurl" \
   "curl: option --ssl-sessions: the installed libcurl version does not support this"
+
+# --proxy-ciphers and --proxy-tls13-ciphers: the lists for an HTTPS proxy, which libcurl sets
+# for the proxy as --ciphers for the server, and not for the server.
+# shellcheck disable=SC2086
+check "--proxy-tls13-ciphers" 0 "hello over tls" -sv $pcert --cacert "$certs/ca.pem" \
+  -x "https://localhost:$tlsproxy" --proxy-tls13-ciphers TLS_AES_128_GCM_SHA256 \
+  "https://localhost:$https/"
+stderr_order "  is for the proxy only" "* TLS 1.3 cipher selection: TLS_AES_128_GCM_SHA256" \
+  "* SSL connection using TLSv1.3 / TLS_AES_128_GCM_SHA256 /" "* Proxy certificate:" \
+  "* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384 /" "* Server certificate:"
+# shellcheck disable=SC2086
+check "--proxy-ciphers" 0 "405" -sv $pcert -x "https://localhost:$tlsproxy" \
+  --proxy-ciphers ECDHE-RSA-AES256-GCM-SHA384 -o /dev/null -w '%{http_code}' \
+  "http://127.0.0.1:$http/"
+stderr_has "  says so" "* Cipher selection: ECDHE-RSA-AES256-GCM-SHA384"
+# shellcheck disable=SC2086
+check "  a list that OpenSSL refuses" 59 "" -sS $pcert -x "https://localhost:$tlsproxy" \
+  --proxy-ciphers nope "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: (59) failed setting cipher list: nope"
+# shellcheck disable=SC2086
+check "  and a TLS 1.3 one" 59 "" -sS $pcert -x "https://localhost:$tlsproxy" \
+  --proxy-tls13-ciphers nope "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: (59) failed setting TLS 1.3 cipher suite: nope"
+check "  but not for the server" 0 "hello over tls" -sS --proxy-ciphers nope \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "--ciphers is not for the proxy" 0 "405" -s $pcert -x "https://localhost:$tlsproxy" \
+  --ciphers nope -o /dev/null -w '%{http_code}' "http://127.0.0.1:$http/"
+check "--proxy-ciphers is not blank" 2 "" -sS --proxy-ciphers '' "https://localhost:$https/"
+stderr_has "  with curl's message" \
+  "curl: option --proxy-ciphers: blank argument where content is expected"
+
+# --proxy-cert and the options that go with it: the client certificate for an HTTPS proxy. The
+# proxy on $mtlsproxy asks for one signed by client-ca.pem.
+mp="https://localhost:$mtlsproxy"
+# shellcheck disable=SC2086
+check "--proxy-cert and --proxy-key" 0 "hello over tls" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client.pem" --proxy-key "$certs/client.key" --cacert "$certs/ca.pem" \
+  "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "  both in one file" 0 "hello over tls" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client-both.pem" --cacert "$certs/ca.pem" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "  an encrypted key with --proxy-pass" 0 "hello over tls" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client.pem" --proxy-key "$certs/client-enc.key" --proxy-pass secret \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "  and with the password after the file name" 0 "hello over tls" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client.pem:secret" --proxy-key "$certs/client-enc.key" \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "  and a wrong password" 43 "" -sS $pcert -x "$mp" --proxy-cert "$certs/client.pem" \
+  --proxy-key "$certs/client-enc.key" --proxy-pass wrong "https://localhost:$https/"
+stderr_has "  with curl's message" "unable to set private key file: '$certs/client-enc.key' type PEM"
+# shellcheck disable=SC2086
+check "  in DER" 0 "hello over tls" -sS $pcert -x "$mp" --proxy-cert "$certs/client.der" \
+  --proxy-cert-type DER --proxy-key "$certs/client-key.der" --proxy-key-type der \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "  a key that does not match" 43 "" -sS $pcert -x "$mp" --proxy-cert "$certs/client.pem" \
+  --proxy-key "$certs/server.key" "https://localhost:$https/"
+stderr_has "  with curl's message" "unable to set private key file: '$certs/server.key' type PEM"
+# shellcheck disable=SC2086
+check "  a type that curl does not know" 43 "" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client.pem" --proxy-cert-type XYZ "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: (43) not supported file type 'XYZ' for certificate"
+# shellcheck disable=SC2086
+check "  an empty --proxy-key, which curl takes" 43 "" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client-both.pem" --proxy-key '' "https://localhost:$https/"
+stderr_has "  as a file name" "curl: (43) unable to set private key file: '' type PEM"
+# shellcheck disable=SC2086
+check "  a file that holds no certificate" 58 "" -sS $pcert -x "$mp" \
+  --proxy-cert "$certs/client.key" "https://localhost:$https/"
+stderr_has "  with curl's message" \
+  "could not load PEM client certificate from $certs/client.key"
+# shellcheck disable=SC2086
+check "  none, which the proxy refuses" 56 "" -sS $pcert -x "$mp" "https://localhost:$https/"
+stderr_has "  with curl's message" "SSL routines::tlsv13 alert certificate required, errno 0"
+# shellcheck disable=SC2086
+check "  and --cert, which is for the server" 56 "" -sS $pcert -x "$mp" \
+  --cert "$certs/client-both.pem" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "  and for http:// through the proxy" 0 "405" -s $pcert -x "$mp" \
+  --proxy-cert "$certs/client-both.pem" -o /dev/null -w '%{http_code}' "http://127.0.0.1:$http/"
+check "  but nothing without an HTTPS proxy" 0 "hello over tls" -sS \
+  --proxy-cert "$work/no-such.pem" -x "127.0.0.1:$proxy" --cacert "$certs/ca.pem" \
+  "https://localhost:$https/"
+check "--proxy-cert is not blank" 2 "" -sS --proxy-cert '' "https://localhost:$https/"
+stderr_has "  with curl's message" \
+  "curl: option --proxy-cert: blank argument where content is expected"
+# shellcheck disable=SC2086
+check "reuse: a tunnel through the proxy" 0 "$(two 1 0)" -s $pcert -x "$mp" \
+  --proxy-cert "$certs/client-both.pem" --cacert "$certs/ca.pem" -o /dev/null -w "$nc" \
+  "https://localhost:$https/" --next $pcert -x "$mp" --proxy-cert "$certs/client-both.pem" \
+  --cacert "$certs/ca.pem" -o /dev/null -w "$nc" "https://localhost:$https/"
+# shellcheck disable=SC2086
+check "no reuse: another --proxy-cert" 0 "$(two 1 1)" -s $pcert -x "$mp" \
+  --proxy-cert "$certs/client-both.pem" --cacert "$certs/ca.pem" -o /dev/null -w "$nc" \
+  "https://localhost:$https/" --next $pcert -x "$mp" --proxy-cert "$certs/client.pem" \
+  --proxy-key "$certs/client.key" --cacert "$certs/ca.pem" -o /dev/null -w "$nc" \
+  "https://localhost:$https/"
+
+# --libcurl writes the new options in curl's order, and the CRL file for the proxy too.
+# shellcheck disable=SC2086
+got=$(env $curl_env "$curl" -s --libcurl - -o /dev/null --crlfile "$certs/ca.pem" \
+  --pinnedpubkey sha256//AAAA --cert-status --proxy-cert pc.pem --proxy-cert-type PEM \
+  --proxy-key pk.pem --proxy-key-type DER --proxy-pass ppass --proxy-ciphers C12 \
+  --proxy-tls13-ciphers C13 --proxy-pinnedpubkey sha256//BBBB -x "https://127.0.0.1:1" \
+  "http://127.0.0.1:1/" | grep -E 'CRLFILE|PINNED|_KEYPASSWD|PROXY_SSL[CK]|VERIFYSTATUS|CIPHER' \
+  | sed 's/^ *curl_easy_setopt(curl, CURLOPT_//; s/);$//' | tr '\n' '|')
+want="PROXY_KEYPASSWD, \"ppass\"|CRLFILE, \"$certs/ca.pem\"|PROXY_CRLFILE, \"$certs/ca.pem\"|"
+want="${want}PINNEDPUBLICKEY, \"sha256//AAAA\"|PROXY_PINNEDPUBLICKEY, \"sha256//BBBB\"|"
+want="${want}PROXY_SSLCERT, \"pc.pem\"|PROXY_SSLCERTTYPE, \"PEM\"|PROXY_SSLKEY, \"pk.pem\"|"
+want="${want}PROXY_SSLKEYTYPE, \"DER\"|SSL_VERIFYSTATUS, 1L|PROXY_SSL_CIPHER_LIST, \"C12\"|"
+want="${want}PROXY_TLS13_CIPHERS, \"C13\"|"
+if [ "$got" = "$want" ]; then
+  echo "ok   --libcurl of the TLS options for the proxy"
+else
+  echo "FAIL --libcurl of the TLS options for the proxy: '$got' (want '$want')"
+  fail=1
+fi
+
+# --pinnedpubkey and --proxy-pinnedpubkey: the public key of the peer, in a file in PEM or DER,
+# or as sha256// hashes of its DER, which curl checks after the other checks of the handshake.
+if command -v openssl > /dev/null 2>&1; then
+  openssl x509 -in "$certs/server.pem" -pubkey -noout > "$work/pub.pem"
+  openssl pkey -pubin -in "$work/pub.pem" -outform der -out "$work/pub.der"
+  openssl x509 -in "$certs/client.pem" -pubkey -noout > "$work/client-pub.pem"
+  pin=$(openssl dgst -sha256 -binary "$work/pub.der" | openssl base64)
+  check "--pinnedpubkey with the hash of the key" 0 "hello over tls" -sS \
+    --cacert "$certs/ca.pem" --pinnedpubkey "sha256//$pin" "https://localhost:$https/"
+  check "  in a list of hashes" 0 "hello over tls" -sS --cacert "$certs/ca.pem" \
+    --pinnedpubkey "sha256//AAAA;sha256//$pin" "https://localhost:$https/"
+  check "  and another hash" 90 "" -sS --cacert "$certs/ca.pem" --pinnedpubkey "sha256//AAAA" \
+    "https://localhost:$https/"
+  stderr_has "  with curl's message" "curl: (90) SSL: public key does not match pinned public key"
+  check "  and -v" 90 "" -sv --cacert "$certs/ca.pem" --pinnedpubkey "sha256//AAAA" \
+    "https://localhost:$https/"
+  stderr_order "  shows the hash of the key after the check of the certificate" \
+    "* SSL certificate verified via OpenSSL." "*  public key hash: sha256//$pin" \
+    "* SSL: public key does not match pinned public key"
+  check "  in a file in PEM" 0 "hello over tls" -sS --cacert "$certs/ca.pem" \
+    --pinnedpubkey "$work/pub.pem" "https://localhost:$https/"
+  check "  and in DER" 0 "hello over tls" -sS --cacert "$certs/ca.pem" \
+    --pinnedpubkey "$work/pub.der" "https://localhost:$https/"
+  check "  and another key" 90 "" -sv --cacert "$certs/ca.pem" \
+    --pinnedpubkey "$work/client-pub.pem" "https://localhost:$https/"
+  stderr_lacks "  with no hash in -v" "public key hash"
+  check "  and a file that is not there" 90 "" -sS --cacert "$certs/ca.pem" \
+    --pinnedpubkey "$work/no-such-file" "https://localhost:$https/"
+  check "  with -k too" 90 "" -sSk --pinnedpubkey "sha256//AAAA" "https://localhost:$https/"
+  check "  but not over plain HTTP" 0 "hello over tls" -sS --pinnedpubkey "sha256//AAAA" \
+    "http://127.0.0.1:$http/"
+  check "  and only for the first host of a transfer" 0 "hello over tls" -sSL \
+    --cacert "$certs/ca.pem" --pinnedpubkey "sha256//AAAA" "http://localhost:$http/to-https"
+  check "  and not blank" 2 "" -sS --pinnedpubkey '' "https://localhost:$https/"
+  stderr_has "  with curl's message" \
+    "curl: option --pinnedpubkey: blank argument where content is expected"
+  check "no reuse: another --pinnedpubkey" 0 "$(two 1 1)" -s --cacert "$certs/ca.pem" \
+    --pinnedpubkey "sha256//$pin" -o /dev/null -w "$nc" "https://localhost:$https/" --next \
+    --cacert "$certs/ca.pem" --pinnedpubkey "$work/pub.pem" -o /dev/null -w "$nc" \
+    "https://localhost:$https/"
+  # shellcheck disable=SC2086
+  check "--proxy-pinnedpubkey" 0 "hello over tls" -sS $pcert --cacert "$certs/ca.pem" \
+    -x "https://localhost:$tlsproxy" --proxy-pinnedpubkey "sha256//$pin" \
+    "https://localhost:$https/"
+  # shellcheck disable=SC2086
+  check "  and another key" 90 "" -sv $pcert --cacert "$certs/ca.pem" \
+    -x "https://localhost:$tlsproxy" --proxy-pinnedpubkey "$work/client-pub.pem" \
+    "https://localhost:$https/"
+  stderr_order "  fails at the proxy" "* Proxy certificate:" \
+    "* SSL: public key does not match pinned public key"
+  stderr_lacks "  before the server" "* Server certificate:"
+  # shellcheck disable=SC2086
+  check "--pinnedpubkey is for the server only" 90 "" -sv $pcert --cacert "$certs/ca.pem" \
+    -x "https://localhost:$tlsproxy" --pinnedpubkey "sha256//AAAA" "https://localhost:$https/"
+  stderr_order "  after its certificate" "* Proxy certificate:" "* Server certificate:" \
+    "*  public key hash: sha256//$pin"
+else
+  echo "skip --pinnedpubkey: no openssl command"
+fi
+
+# --crlfile, --proxy-crlfile and --cert-status, with a certificate authority, a certificate of
+# localhost, and CRLs and OCSP responses about it that the openssl command makes here. A second
+# set of the servers of servers.py has that certificate, and openssl s_server staples the OCSP
+# responses.
+rev=$work/rev
+if command -v openssl > /dev/null 2>&1 \
+   && openssl s_server -help 2>&1 | grep -q -- -status_file; then
+  mkdir -p "$rev"
+  ec="-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes"
+  # shellcheck disable=SC2086
+  openssl req -x509 $ec -keyout "$rev/ca.key" -out "$rev/ca.pem" -days 3650 \
+    -subj "/CN=securl test revocation CA" -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" 2> /dev/null
+  # shellcheck disable=SC2086
+  openssl req -new $ec -keyout "$rev/server.key" -out "$rev/server.csr" -subj "/CN=localhost" \
+    2> /dev/null
+  printf 'subjectAltName=DNS:localhost,IP:127.0.0.1\n' > "$rev/ext.cnf"
+  openssl x509 -req -in "$rev/server.csr" -CA "$rev/ca.pem" -CAkey "$rev/ca.key" \
+    -set_serial 4096 -days 3650 -extfile "$rev/ext.cnf" -out "$rev/server.pem" 2> /dev/null
+  cp "$certs/client-ca.pem" "$rev/client-ca.pem"
+  printf '[ca]\ndefault_ca = rev\n[rev]\ndatabase = %s\ncrlnumber = %s\n' "$rev/index.txt" \
+    "$rev/crlnumber" > "$rev/ca.cnf"
+  printf 'default_md = sha256\ndefault_crl_days = 30\n' >> "$rev/ca.cnf"
+  printf 'V\t361231000000Z\t\t1000\tunknown\t/CN=localhost\n' > "$rev/index-good.txt"
+  : > "$rev/index-none.txt"
+  : > "$rev/index.txt"
+  echo 01 > "$rev/crlnumber"
+  ca() {
+    openssl ca -config "$rev/ca.cnf" -keyfile "$rev/ca.key" -cert "$rev/ca.pem" "$@" \
+      > /dev/null 2>&1
+  }
+  ca -gencrl -out "$rev/crl-empty.pem"
+  ca -revoke "$rev/server.pem" -crl_reason keyCompromise
+  ca -gencrl -out "$rev/crl-revoked.pem"
+  # shellcheck disable=SC2086
+  openssl req -x509 $ec -keyout "$rev/rogue.key" -out "$rev/rogue.pem" -days 3650 \
+    -subj "/CN=securl test rogue responder" 2> /dev/null
+  # ocsp INDEX SIGNER NAME: an OCSP response about the certificate, from INDEX, signed by
+  # SIGNER, in ocsp-NAME.der.
+  ocsp() {
+    openssl ocsp -index "$rev/$1" -rsigner "$rev/$2.pem" -rkey "$rev/$2.key" -CA "$rev/ca.pem" \
+      -issuer "$rev/ca.pem" -cert "$rev/server.pem" -respout "$rev/ocsp-$3.der" -ndays 30 \
+      > /dev/null 2>&1
+  }
+  ocsp index-good.txt ca good
+  ocsp index.txt ca revoked
+  ocsp index-none.txt ca unknown
+  ocsp index-good.txt rogue rogue
+  # An OCSP response with the status tryLater (3), and nothing else.
+  printf '\060\003\012\001\003' > "$rev/ocsp-trylater.der"
+  echo "hello revocation" > "$rev/hello.txt"
+  : > "$rev/ports"
+  python3 -I "$here/servers.py" "$rev" "$rev/ports" "$rev/proxy.log" &
+  rserver=$!
+  staplers=
+  for kind in good revoked unknown rogue trylater; do
+    rm -f "$rev/s-$kind.out"
+    (cd "$rev" && exec openssl s_server -accept 127.0.0.1:0 -cert server.pem -key server.key \
+      -WWW -status_file "ocsp-$kind.der") > "$rev/s-$kind.out" 2>&1 &
+    staplers="$staplers $!"
+  done
+  trap 'kill $server $rserver $staplers 2>/dev/null' EXIT
+  stapler() {
+    sed -n 's/^ACCEPT 127.0.0.1:\([0-9]*\)$/\1/p' "$rev/s-$1.out"
+  }
+  tries=0
+  while { [ ! -s "$rev/ports" ] || [ -z "$(stapler trylater)" ] || [ -z "$(stapler good)" ] \
+          || [ -z "$(stapler revoked)" ] || [ -z "$(stapler unknown)" ] \
+          || [ -z "$(stapler rogue)" ]; } && [ $tries -lt 50 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  read -r rhttps _ _ _ _ _ rtlsproxy _ < "$rev/ports"
+
+  check "--crlfile" 0 "hello over tls" -sS --cacert "$rev/ca.pem" \
+    --crlfile "$rev/crl-empty.pem" "https://localhost:$rhttps/"
+  check "  and -v" 0 "hello over tls" -sv --cacert "$rev/ca.pem" \
+    --crlfile "$rev/crl-empty.pem" "https://localhost:$rhttps/"
+  stderr_order "  names it with the trust anchors" "Client hello (1):" "* SSL Trust Anchors:" \
+    "*   CAfile: $rev/ca.pem" "*  CRLfile: $rev/crl-empty.pem" "Server hello (2):"
+  check "  a revoked certificate" 60 "" -sS --cacert "$rev/ca.pem" \
+    --crlfile "$rev/crl-revoked.pem" "https://localhost:$rhttps/"
+  stderr_has "  with curl's message" "curl: (60) SSL certificate problem: certificate revoked"
+  check "  a CRL of another certificate authority" 60 "" -sS --cacert "$certs/ca.pem" \
+    --crlfile "$rev/crl-empty.pem" "https://localhost:$https/"
+  stderr_has "  with curl's message" \
+    "curl: (60) SSL certificate problem: unable to get certificate CRL"
+  check "  a file that holds no CRL" 82 "" -sS --cacert "$rev/ca.pem" --crlfile "$rev/ca.pem" \
+    "https://localhost:$rhttps/"
+  stderr_has "  with curl's message" "curl: (82) error loading CRL file: $rev/ca.pem"
+  check "  and -v" 82 "" -sv --cacert "$rev/ca.pem" --crlfile "$rev/ca.pem" \
+    "https://localhost:$rhttps/"
+  stderr_order "  says so after the client hello, twice" "Client hello (1):" \
+    "* SSL Trust Anchors:" "* error loading CRL file: $rev/ca.pem" "* SSL Trust Anchors:" \
+    "* error loading CRL file: $rev/ca.pem"
+  check "  but not with -k" 0 "hello over tls" -sSk --crlfile "$rev/ca.pem" \
+    "https://localhost:$rhttps/"
+  check "  nor over plain HTTP" 0 "hello over tls" -sS --crlfile "$rev/ca.pem" \
+    "http://127.0.0.1:$http/"
+  check "  a file that is not there" 2 "" -sS --crlfile "$work/no-such-file" \
+    "https://localhost:$rhttps/"
+  stderr_has "  with curl's message" "provided to --crlfile does not exist"
+  check "  an empty name" 2 "" -sS --crlfile '' "https://localhost:$rhttps/"
+  stderr_has "  with curl's message" "curl: The file '' provided to --crlfile does not exist"
+  check "no reuse: --crlfile and then none" 0 "$(two 1 1)" -s --cacert "$rev/ca.pem" \
+    --crlfile "$rev/crl-empty.pem" -o /dev/null -w "$nc" "https://localhost:$rhttps/" --next \
+    --cacert "$rev/ca.pem" -o /dev/null -w "$nc" "https://localhost:$rhttps/"
+  # shellcheck disable=SC2086
+  check "--crlfile counts for an HTTPS proxy" 60 "" -sS $pcert -x "https://localhost:$tlsproxy" \
+    --crlfile "$rev/crl-empty.pem" "http://127.0.0.1:$http/"
+  stderr_has "  with curl's message" \
+    "curl: (60) SSL certificate problem: unable to get certificate CRL"
+  rp="--proxy-cacert $rev/ca.pem"
+  # shellcheck disable=SC2086
+  check "--proxy-crlfile" 0 "hello over tls" -sS $rp --proxy-crlfile "$rev/crl-empty.pem" \
+    -x "https://localhost:$rtlsproxy" --cacert "$certs/ca.pem" "https://localhost:$https/"
+  # shellcheck disable=SC2086
+  check "  and a revoked proxy" 60 "" -sS $rp --proxy-crlfile "$rev/crl-revoked.pem" \
+    -x "https://localhost:$rtlsproxy" --cacert "$certs/ca.pem" "https://localhost:$https/"
+  stderr_has "  with curl's message" "curl: (60) SSL certificate problem: certificate revoked"
+  # shellcheck disable=SC2086
+  check "  in place of --crlfile" 0 "405" -s $rp --proxy-crlfile "$rev/crl-empty.pem" \
+    --crlfile "$rev/crl-revoked.pem" -x "https://localhost:$rtlsproxy" -o /dev/null \
+    -w '%{http_code}' "http://127.0.0.1:$http/"
+  # shellcheck disable=SC2086
+  check "  a file that holds no CRL" 82 "" -sS $rp --proxy-crlfile "$rev/ca.pem" \
+    -x "https://localhost:$rtlsproxy" "http://127.0.0.1:$http/"
+  stderr_has "  with curl's message" "curl: (82) error loading CRL file: $rev/ca.pem"
+  check "  a file that is not there" 2 "" -sS --proxy-crlfile "$work/no-such-file" \
+    -x "https://localhost:$rtlsproxy" "https://localhost:$https/"
+  stderr_has "  with curl's message" "provided to --proxy-crlfile does not exist"
+
+  # --cert-status: the server staples an OCSP response, which must say that its certificate is
+  # good.
+  st() {
+    printf 'https://localhost:%s/hello.txt' "$(stapler "$1")"
+  }
+  check "--cert-status" 0 "hello revocation" -sS --cacert "$rev/ca.pem" --cert-status \
+    "$(st good)"
+  check "  and -v" 0 "hello revocation" -sv --cacert "$rev/ca.pem" --cert-status "$(st good)"
+  stderr_order "  names the status after the check of the certificate" \
+    "* SSL certificate verified via OpenSSL." "* SSL certificate status: good (0)"
+  check "  a revoked certificate" 91 "" -sS --cacert "$rev/ca.pem" --cert-status \
+    "$(st revoked)"
+  stderr_has "  with curl's message" "curl: (91) SSL certificate revocation reason: keyCompromise (1)"
+  check "  and -v" 91 "" -sv --cacert "$rev/ca.pem" --cert-status "$(st revoked)"
+  stderr_order "  names the status first" "* Server certificate:" \
+    "* SSL certificate status: revoked (1)" \
+    "* SSL certificate revocation reason: keyCompromise (1)"
+  check "  an unknown status" 91 "" -sSv --cacert "$rev/ca.pem" --cert-status "$(st unknown)"
+  stderr_has "  with curl's message" "curl: (91) SSL server certificate status verification FAILED"
+  stderr_order "  and the status in -v" "* SSL certificate status: unknown (2)" \
+    "closing connection"
+  stderr_lacks "  but no line of -v for the failure" "* SSL server certificate status"
+  check "  a responder that no certificate authority names" 91 "" -sS --cacert "$rev/ca.pem" \
+    --cert-status "$(st rogue)"
+  stderr_has "  with curl's message" "curl: (91) OCSP response verification failed"
+  check "  with -k too" 91 "" -sSk --cert-status "$(st good)"
+  stderr_has "  with curl's message" "curl: (91) OCSP response verification failed"
+  check "  a response that says try later" 91 "" -sS --cacert "$rev/ca.pem" --cert-status \
+    "$(st trylater)"
+  stderr_has "  with curl's message" "curl: (91) Invalid OCSP response status: trylater (3)"
+  check "  no response" 91 "" -sS --cacert "$rev/ca.pem" --cert-status \
+    "https://localhost:$rhttps/"
+  stderr_has "  with curl's message" "curl: (91) No OCSP response received"
+  check "  resumes no session" 0 "" -sv --cacert "$rev/ca.pem" --cert-status -o /dev/null \
+    "$(st good)" -o /dev/null "$(st good)"
+  stderr_lacks "  of the first connection" "SSL reusing session"
+  # shellcheck disable=SC2086
+  check "  and is not for the proxy" 0 "hello revocation" -sS $rp --cacert "$rev/ca.pem" \
+    --cert-status -x "https://localhost:$rtlsproxy" "$(st good)"
+  kill $rserver $staplers 2> /dev/null
+else
+  echo "skip --crlfile and --cert-status: the openssl command has no s_server -status_file"
+fi
 
 # --preproxy: a SOCKS proxy that connects to the HTTP proxy.
 s=127.0.0.1:$socks

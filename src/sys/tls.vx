@@ -139,6 +139,36 @@ extern "C" {
   fn i2d_SSL_SESSION(session : *const i8, out : *mut u64) -> i32;
   fn d2i_SSL_SESSION(reuse : *mut i8, input : *mut u64, length : i64) -> *mut i8;
   fn SSL_version(ssl : *const i8) -> i32;
+  // `--crlfile`: the revocation lists go into the store of certificate authorities of the
+  // context, which then checks each certificate of a chain against them.
+  fn SSL_CTX_get_cert_store(ctx : *const i8) -> *mut i8;
+  fn X509_LOOKUP_file() -> *const i8;
+  fn X509_STORE_add_lookup(store : *mut i8, method : *const i8) -> *mut i8;
+  fn X509_load_crl_file(lookup : *mut i8, file : *const i8, kind : i32) -> i32;
+  fn X509_STORE_set_flags(store : *mut i8, flags : u64) -> i32;
+  // `--pinnedpubkey`: the public key of a certificate, which the certificate owns, and its DER
+  // form. `out` points at the address to write at, which the call moves past what it wrote.
+  fn X509_get_X509_PUBKEY(cert : *const i8) -> *const i8;
+  fn i2d_X509_PUBKEY(key : *const i8, out : *mut u64) -> i32;
+  // `--cert-status`: the OCSP response that the server stapled to its certificate.
+  fn d2i_OCSP_RESPONSE(reuse : *mut i8, input : *mut u64, length : i64) -> *mut i8;
+  fn OCSP_response_status(response : *const i8) -> i32;
+  fn OCSP_response_status_str(status : i64) -> *const i8;
+  fn OCSP_response_get1_basic(response : *mut i8) -> *mut i8;
+  fn OCSP_basic_verify(basic : *mut i8, certs : *const i8, store : *mut i8, flags : u64) -> i32;
+  fn X509_check_issued(issuer : *const i8, subject : *const i8) -> i32;
+  fn EVP_sha1() -> *const i8;
+  fn OCSP_cert_to_id(digest : *const i8, subject : *const i8, issuer : *const i8) -> *mut i8;
+  // Each `*mut u64` gets a pointer to a time of the response, and `revoked` may be null.
+  fn OCSP_resp_find_status(basic : *mut i8, id : *mut i8, status : *mut i32, reason : *mut i32,
+    revoked : *mut u64, this_update : *mut u64, next_update : *mut u64) -> i32;
+  fn OCSP_check_validity(this_update : *const i8, next_update : *const i8, skew : i64,
+    max_age : i64) -> i32;
+  fn OCSP_cert_status_str(status : i64) -> *const i8;
+  fn OCSP_crl_reason_str(reason : i64) -> *const i8;
+  fn OCSP_CERTID_free(id : *mut i8) -> void;
+  fn OCSP_BASICRESP_free(basic : *mut i8) -> void;
+  fn OCSP_RESPONSE_free(response : *mut i8) -> void;
 }
 
 /// A TLS session of a connection, which a later connection to the same server can resume:
@@ -280,6 +310,17 @@ const CURLE_SSL_CIPHER : i32 = 59;
 const SSL_CTRL_SET_GROUPS_LIST : i32 = 92;
 const SSL_CTRL_SET_SIGALGS_LIST : i32 = 98;
 const CURLE_BAD_FUNCTION_ARGUMENT : i32 = 43;
+const CURLE_SSL_CRL_BADFILE : i32 = 82;
+const CURLE_SSL_INVALIDCERTSTATUS : i32 = 91;
+// SSL_set_tlsext_status_type and SSL_get_tlsext_status_ocsp_resp, macros of SSL_ctrl, and
+// TLSEXT_STATUSTYPE_ocsp.
+const SSL_CTRL_SET_TLSEXT_STATUS_REQ_TYPE : i32 = 65;
+const SSL_CTRL_GET_TLSEXT_STATUS_REQ_OCSP_RESP : i32 = 70;
+const TLSEXT_STATUSTYPE_OCSP : i64 = 1i64;
+// libcurl's flags of the store with a CRL file: X509_V_FLAG_CRL_CHECK, X509_V_FLAG_CRL_CHECK_ALL
+// and X509_V_FLAG_TRUSTED_FIRST.
+const CRL_FLAGS : u64 = 32780u64;
+const X509_FILETYPE_PEM : i32 = 1;
 
 // The file types of OpenSSL.
 const SSL_FILETYPE_PEM : i32 = 1;
@@ -300,13 +341,17 @@ struct TlsError {
   message : Vec<u8>,
   // A second message of libcurl for the same error, which `-v` shows after the first, or empty.
   note : Vec<u8>,
+  // libcurl gives the code with no message of its own: curl prints the text of the code, and
+  // `-v` has no line for it.
+  quiet : bool,
 }
 
 fn tls_error(code : i32, message : Vec<u8>) -> TlsError {
   return TlsError {
     code : code,
     message : message,
-    note : Vec<u8>::new()
+    note : Vec<u8>::new(),
+    quiet : false
   };
 }
 
@@ -545,15 +590,25 @@ struct TlsConfig {
   // with `-k`, and when the system has neither, so that it has only the paths of OpenSSL.
   ca_file : Vec<u8>,
   ca_dir : Vec<u8>,
+  // The file of `--crlfile` that it loaded, for `-v`, or empty. When it did not load, each TLS
+  // connection that checks the server fails with `crl_error` after its client hello.
+  crl_file : Vec<u8>,
+  has_crl_error : bool,
+  crl_error : Vec<u8>,
+  // `--cert-status`: the handshakes ask for the OCSP status of the certificate of the server,
+  // and check it.
+  status_request : bool,
 
   invariant true,
 }
 
-/// The client certificate of `--cert`, `--key`, `--pass`, `--cert-type` and `--key-type`.
-/// An empty type is PEM, and an empty `key` means that the key is in the file of `cert`.
+/// The client certificate of `--cert`, `--key`, `--pass`, `--cert-type` and `--key-type`, or
+/// of their `--proxy-` forms. An empty type is PEM. With no `has_key`, the key is in the file of
+/// `cert`. `--proxy-key` may name the empty file.
 struct ClientCert {
   cert : Vec<u8>,
   cert_type : Vec<u8>,
+  has_key : bool,
   key : Vec<u8>,
   key_type : Vec<u8>,
   has_pass : bool,
@@ -658,7 +713,11 @@ impl TlsConfig {
       alpn : true,
       sessions : true,
       ca_file : Vec<u8>::new(),
-      ca_dir : Vec<u8>::new()
+      ca_dir : Vec<u8>::new(),
+      crl_file : Vec<u8>::new(),
+      has_crl_error : false,
+      crl_error : Vec<u8>::new(),
+      status_request : false
     };
     if insecure {
       unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
@@ -790,6 +849,66 @@ impl TlsConfig {
       Option<TlsError>::None() => {}
     }
     unsafe { ERR_clear_error(); }
+  }
+}
+
+impl TlsConfig {
+  /// `--crlfile`: the connections check each certificate of the chain of the server against
+  /// the revocation lists of `file`, in PEM, as libcurl does after it loads its trust anchors.
+  /// Only a connection that checks the server loads them. When they do not load, each one fails
+  /// with curl's message after its client hello, where curl loads them. Reading the file needs
+  /// the right to open files.
+  pub fn use_crl_file(self : &mut TlsConfig, _files : &Files, file : &Vec<u8>) -> void {
+    if !self.verify {
+      return;
+    }
+    let store = unsafe { SSL_CTX_get_cert_store(self.ctx as *const i8) };
+    let mut loaded = false;
+    if !is_null(store as *const i8) {
+      let lookup = unsafe { X509_STORE_add_lookup(store, X509_LOOKUP_file()) };
+      match c_string(file) {
+        Option<Vec<i8>>::Some(c) => {
+          if !is_null(lookup as *const i8) {
+            loaded = unsafe {
+              X509_load_crl_file(lookup, c.as_mut_ptr() as *const i8, X509_FILETYPE_PEM)
+            } != 0;
+          }
+        },
+        Option<Vec<i8>>::None() => {}
+      }
+    }
+    if loaded {
+      // As libcurl: each certificate of the chain needs the CRL of its issuer.
+      let _flags = unsafe { X509_STORE_set_flags(store, CRL_FLAGS) };
+      self.crl_file = clone_of(file);
+    } else {
+      self.has_crl_error = true;
+      self.crl_error = lit("error loading CRL file: ");
+      push_bytes(&mut self.crl_error, file);
+    }
+    unsafe { ERR_clear_error(); }
+  }
+
+  /// The file of `--crlfile` that the connections check against, or empty.
+  pub fn crl_file(self : &TlsConfig) -> Vec<u8> {
+    return clone_of(&self.crl_file);
+  }
+
+  /// Whether the connections fail because the file of `--crlfile` did not load.
+  pub fn crl_failed(self : &TlsConfig) -> bool {
+    return self.verify && self.has_crl_error;
+  }
+
+  /// `--cert-status`: each handshake asks for the OCSP status of the certificate of the server,
+  /// and the response that the server staples must say that it is good, as libcurl's
+  /// `verifystatus` checks it.
+  pub fn request_status(self : &mut TlsConfig) -> void {
+    self.status_request = true;
+  }
+
+  /// Whether the handshakes check the OCSP status of the certificate of the server.
+  pub fn requests_status(self : &TlsConfig) -> bool {
+    return self.status_request;
   }
 }
 
@@ -965,7 +1084,7 @@ fn load_cert_and_key(ctx : *mut i8, client : &ClientCert) -> Option<TlsError> {
   // With no `--key`, the key is in the file of the certificate, of the same type.
   let mut key_file = clone_of(&client.cert);
   let mut key_kind = cert_kind;
-  if client.key.len() > 0 {
+  if client.has_key {
     key_file = clone_of(&client.key);
     key_kind = file_type_of(&client.key_type);
     if key_kind < 0 {
@@ -1030,6 +1149,9 @@ struct NetStream {
   deadline : Instant,
   // ALPN chose HTTP/2 in the TLS handshake.
   alpn_h2 : bool,
+  // curl's line of `-v` about the OCSP status of the certificate of the last handshake, or
+  // empty.
+  status_note : Vec<u8>,
 
   invariant true,
 }
@@ -1137,7 +1259,8 @@ impl NetStream {
       inner_in : unsafe { 0 as *mut i8 },
       inner_out : unsafe { 0 as *mut i8 },
       deadline : Instant::never(),
-      alpn_h2 : false
+      alpn_h2 : false,
+      status_note : Vec<u8>::new()
     };
   }
 
@@ -1179,7 +1302,7 @@ impl NetStream {
     }
     let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
     use_session(ssl, session);
-    return self.handshake(fd, &identity);
+    return self.handshake(fd, &identity, config);
   }
 
   /// The session of the TLS connection to the server, or with `of_proxy` of the one to an HTTPS
@@ -1193,12 +1316,20 @@ impl NetStream {
 
   /// Run the TLS handshake of `start_tls`. `identity` says that OpenSSL checks the certificate
   /// against the host, unless `-k` turned the check off.
-  fn handshake(self : &mut NetStream, fd : i32, identity : &PeerIdentity) -> Result<i32, TlsError> {
+  fn handshake(self : &mut NetStream, fd : i32, identity : &PeerIdentity, config : &TlsConfig)
+  -> Result<i32, TlsError> {
     let ssl = self.ssl;
+    let mut first = true;
     loop {
       let r = unsafe { SSL_connect(ssl) };
+      if first {
+        // curl loads its CRL file once the client hello went.
+        first = false;
+        let _crl = crl_check(config)?;
+      }
       if r == 1 {
         let _named = check_peer_name(ssl, identity)?;
+        let _status = self.check_status(ssl, config)?;
         self.alpn_h2 = alpn_is_h2(ssl);
         return Result<i32, TlsError>::Ok(0);
       }
@@ -1250,11 +1381,18 @@ impl NetStream {
     trace.attach(ssl);
     let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
     use_session(ssl, session);
+    let mut first = true;
     loop {
       let r = unsafe { SSL_connect(ssl) };
+      if first {
+        first = false;
+        let _hello = self.flush_inner()?;
+        let _crl = crl_check(config)?;
+      }
       if r == 1 {
         let _sent = self.flush_inner()?;
         let _named = check_peer_name(ssl, &identity)?;
+        let _status = self.check_status(ssl, config)?;
         self.alpn_h2 = alpn_is_h2(ssl);
         return Result<i32, TlsError>::Ok(0);
       }
@@ -1499,6 +1637,11 @@ offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
       return Result<PeerIdentity, TlsError>::Err(setup_error("Failed set SNI"));
     }
   }
+  if config.status_request {
+    let _status = unsafe {
+      SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_STATUS_REQ_TYPE, TLSEXT_STATUSTYPE_OCSP, 0 as *const i8)
+    };
+  }
   let identity = check_identity(config, host, host_is_ip);
   if !config.alpn {
     return Result<PeerIdentity, TlsError>::Ok(identity);
@@ -1515,6 +1658,192 @@ offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
     return Result<PeerIdentity, TlsError>::Err(setup_error("Error setting ALPN"));
   }
   return Result<PeerIdentity, TlsError>::Ok(identity);
+}
+
+/// The error of a CRL file that did not load, which a connection that checks the server fails
+/// with once its client hello went.
+fn crl_check(config : &TlsConfig) -> Result<i32, TlsError> {
+  if config.verify && config.has_crl_error {
+    return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CRL_BADFILE,
+      clone_of(&config.crl_error)));
+  }
+  return Result<i32, TlsError>::Ok(0);
+}
+
+impl NetStream {
+  /// With `--cert-status`, the check of the OCSP response that the server stapled in the
+  /// handshake of `ssl`, which keeps curl's line of `-v` about it.
+  fn check_status(self : &mut NetStream, ssl : *mut i8, config : &TlsConfig)
+  -> Result<i32, TlsError> {
+    self.status_note = Vec<u8>::new();
+    if !config.status_request {
+      return Result<i32, TlsError>::Ok(0);
+    }
+    let checked = cert_status(ssl, config.ctx);
+    unsafe { ERR_clear_error(); }
+    self.status_note = checked.note;
+    if checked.failed {
+      return Result<i32, TlsError>::Err(checked.error);
+    }
+    return Result<i32, TlsError>::Ok(0);
+  }
+}
+
+/// What the check of an OCSP response found: curl's line of `-v` about the status, or empty,
+/// and the error when the check fails.
+struct StatusCheck {
+  note : Vec<u8>,
+  failed : bool,
+  error : TlsError,
+}
+
+fn status_failure(message : Vec<u8>) -> StatusCheck {
+  return StatusCheck {
+    note : Vec<u8>::new(),
+    failed : true,
+    error : tls_error(CURLE_SSL_INVALIDCERTSTATUS, message)
+  };
+}
+
+/// `text (n)`, as curl writes an OCSP status or reason with its number.
+fn named_number(name : *const i8, n : i32) -> Vec<u8> {
+  let mut out = bytes_of_c_string(name);
+  push_bytes(&mut out, &lit(" ("));
+  if n < 0 {
+    push_bytes(&mut out, &lit("-"));
+    push_bytes(&mut out, &u64_text((0 - n) as u64));
+  } else {
+    push_bytes(&mut out, &u64_text(n as u64));
+  }
+  push_bytes(&mut out, &lit(")"));
+  return out;
+}
+
+/// libcurl's `verifystatus`: the OCSP response that the server stapled in the handshake of
+/// `ssl` must be signed by a responder that the store of `ctx` trusts, name the certificate of
+/// the server, be current, and say that the certificate is good.
+fn cert_status(ssl : *mut i8, ctx : *mut i8) -> StatusCheck {
+  // SSL_get_tlsext_status_ocsp_resp writes the address of the response, which the connection
+  // owns, into a cell.
+  let cell = unsafe { CRYPTO_zalloc(8u64, "", 0) };
+  if cell == 0u64 {
+    return status_failure(lit("No OCSP response received"));
+  }
+  let len = unsafe {
+    SSL_ctrl(ssl, SSL_CTRL_GET_TLSEXT_STATUS_REQ_OCSP_RESP, 0i64, cell as *const i8)
+  };
+  let at = unsafe { cell as *const u64 };
+  let data = unsafe { at[0] };
+  unsafe { CRYPTO_free(cell as *mut i8, "", 0); }
+  if data == 0u64 {
+    return status_failure(lit("No OCSP response received"));
+  }
+  let mut input = Vec<u64>::new();
+  input.push(data);
+  let response = unsafe { d2i_OCSP_RESPONSE(0 as *mut i8, input.as_mut_ptr(), len) };
+  if is_null(response as *const i8) {
+    return status_failure(lit("Invalid OCSP response"));
+  }
+  let out = response_status(ssl, ctx, response);
+  unsafe { OCSP_RESPONSE_free(response); }
+  return out;
+}
+
+/// The check of `cert_status` on the OCSP response `response`.
+fn response_status(ssl : *mut i8, ctx : *mut i8, response : *mut i8) -> StatusCheck {
+  let code = unsafe { OCSP_response_status(response as *const i8) };
+  if code != 0 {
+    let mut m = lit("Invalid OCSP response status: ");
+    push_bytes(&mut m, &named_number(unsafe { OCSP_response_status_str(code as i64) }, code));
+    return status_failure(m);
+  }
+  let basic = unsafe { OCSP_response_get1_basic(response) };
+  if is_null(basic as *const i8) {
+    return status_failure(lit("Invalid OCSP response"));
+  }
+  let out = basic_status(ssl, ctx, basic);
+  unsafe { OCSP_BASICRESP_free(basic); }
+  return out;
+}
+
+/// The check of `cert_status` on the basic OCSP response `basic`.
+fn basic_status(ssl : *mut i8, ctx : *mut i8, basic : *mut i8) -> StatusCheck {
+  let chain = unsafe { SSL_get0_verified_chain(ssl as *const i8) };
+  if is_null(chain) {
+    return status_failure(lit("Could not get peer certificate chain"));
+  }
+  let store = unsafe { SSL_CTX_get_cert_store(ctx as *const i8) };
+  if unsafe { OCSP_basic_verify(basic, chain, store, 0u64) } <= 0 {
+    return status_failure(lit("OCSP response verification failed"));
+  }
+  let cert = unsafe { SSL_get1_peer_certificate(ssl as *const i8) };
+  if is_null(cert as *const i8) {
+    return status_failure(lit("Error getting peer certificate"));
+  }
+  // The ID of the certificate, with the first certificate of the chain that issued it.
+  let mut id = unsafe { 0 as *mut i8 };
+  let count = unsafe { OPENSSL_sk_num(chain) };
+  let mut i = 0;
+  while i < count && is_null(id as *const i8) {
+    let issuer = unsafe { OPENSSL_sk_value(chain, i) };
+    if unsafe { X509_check_issued(issuer, cert as *const i8) } == 0 {
+      id = unsafe { OCSP_cert_to_id(EVP_sha1(), cert as *const i8, issuer) };
+      // One try, as in libcurl.
+      i = count;
+    }
+    i = i + 1;
+  }
+  unsafe { X509_free(cert); }
+  if is_null(id as *const i8) {
+    return status_failure(lit("Error computing OCSP ID"));
+  }
+  let mut status = Vec<i32>::new();
+  status.push(0);
+  let mut reason = Vec<i32>::new();
+  reason.push(0);
+  let mut this_update = Vec<u64>::new();
+  this_update.push(0u64);
+  let mut next_update = Vec<u64>::new();
+  next_update.push(0u64);
+  let found = unsafe {
+    OCSP_resp_find_status(basic, id, status.as_mut_ptr(), reason.as_mut_ptr(), 0 as *mut u64,
+      this_update.as_mut_ptr(), next_update.as_mut_ptr())
+  };
+  unsafe { OCSP_CERTID_free(id); }
+  if found != 1 {
+    return status_failure(lit("Could not find certificate ID in OCSP response"));
+  }
+  // At most 300 seconds of clock skew, and a response at most four days old.
+  let current = unsafe {
+    OCSP_check_validity(this_update.get(0) as *const i8, next_update.get(0) as *const i8, 300i64,
+      345600i64)
+  };
+  if current == 0 {
+    return status_failure(lit("OCSP response has expired"));
+  }
+  let mut out = StatusCheck {
+    note : lit("SSL certificate status: "),
+    failed : false,
+    error : tls_error(0, Vec<u8>::new())
+  };
+  push_bytes(&mut out.note,
+    &named_number(unsafe { OCSP_cert_status_str(status.get(0) as i64) }, status.get(0)));
+  if status.get(0) == 0 {
+    return out;
+  }
+  out.failed = true;
+  if status.get(0) == 1 {
+    let mut m = lit("SSL certificate revocation reason: ");
+    push_bytes(&mut m, &named_number(unsafe { OCSP_crl_reason_str(reason.get(0) as i64) },
+      reason.get(0)));
+    out.error = tls_error(CURLE_SSL_INVALIDCERTSTATUS, m);
+    return out;
+  }
+  // libcurl has no message of its own for an unknown status.
+  out.error = tls_error(CURLE_SSL_INVALIDCERTSTATUS,
+    lit("SSL server certificate status verification FAILED"));
+  out.error.quiet = true;
+  return out;
 }
 
 /// The error of a handshake of `ssl` that failed: curl's 60 when the check of the certificate
@@ -1778,6 +2107,8 @@ struct TlsReport {
   matched_address : bool,
   // OpenSSL's result of the check of the certificate: 0 when it is good.
   verify_result : i64,
+  // With `--cert-status`, curl's line about the OCSP status of the certificate, or empty.
+  cert_status : Vec<u8>,
 }
 
 /// A certificate of the chain of the server: its key, such as `RSA` with 2048 bits and 112 bits
@@ -1907,7 +2238,8 @@ impl NetStream {
       levels : Vec<CertLevel>::new(),
       matched_name : Vec<u8>::new(),
       matched_address : false,
-      verify_result : 0i64
+      verify_result : 0i64,
+      cert_status : clone_of(&self.status_note)
     };
     if is_null(ssl as *const i8) {
       return report;
@@ -1966,6 +2298,40 @@ impl NetStream {
     }
     unsafe { X509_free(cert); }
     return report;
+  }
+}
+
+impl NetStream {
+  /// The public key of the certificate of the peer of the last TLS handshake, in the DER form
+  /// of its SubjectPublicKeyInfo, which `--pinnedpubkey` pins. Empty when there is none.
+  pub fn peer_public_key(self : &NetStream) -> Vec<u8> {
+    let mut ssl = self.ssl;
+    if !is_null(self.inner as *const i8) {
+      ssl = self.inner;
+    }
+    let mut out = Vec<u8>::new();
+    if is_null(ssl as *const i8) {
+      return out;
+    }
+    let cert = unsafe { SSL_get1_peer_certificate(ssl as *const i8) };
+    if is_null(cert as *const i8) {
+      return out;
+    }
+    let key = unsafe { X509_get_X509_PUBKEY(cert as *const i8) };
+    let len = unsafe { i2d_X509_PUBKEY(key, 0 as *mut u64) };
+    if len > 0 {
+      let addr = unsafe { CRYPTO_zalloc(len as u64, "", 0) };
+      if addr != 0u64 {
+        let mut at = Vec<u64>::new();
+        at.push(addr);
+        if unsafe { i2d_X509_PUBKEY(key, at.as_mut_ptr()) } == len {
+          unsafe { out.extend_from_raw(addr as *const u8, len); }
+        }
+        unsafe { CRYPTO_free(addr as *mut i8, "", 0); }
+      }
+    }
+    unsafe { X509_free(cert); }
+    return out;
   }
 }
 

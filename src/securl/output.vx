@@ -203,11 +203,17 @@ impl Console {
   }
 
   /// Write the TLS messages since the last time, as curl's `-v` does: a line for each message
-  /// of a handshake, and a data note for each. The trust anchors come after the client hello,
-  /// where curl loads them.
+  /// of a handshake, and a data note for each. The trust anchors come once the client hello
+  /// went, before the first message from the peer, where curl loads them. Inside a tunnel of an
+  /// HTTPS proxy, that is after the record that carries the client hello.
   pub fn show_tls(self : &mut Console) -> void {
     let messages = self.tls.take();
+    let mut due = false;
     for m in messages.iter() {
+      if due && !m.outgoing {
+        self.show_anchors();
+        due = false;
+      }
       let line = tls_message_line(m);
       if line.len() > 0 {
         self.info_line(&line);
@@ -218,11 +224,19 @@ impl Console {
         self.note_now("{ [", m.length);
       }
       if m.outgoing && m.content_type == 22 && m.first == 1 {
-        let lines = replace(&mut self.tls_anchors, Vec<Vec<u8>>::new());
-        for l in lines.iter() {
-          self.info_line(l);
-        }
+        due = true;
       }
+    }
+    if due {
+      self.show_anchors();
+    }
+  }
+
+  /// The lines of `tls_anchors`, once.
+  fn show_anchors(self : &mut Console) -> void {
+    let lines = replace(&mut self.tls_anchors, Vec<Vec<u8>>::new());
+    for l in lines.iter() {
+      self.info_line(l);
     }
   }
 

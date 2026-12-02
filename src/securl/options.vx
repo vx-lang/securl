@@ -363,6 +363,38 @@ struct Config {
   remote_time : bool,
   // `--create-dirs`: make the folders of the output file, of `-D` and of `--etag-save`.
   create_dirs : bool,
+  // `--crlfile` and `--proxy-crlfile`: the revocation lists to check the certificates against,
+  // when given, even empty: curl checks that the file exists.
+  has_crlfile : bool,
+  crlfile : Vec<u8>,
+  has_proxy_crlfile : bool,
+  proxy_crlfile : Vec<u8>,
+  // `--pinnedpubkey` and `--proxy-pinnedpubkey`: the public key that the peer must have, as a
+  // file or as `sha256//` hashes, or empty.
+  pinnedpubkey : Vec<u8>,
+  proxy_pinnedpubkey : Vec<u8>,
+  // `--cert-status`: check the OCSP response that the server staples.
+  cert_status : bool,
+  // `--proxy-cert`, `--proxy-cert-type`, `--proxy-key`, `--proxy-key-type` and `--proxy-pass`:
+  // the client certificate for an HTTPS proxy. `--proxy-key` and `--proxy-pass` may be empty.
+  proxy_cert : Vec<u8>,
+  proxy_cert_type : Vec<u8>,
+  has_proxy_key : bool,
+  proxy_key : Vec<u8>,
+  proxy_key_type : Vec<u8>,
+  has_proxy_pass : bool,
+  proxy_pass : Vec<u8>,
+  // `--proxy-ciphers` and `--proxy-tls13-ciphers`, or empty.
+  proxy_ciphers : Vec<u8>,
+  proxy_tls13_ciphers : Vec<u8>,
+}
+
+/// The file of `--proxy-crlfile`, or as curl's tool does, of `--crlfile` when there is none.
+pub fn proxy_crl_file(cfg : &Config) -> Vec<u8> {
+  if cfg.has_proxy_crlfile {
+    return clone_bytes(&cfg.proxy_crlfile);
+  }
+  return clone_bytes(&cfg.crlfile);
 }
 
 /// The conditions of `-z`: none, `If-Modified-Since` (the default), `If-Unmodified-Since` (a
@@ -558,7 +590,23 @@ pub fn default_config() -> Config {
     has_service_name : false,
     service_name : Vec<u8>::new(),
     remote_time : false,
-    create_dirs : false
+    create_dirs : false,
+    has_crlfile : false,
+    crlfile : Vec<u8>::new(),
+    has_proxy_crlfile : false,
+    proxy_crlfile : Vec<u8>::new(),
+    pinnedpubkey : Vec<u8>::new(),
+    proxy_pinnedpubkey : Vec<u8>::new(),
+    cert_status : false,
+    proxy_cert : Vec<u8>::new(),
+    proxy_cert_type : Vec<u8>::new(),
+    has_proxy_key : false,
+    proxy_key : Vec<u8>::new(),
+    proxy_key_type : Vec<u8>::new(),
+    has_proxy_pass : false,
+    proxy_pass : Vec<u8>::new(),
+    proxy_ciphers : Vec<u8>::new(),
+    proxy_tls13_ciphers : Vec<u8>::new()
   };
 }
 
@@ -738,6 +786,18 @@ const OPT_SIGALGS : i32 = 168;
 const OPT_ALPN : i32 = 169;
 const OPT_SESSIONID : i32 = 170;
 const OPT_SSL_SESSIONS : i32 = 171;
+const OPT_PINNEDPUBKEY : i32 = 172;
+const OPT_PROXY_PINNEDPUBKEY : i32 = 173;
+const OPT_CRLFILE : i32 = 174;
+const OPT_PROXY_CRLFILE : i32 = 175;
+const OPT_CERT_STATUS : i32 = 176;
+const OPT_PROXY_CERT : i32 = 177;
+const OPT_PROXY_CERT_TYPE : i32 = 178;
+const OPT_PROXY_KEY : i32 = 179;
+const OPT_PROXY_KEY_TYPE : i32 = 180;
+const OPT_PROXY_PASS : i32 = 181;
+const OPT_PROXY_CIPHERS : i32 = 182;
+const OPT_PROXY_TLS13_CIPHERS : i32 = 183;
 
 // curl's CURLAUTH_BASIC, for `--socks5-basic`.
 const SOCKS5_AUTH_BASIC : i32 = 1;
@@ -928,6 +988,18 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "alpn") { return OPT_ALPN; }
   if eq_lit(name, "sessionid") { return OPT_SESSIONID; }
   if eq_lit(name, "ssl-sessions") { return OPT_SSL_SESSIONS; }
+  if eq_lit(name, "pinnedpubkey") { return OPT_PINNEDPUBKEY; }
+  if eq_lit(name, "proxy-pinnedpubkey") { return OPT_PROXY_PINNEDPUBKEY; }
+  if eq_lit(name, "crlfile") { return OPT_CRLFILE; }
+  if eq_lit(name, "proxy-crlfile") { return OPT_PROXY_CRLFILE; }
+  if eq_lit(name, "cert-status") { return OPT_CERT_STATUS; }
+  if eq_lit(name, "proxy-cert") { return OPT_PROXY_CERT; }
+  if eq_lit(name, "proxy-cert-type") { return OPT_PROXY_CERT_TYPE; }
+  if eq_lit(name, "proxy-key") { return OPT_PROXY_KEY; }
+  if eq_lit(name, "proxy-key-type") { return OPT_PROXY_KEY_TYPE; }
+  if eq_lit(name, "proxy-pass") { return OPT_PROXY_PASS; }
+  if eq_lit(name, "proxy-ciphers") { return OPT_PROXY_CIPHERS; }
+  if eq_lit(name, "proxy-tls13-ciphers") { return OPT_PROXY_TLS13_CIPHERS; }
   return OPT_UNKNOWN;
 }
 
@@ -1005,7 +1077,35 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP
     || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR
     || (id >= OPT_CIPHERS && id <= OPT_SIGALGS) || id == OPT_SSL_SESSIONS
-    || id == OPT_AWS_SIGV4;
+    || id == OPT_AWS_SIGV4 || (id >= OPT_PINNEDPUBKEY && id <= OPT_PROXY_TLS13_CIPHERS
+      && id != OPT_CERT_STATUS);
+}
+
+/// The long name of an option whose value curl hides from other programs (`ARG_CLEAR`), and
+/// does not show in its warnings, or empty.
+fn hidden_option_name(id : i32) -> Vec<u8> {
+  if id == OPT_USER {
+    return lit("user");
+  }
+  if id == OPT_PROXY_USER {
+    return lit("proxy-user");
+  }
+  if id == OPT_PASS {
+    return lit("pass");
+  }
+  if id == OPT_CERT {
+    return lit("cert");
+  }
+  if id == OPT_OAUTH2_BEARER {
+    return lit("oauth2-bearer");
+  }
+  if id == OPT_PROXY_CERT {
+    return lit("proxy-cert");
+  }
+  if id == OPT_PROXY_PASS {
+    return lit("proxy-pass");
+  }
+  return Vec<u8>::new();
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -1014,7 +1114,9 @@ fn takes_file(id : i32) -> bool {
     || id == OPT_DUMP_HEADER || id == OPT_KEY || id == OPT_OUTPUT || id == OPT_PROXY_CACERT
     || id == OPT_PROXY_CAPATH || id == OPT_TRACE || id == OPT_TRACE_ASCII
     || id == OPT_UNIX_SOCKET || id == OPT_UPLOAD_FILE || id == OPT_STDERR
-    || id == OPT_ETAG_SAVE || id == OPT_ETAG_COMPARE || id == OPT_NETRC_FILE;
+    || id == OPT_ETAG_SAVE || id == OPT_ETAG_COMPARE || id == OPT_NETRC_FILE
+    || id == OPT_CRLFILE || id == OPT_PROXY_CRLFILE || id == OPT_PROXY_CERT
+    || id == OPT_PROXY_KEY;
 }
 
 /// The bit of the protocol `name` among those that securl has, as curl's `proto_token` finds
@@ -1616,6 +1718,61 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   if id == OPT_SSL_SESSIONS {
     return Result<i32, Failure>::Err(option_error(shown,
       "the installed libcurl version does not support this"));
+  }
+  // `--crlfile` and `--proxy-crlfile` name a file that the tool checks.
+  if id == OPT_CRLFILE {
+    cfg.has_crlfile = true;
+    cfg.crlfile = clone_bytes(value);
+    return done();
+  }
+  if id == OPT_PROXY_CRLFILE {
+    cfg.has_proxy_crlfile = true;
+    cfg.proxy_crlfile = clone_bytes(value);
+    return done();
+  }
+  if id == OPT_CERT_STATUS {
+    cfg.cert_status = enable;
+    return done();
+  }
+  // `--proxy-key` and `--proxy-pass` may be empty, as in curl.
+  if id == OPT_PROXY_KEY {
+    cfg.has_proxy_key = true;
+    cfg.proxy_key = clone_bytes(value);
+    return done();
+  }
+  if id == OPT_PROXY_PASS {
+    cfg.has_proxy_pass = true;
+    cfg.proxy_pass = clone_bytes(value);
+    return done();
+  }
+  if (id >= OPT_PINNEDPUBKEY && id <= OPT_PROXY_PINNEDPUBKEY)
+     || (id >= OPT_PROXY_CERT && id <= OPT_PROXY_TLS13_CIPHERS) {
+    if value.len() == 0 {
+      return Result<i32, Failure>::Err(option_error(shown,
+        "blank argument where content is expected"));
+    }
+    if id == OPT_PINNEDPUBKEY {
+      cfg.pinnedpubkey = clone_bytes(value);
+    } else if id == OPT_PROXY_PINNEDPUBKEY {
+      cfg.proxy_pinnedpubkey = clone_bytes(value);
+    } else if id == OPT_PROXY_CERT {
+      // A password after the file name, as with `--cert`.
+      let proxy_split = split_cert_parameter(value);
+      cfg.proxy_cert = proxy_split.name;
+      if proxy_split.has_password {
+        cfg.has_proxy_pass = true;
+        cfg.proxy_pass = proxy_split.password;
+      }
+    } else if id == OPT_PROXY_CERT_TYPE {
+      cfg.proxy_cert_type = clone_bytes(value);
+    } else if id == OPT_PROXY_KEY_TYPE {
+      cfg.proxy_key_type = clone_bytes(value);
+    } else if id == OPT_PROXY_CIPHERS {
+      cfg.proxy_ciphers = clone_bytes(value);
+    } else {
+      cfg.proxy_tls13_ciphers = clone_bytes(value);
+    }
+    return done();
   }
   if id >= OPT_CIPHERS && id <= OPT_SIGALGS {
     if value.len() == 0 {
@@ -2667,17 +2824,11 @@ impl ArgParser {
       return;
     }
     let mut m = Vec<u8>::new();
-    if id == OPT_USER || id == OPT_PROXY_USER || id == OPT_PASS {
+    // curl's `ARG_CLEAR` options, whose value it does not show.
+    let hidden = hidden_option_name(id);
+    if hidden.len() > 0 {
       push_lit(&mut m, "The argument to --");
-      if id == OPT_USER {
-        push_lit(&mut m, "user");
-      }
-      if id == OPT_PROXY_USER {
-        push_lit(&mut m, "proxy-user");
-      }
-      if id == OPT_PASS {
-        push_lit(&mut m, "pass");
-      }
+      append(&mut m, &hidden);
       push_lit(&mut m, " starts with a Unicode character. Maybe ASCII was intended?");
     } else {
       push_lit(&mut m, "The argument '");

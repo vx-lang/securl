@@ -849,6 +849,11 @@ fn text_or_empty(got : Result<String, NetError>) -> Vec<u8> {
 
 /// The failure of curl for a TLS or socket error.
 fn failure_of(e : TlsError) -> Failure {
+  if e.quiet {
+    let mut quiet = fail_with(e.code, e.message);
+    quiet.quiet = true;
+    return quiet;
+  }
   if e.note.len() == 0 {
     return fail_with(e.code, e.message);
   }
@@ -1330,6 +1335,12 @@ impl Conn {
   /// proxy, for a later connection to resume.
   pub fn tls_session(self : &Conn, of_proxy : bool) -> TlsSession {
     return self.stream.tls_session(of_proxy);
+  }
+
+  /// The public key of the certificate of the peer of the last TLS handshake, in DER, for
+  /// `--pinnedpubkey`, or empty.
+  pub fn peer_public_key(self : &Conn) -> Vec<u8> {
+    return self.stream.peer_public_key();
   }
 
   /// What `-v` shows of the TLS connection after its handshake with `host`. `checks` is whether

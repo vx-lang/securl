@@ -72,7 +72,8 @@ fn report() -> TlsReport {
     levels : levels,
     matched_name : lit("localhost"),
     matched_address : false,
-    verify_result : 0i64
+    verify_result : 0i64,
+    cert_status : Vec<u8>::new()
   };
 }
 

@@ -1,0 +1,160 @@
+// `--pinnedpubkey` and `--proxy-pinnedpubkey`: the public key that the peer of a TLS connection
+// must have, as libcurl's `Curl_pin_peer_pubkey` checks it after the handshake. The key of the
+// peer comes from sys::tls in the DER form of its SubjectPublicKeyInfo.
+import core::option;
+import std::vec;
+import sys::hash;
+import sys::text;
+import securl::bytes;
+import securl::encode;
+
+// libcurl's MAX_PINNED_PUBKEY_SIZE: a larger file holds no key that matches.
+const MAX_PINNED_FILE : i64 = 1048576i64;
+
+/// A pinned key: `sha256//` and the Base64 SHA-256 hash of a key, with more hashes after
+/// `;sha256//`, or the name of a file with one key in PEM or DER, which the tool reads.
+struct PinnedKey {
+  given : bool,
+  value : Vec<u8>,
+  // The bytes of the file, when `value` names one that the tool could read.
+  readable : bool,
+  file : Vec<u8>,
+}
+
+/// No pinned key: any key matches.
+pub fn no_pinned_key() -> PinnedKey {
+  return PinnedKey {
+    given : false,
+    value : Vec<u8>::new(),
+    readable : false,
+    file : Vec<u8>::new()
+  };
+}
+
+/// Whether the value of `--pinnedpubkey` gives hashes, and names no file.
+pub fn pins_hashes(value : &Vec<u8>) -> bool {
+  return starts_lit(value, "sha256//");
+}
+
+/// Whether libcurl reads a pinned file of `size` bytes, as `ftell` gives it: a larger one, or
+/// one whose size it cannot tell, holds no key that matches.
+pub fn pinned_file_fits(size : i64) -> bool {
+  return size >= 0i64 && size <= MAX_PINNED_FILE;
+}
+
+/// The pinned key of the option value `value`. When it names a file, `file` holds its bytes,
+/// or None when it could not be read.
+pub fn pinned_key(value : &Vec<u8>, file : Option<Vec<u8>>) -> PinnedKey {
+  let mut out = no_pinned_key();
+  out.given = true;
+  out.value = clone_bytes(value);
+  match file {
+    Option<Vec<u8>>::Some(bytes) => {
+      out.readable = true;
+      out.file = bytes;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  return out;
+}
+
+/// A copy of `pin`.
+pub fn clone_pinned_key(pin : &PinnedKey) -> PinnedKey {
+  return PinnedKey {
+    given : pin.given,
+    value : clone_bytes(&pin.value),
+    readable : pin.readable,
+    file : clone_bytes(&pin.file)
+  };
+}
+
+/// What the check of a pinned key found: whether the key of the peer matched, and with
+/// `sha256//` hashes the Base64 SHA-256 hash of that key, for curl's line of `-v`.
+struct PinCheck {
+  matched : bool,
+  hash : Vec<u8>,
+}
+
+/// The check of the key `key` of the peer, in DER, against `pin`.
+pub fn check_pinned_key(pin : &PinnedKey, key : &Vec<u8>) -> PinCheck {
+  let mut out = PinCheck {
+    matched : false,
+    hash : Vec<u8>::new()
+  };
+  if key.len() == 0 {
+    return out;
+  }
+  if pins_hashes(&pin.value) {
+    out.hash = base64(&hash_bytes(HASH_SHA256, key));
+    let prefix = lit("sha256//");
+    let mut at = 0;
+    // Each `sha256//HASH`, up to the first part of the list that is no hash.
+    while has_at(&pin.value, at, &prefix) {
+      let start = at + prefix.len();
+      let semi = find_byte(&pin.value, 59u8, start);
+      let mut end = pin.value.len();
+      if semi >= 0 {
+        end = semi;
+      }
+      if end - start == out.hash.len() && has_at(&pin.value, start, &out.hash) {
+        out.matched = true;
+        return out;
+      }
+      at = -1;
+      if semi >= 0 {
+        at = semi + 1;
+      }
+    }
+    return out;
+  }
+  if !pin.readable || key.len() > pin.file.len() {
+    return out;
+  }
+  // A file of the size of the key can only be the key in DER.
+  if key.len() == pin.file.len() {
+    out.matched = same_bytes(key, &pin.file);
+    return out;
+  }
+  match pem_public_key(&pin.file) {
+    Option<Vec<u8>>::Some(der) => {
+      out.matched = same_bytes(key, &der);
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  return out;
+}
+
+/// The DER bytes of the PEM public key in `text`, as libcurl's `pubkey_pem_to_der` finds them:
+/// `-----BEGIN PUBLIC KEY-----` at the start of the text or of a line, Base64 lines, and
+/// `-----END PUBLIC KEY-----` at the start of a line. The text ends at a NUL byte, as a C
+/// string. None when there is no such key.
+pub fn pem_public_key(text : &Vec<u8>) -> Option<Vec<u8>> {
+  let mut len = find_byte(text, 0u8, 0);
+  if len < 0 {
+    len = text.len();
+  }
+  let pem = range_of(text, 0, len);
+  let begin_line = lit("-----BEGIN PUBLIC KEY-----");
+  let begin = find_seq(&pem, &begin_line, 0);
+  if begin < 0 || (begin > 0 && pem.get(begin - 1) != 10u8) {
+    return Option<Vec<u8>>::None();
+  }
+  let from = begin + begin_line.len();
+  let end = find_seq(&pem, &lit("\n-----END PUBLIC KEY-----"), from);
+  if end < 0 {
+    return Option<Vec<u8>>::None();
+  }
+  let mut encoded = Vec<u8>::new();
+  let mut i = from;
+  while i < end {
+    let b = pem.get(i);
+    if b != 10u8 && b != 13u8 {
+      encoded.push(b);
+    }
+    i = i + 1;
+  }
+  if encoded.len() == 0 {
+    return Option<Vec<u8>>::None();
+  }
+  return base64_decode(&encoded);
+}

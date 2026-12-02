@@ -284,7 +284,7 @@ pub fn alpn_offer_line(offer_h2 : bool) -> Vec<u8> {
 }
 
 /// curl's lines about the certificate authorities of `config`, which it writes after the client
-/// hello of each handshake.
+/// hello of each handshake, and about the file of `--crlfile` when it loaded.
 pub fn trust_anchor_lines(config : &TlsConfig) -> Vec<Vec<u8>> {
   let mut lines = Vec<Vec<u8>>::new();
   if !config.verifies() {
@@ -307,13 +307,19 @@ pub fn trust_anchor_lines(config : &TlsConfig) -> Vec<Vec<u8>> {
   if file.len() == 0 && dir.len() == 0 {
     lines.push(lit("  OpenSSL default paths (fallback)"));
   }
+  let crl = config.crl_file();
+  if crl.len() > 0 {
+    let mut crl_line = lit(" CRLfile: ");
+    append(&mut crl_line, &crl);
+    lines.push(crl_line);
+  }
   return lines;
 }
 
 /// What tells the certificate authorities of `config` apart, for curl's cache of them in a
-/// transfer: empty for `-k`, which curl does not cache.
+/// transfer: empty for `-k` and with `--crlfile`, which curl does not cache.
 pub fn anchor_key(config : &TlsConfig) -> Vec<u8> {
-  if !config.verifies() {
+  if !config.verifies() || config.crl_file().len() > 0 || config.crl_failed() {
     return Vec<u8>::new();
   }
   let mut key = lit("CAfile ");

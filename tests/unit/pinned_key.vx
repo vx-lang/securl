@@ -1,0 +1,88 @@
+// Checks how securl::pin matches the key of a peer against `--pinnedpubkey`, as libcurl's
+// `Curl_pin_peer_pubkey` and `pubkey_pem_to_der` do: lists of `sha256//` hashes, and a file with
+// the key in DER or PEM.
+import core::option;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::pin;
+
+// The SHA-256 hash of "abc" in Base64.
+fn abc_hash() -> Vec<u8> {
+  return lit("ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+}
+
+fn hashes_match(value : *const i8, key : *const i8) -> bool {
+  let pin = pinned_key(&lit(value), Option<Vec<u8>>::None());
+  return check_pinned_key(&pin, &lit(key)).matched;
+}
+
+fn file_matches(file : *const i8, key : *const i8) -> bool {
+  let pin = pinned_key(&lit("key.pem"), Option<Vec<u8>>::Some(lit(file)));
+  return check_pinned_key(&pin, &lit(key)).matched;
+}
+
+fn pem_is(text : *const i8, want : *const i8) -> bool {
+  match pem_public_key(&lit(text)) {
+    Option<Vec<u8>>::Some(der) => {
+      return eq_lit(&der, want);
+    },
+    Option<Vec<u8>>::None() => {
+      return false;
+    }
+  }
+}
+
+fn no_pem(text : *const i8) -> bool {
+  return pem_public_key(&lit(text)).is_none();
+}
+
+fn main() -> i32 {
+  // Hashes: the first, a later one, and the end of the list at a part that is no hash.
+  let abc = check_pinned_key(&pinned_key(&lit_then("sha256//", &abc_hash()),
+    Option<Vec<u8>>::None()), &lit("abc"));
+  assert(abc.matched, "the hash of the key");
+  assert(same_bytes(&abc.hash, &abc_hash()), "the hash that -v shows");
+  let mut later = lit("sha256//AAAA;sha256//");
+  append(&mut later, &abc_hash());
+  assert(check_pinned_key(&pinned_key(&later, Option<Vec<u8>>::None()), &lit("abc")).matched,
+    "a later hash of the list");
+  let mut stopped = lit("sha256//AAAA;x;sha256//");
+  append(&mut stopped, &abc_hash());
+  assert(!check_pinned_key(&pinned_key(&stopped, Option<Vec<u8>>::None()), &lit("abc")).matched,
+    "the list ends at a part that is no hash");
+  assert(!hashes_match("sha256//AAAA", "abc"), "another hash");
+  assert(!hashes_match("sha256//", "abc"), "an empty hash");
+  let no_key = check_pinned_key(&pinned_key(&lit("sha256//AAAA"), Option<Vec<u8>>::None()),
+    &Vec<u8>::new());
+  assert(!no_key.matched && no_key.hash.len() == 0, "no key, and no hash for -v");
+
+  // Files: a key in DER is a file of its size, and else the file holds PEM.
+  assert(file_matches("abcd", "abcd"), "the key in DER");
+  assert(!file_matches("abce", "abcd"), "another key in DER");
+  assert(!file_matches("abc", "abcd"), "a file smaller than the key");
+  assert(file_matches("-----BEGIN PUBLIC KEY-----\nYWJjZA==\n-----END PUBLIC KEY-----\n", "abcd"),
+    "the key in PEM");
+  assert(!file_matches("-----BEGIN PUBLIC KEY-----\naGVsbG8=\n-----END PUBLIC KEY-----\n",
+    "abcd"), "another key in PEM");
+  let unread = pinned_key(&lit("nope.pem"), Option<Vec<u8>>::None());
+  assert(!check_pinned_key(&unread, &lit("abcd")).matched, "a file that could not be read");
+  assert(pinned_file_fits(1048576i64) && !pinned_file_fits(1048577i64)
+    && !pinned_file_fits(-1i64), "the largest file that libcurl reads");
+
+  // PEM, as pubkey_pem_to_der reads it.
+  assert(pem_is("-----BEGIN PUBLIC KEY-----\r\nYWJj\r\nZA==\r\n-----END PUBLIC KEY-----", "abcd"),
+    "CRLF lines");
+  assert(pem_is("text\n-----BEGIN PUBLIC KEY-----\nYWJjZA==\n-----END PUBLIC KEY-----\n", "abcd"),
+    "BEGIN at the start of a line");
+  assert(no_pem("text -----BEGIN PUBLIC KEY-----\nYWJjZA==\n-----END PUBLIC KEY-----\n"),
+    "BEGIN inside a line");
+  assert(no_pem("-----BEGIN PUBLIC KEY-----\nYWJjZA==-----END PUBLIC KEY-----\n"),
+    "END inside a line");
+  assert(no_pem("-----BEGIN PUBLIC KEY-----\n-----END PUBLIC KEY-----\n"), "no Base64");
+  assert(no_pem("-----BEGIN PUBLIC KEY-----\nYWJ jZA==\n-----END PUBLIC KEY-----\n"),
+    "a space in the Base64");
+  assert(no_pem("-----BEGIN RSA PUBLIC KEY-----\nYWJjZA==\n-----END RSA PUBLIC KEY-----\n"),
+    "another kind of PEM");
+  return 0;
+}

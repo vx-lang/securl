@@ -34,6 +34,7 @@ import securl::http;
 import securl::netrc;
 import securl::options;
 import securl::output;
+import securl::pin;
 import securl::pool;
 import securl::progress;
 import securl::fetch;
@@ -205,15 +206,20 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
       time_of_file(&mut console, &root.files, cfg);
     }
   }
-  // As curl does while it reads the command line: a `--cacert` or `--proxy-cacert` file must
-  // exist.
+  // As curl does while it reads the command line: a `--cacert`, `--proxy-cacert`,
+  // `--netrc-file`, `--crlfile` or `--proxy-crlfile` file must exist. The CRL files may not be
+  // empty names either.
   for cfg in groups.iter() {
     if !cfg.show_help && !cfg.show_version && !cfg.show_manual
        && (!file_given_exists(&mut console, &root.files, &cfg.cacert, "cacert", columns)
          || !file_given_exists(&mut console, &root.files, &cfg.proxy_cacert, "proxy-cacert",
            columns)
          || !file_given_exists(&mut console, &root.files, &cfg.netrc_file, "netrc-file",
-           columns)) {
+           columns)
+         || !named_file_exists(&mut console, &root.files, cfg.has_crlfile, &cfg.crlfile,
+           "crlfile", columns)
+         || !named_file_exists(&mut console, &root.files, cfg.has_proxy_crlfile,
+           &cfg.proxy_crlfile, "proxy-crlfile", columns)) {
       return FAILED_INIT;
     }
   }
@@ -1481,6 +1487,7 @@ cfg : &Config, session : &mut Session) -> i32 {
         tls.use_client_cert(files, &ClientCert {
           cert : clone_bytes(&cfg.cert),
           cert_type : clone_bytes(&cfg.cert_type),
+          has_key : cfg.key.len() > 0,
           key : clone_bytes(&cfg.key),
           key_type : clone_bytes(&cfg.key_type),
           has_pass : cfg.has_pass,
@@ -1488,6 +1495,12 @@ cfg : &Config, session : &mut Session) -> i32 {
         });
       }
       tls.set_groups(&cfg.curves, &cfg.sigalgs);
+      if cfg.has_crlfile {
+        tls.use_crl_file(files, &cfg.crlfile);
+      }
+      if cfg.cert_status {
+        tls.request_status();
+      }
       if cfg.no_alpn {
         tls.no_alpn();
       }
@@ -1501,21 +1514,51 @@ cfg : &Config, session : &mut Session) -> i32 {
       if proxy_capath.len() == 0 {
         proxy_capath = clone_bytes(&cfg.capath);
       }
-      let skip_proxy_check = cfg.proxy_insecure || !may_use_https_proxy(cfg);
+      let https_proxy = may_use_https_proxy(cfg);
+      let skip_proxy_check = cfg.proxy_insecure || !https_proxy;
       match TlsConfig::new(files, skip_proxy_check, &cfg.proxy_cacert, &proxy_capath) {
         Result<TlsConfig, TlsError>::Ok(p) => {
           let mut proxy_tls = p;
           // `--proxy-tlsv1`: TLS 1.0 and up. libcurl's default for a proxy is TLS 1.2 and up.
+          let mut proxy_min = 0;
           if cfg.proxy_tlsv1 {
+            proxy_min = 1;
             proxy_tls.set_versions(1, 0);
+          }
+          proxy_tls.set_cipher_lists(&cfg.proxy_ciphers, &cfg.proxy_tls13_ciphers, proxy_min, 0);
+          // The client certificate for the proxy, only when there may be one to show it to.
+          if https_proxy && cfg.proxy_cert.len() > 0 {
+            proxy_tls.use_client_cert(files, &ClientCert {
+              cert : clone_bytes(&cfg.proxy_cert),
+              cert_type : clone_bytes(&cfg.proxy_cert_type),
+              has_key : cfg.has_proxy_key,
+              key : clone_bytes(&cfg.proxy_key),
+              key_type : clone_bytes(&cfg.proxy_key_type),
+              has_pass : cfg.has_proxy_pass,
+              pass : clone_bytes(&cfg.proxy_pass)
+            });
+          }
+          // As the tool, `--crlfile` counts for the proxy when there is no `--proxy-crlfile`.
+          if cfg.has_proxy_crlfile || cfg.has_crlfile {
+            proxy_tls.use_crl_file(files, &proxy_crl_file(cfg));
           }
           // libcurl's CURLOPT_SSL_SESSIONID_CACHE holds for the proxy too.
           if cfg.no_sessionid {
             proxy_tls.no_sessions();
           }
+          let mut proxy_pin = no_pinned_key();
+          if https_proxy && cfg.proxy_pinnedpubkey.len() > 0 {
+            proxy_pin = read_pinned_key(files, &cfg.proxy_pinnedpubkey);
+          }
+          let mut server_pin = no_pinned_key();
+          if cfg.pinnedpubkey.len() > 0 {
+            server_pin = read_pinned_key(files, &cfg.pinnedpubkey);
+          }
           let settings = TlsSettings {
             server : tls,
-            proxy : proxy_tls
+            proxy : proxy_tls,
+            server_pin : server_pin,
+            proxy_pin : proxy_pin
           };
           let code = run_all(network, files, stdin, console, &settings, cfg, &headers,
             &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);
@@ -1542,7 +1585,14 @@ cfg : &Config, session : &mut Session) -> i32 {
 /// its message when it does not, cut into lines that fit `columns` as curl's `errorf` does.
 fn file_given_exists(console : &mut Console, files : &Files, name : &Vec<u8>, option : *const i8,
 columns : i32) -> bool {
-  if name.len() == 0 || file_exists(files, name) {
+  return named_file_exists(console, files, name.len() > 0, name, option, columns);
+}
+
+/// `file_given_exists` for an option that `given`, where an empty name is a file that does not
+/// exist.
+fn named_file_exists(console : &mut Console, files : &Files, given : bool, name : &Vec<u8>,
+option : *const i8, columns : i32) -> bool {
+  if !given || file_exists(files, name) {
     return true;
   }
   let mut text = lit_then("The file '", name);
@@ -1555,6 +1605,29 @@ columns : i32) -> bool {
   push_lit(&mut m, ": is badly used here\ncurl: try 'curl --help' for more information\n");
   console.to_stderr(&m);
   return false;
+}
+
+/// The key of `--pinnedpubkey` or `--proxy-pinnedpubkey` with the value `value`, and the bytes
+/// of the file that it names, which libcurl reads before it checks the key. A file that does
+/// not open, or that is larger than libcurl reads, holds no key that matches.
+fn read_pinned_key(files : &Files, value : &Vec<u8>) -> PinnedKey {
+  if pins_hashes(value) {
+    return pinned_key(value, Option<Vec<u8>>::None());
+  }
+  let size = file_size(files, value);
+  if !pinned_file_fits(size) {
+    return pinned_key(value, Option<Vec<u8>>::None());
+  }
+  match read_path(files, value) {
+    Result<Vec<u8>, Failure>::Ok(bytes) => {
+      // libcurl reads as many bytes as the size of the file said.
+      if bytes.len() as i64 >= size {
+        return pinned_key(value, Option<Vec<u8>>::Some(range_of(&bytes, 0, size as i32)));
+      }
+    },
+    Result<Vec<u8>, Failure>::Err(_f) => {}
+  }
+  return pinned_key(value, Option<Vec<u8>>::None());
 }
 
 /// Whether a transfer of the run may go through an HTTPS proxy: `-x` or a proxy variable names

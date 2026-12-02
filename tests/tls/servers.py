@@ -3,9 +3,9 @@
 
     python3 tests/tls/servers.py CERT_DIR PORT_FILE PROXY_LOG
 
-It starts eight servers on free ports of 127.0.0.1 and three on Unix-domain sockets, and writes
-their ports and the paths of the sockets to PORT_FILE as
-"https http proxy mute socks mtls tlsproxy unix-http unix-https unix-socks tls12":
+It starts ten servers on free ports of 127.0.0.1 and three on Unix-domain sockets, and writes
+their ports and the paths of the sockets to PORT_FILE as "https http proxy mute socks mtls
+tlsproxy unix-http unix-https unix-socks tls12 haproxy mtlsproxy":
 
 - an HTTPS server with the certificate in CERT_DIR. `/` answers "hello over tls", and `/big`
   answers 1 MiB in chunks, so that TLS reads have to wait for more data.
@@ -25,6 +25,9 @@ their ports and the paths of the sockets to PORT_FILE as
   `socks5h://localhost/PATH`. `/host` answers with the Host header of the request.
 - the HTTPS server again, with TLS 1.2 at most, for `--tlsv1.3`. On each HTTPS server,
   `/tls-version` answers with the TLS version of the connection.
+- the HTTPS server again, after one line of the PROXY protocol, for `--haproxy-protocol`.
+- the HTTPS proxy again, asking for a client certificate as the mtls server does, for
+  `--proxy-cert`.
 
 On both HTTP servers, `/stall` sends 10 of the 100 bytes of its body and then waits, for the
 time limits of reads, and `/huge-chunk` sends a chunk size too large for 64 bits. The paths of
@@ -645,8 +648,10 @@ def main():
     tls12 = Server(("127.0.0.1", 0), Handler)
     tls12.socket = tls12_context.wrap_socket(tls12.socket, server_side=True)
     haproxy = HaproxyServer(("127.0.0.1", 0), Handler, context)
+    mtls_proxy = Proxy(("127.0.0.1", 0), ProxyHandler)
+    mtls_proxy.socket = mtls_context.wrap_socket(mtls_proxy.socket, server_side=True)
     for server in (https, plain, proxy, mute, socks, mtls, tls_proxy, unix_http, unix_https,
-                   unix_socks, tls12, haproxy):
+                   unix_socks, tls12, haproxy, mtls_proxy):
         threading.Thread(target=server.serve_forever, daemon=True).start()
     with open(PORT_FILE + ".tmp", "w") as f:
         f.write(f"{https.server_address[1]} {plain.server_address[1]} {proxy.server_address[1]} "
@@ -654,7 +659,7 @@ def main():
                 f"{mtls.server_address[1]} {tls_proxy.server_address[1]} "
                 f"{unix_http.server_address} {unix_https.server_address} "
                 f"{unix_socks.server_address} {tls12.server_address[1]} "
-                f"{haproxy.server_address[1]}\n")
+                f"{haproxy.server_address[1]} {mtls_proxy.server_address[1]}\n")
     os.replace(PORT_FILE + ".tmp", PORT_FILE)
     threading.Event().wait()
 

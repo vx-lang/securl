@@ -26,7 +26,9 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--sigalgs` `--no-alpn` `--no-sessionid` `-#` `--no-progress-meter` `--styled-output`
 `--preproxy` `-Z` `--parallel-max` `--parallel-immediate` `--parallel-max-host` `-R`
 `--create-dirs` `--interface`
-`--local-port` `--haproxy-protocol` `--haproxy-clientip`, and
+`--local-port` `--haproxy-protocol` `--haproxy-clientip` `--pinnedpubkey` `--crlfile`
+`--cert-status` `--proxy-cert` `--proxy-cert-type` `--proxy-key` `--proxy-key-type` `--proxy-pass`
+`--proxy-ciphers` `--proxy-tls13-ciphers` `--proxy-crlfile` `--proxy-pinnedpubkey`, and
 `--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
 does not have).
 
@@ -72,6 +74,8 @@ does not have).
   socket to the interface, and where the system does not allow that, an address of it.
 - **`--proto` and `--proto-redir`:** as in a curl built with only HTTP and HTTPS: another
   protocol name is an error, and a redirect to another scheme cannot be parsed.
+- **`--crlfile` and `--pinnedpubkey`:** securl reads the files once, when the run starts. curl
+  reads them again for each connection.
 - **`localhost`:** securl connects to the addresses that the system gives the name. curl
   always tries `::1` first.
 

@@ -28,6 +28,7 @@ import securl::hsts;
 import securl::http;
 import securl::options;
 import securl::output;
+import securl::pin;
 import securl::pool;
 import securl::sigv4;
 import securl::socks;
@@ -170,9 +171,13 @@ fn request_us(info : &TransferInfo) -> i64 {
 
 /// The TLS settings of a run: for the servers, and for an HTTPS proxy, which has its own
 /// certificate authorities (`--proxy-cacert`, `--proxy-capath`) and check (`--proxy-insecure`).
+/// The keys of `--pinnedpubkey` and `--proxy-pinnedpubkey`, which securl checks after the
+/// handshake, go with them.
 struct TlsSettings {
   server : TlsConfig,
   proxy : TlsConfig,
+  server_pin : PinnedKey,
+  proxy_pin : PinnedKey,
 }
 
 /// What the transfers of a run share: the cookies, the HSTS cache, and the connections that
@@ -1281,10 +1286,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     address = connect_address(network, cfg, u)?;
   }
   let via = via_target(cfg, u)?;
-  let key = conn_key(cfg, u, &proxy, tunnel, &via);
+  let key = conn_key(cfg, u, &proxy, tunnel, &via, same_host);
   info.expected_size = -1i64;
-  let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, &key,
-    deadline, auth, session, info, console, sinks)?;
+  let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host,
+    &key, deadline, auth, session, info, console, sinks)?;
   console.request_connected();
   let mut c = link.conn;
   let mut h2 = link.h2;
@@ -1329,8 +1334,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       verbose_info(console, &m);
     }
     info.size_request = request_size;
-    c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, deadline, auth,
-      session, info, console, sinks)?;
+    c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host, deadline,
+      auth, session, info, console, sinks)?;
     h2 = new_h2();
     first = send_request(&mut c, &mut h2, &mut use_h2, cfg, u, secure, via_proxy,
       &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
@@ -1715,7 +1720,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // The TLS sessions of the connection, whose TLS 1.3 tickets came after the handshake, for a
   // later connection to resume, as libcurl keeps each ticket that arrives.
   if secure {
-    session.tls_sessions.put(&server_peer(cfg, u), c.tls_session(false));
+    session.tls_sessions.put(&server_peer(cfg, u, same_host), c.tls_session(false));
   }
   if proxy.used && proxy.kind == PROXY_HTTPS {
     session.tls_sessions.put(&proxy_peer(cfg, &proxy), c.tls_session(true));
@@ -2183,9 +2188,9 @@ fn conn_names(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool) -> Result<
 /// Connect to `address`, then make the tunnel of a proxy and start TLS when `secure`. Each step
 /// gives up at `deadline`.
 fn connect_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
-address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, auth : &mut AuthContext,
-info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks, looked_up : &mut Vec<Vec<u8>>,
-sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline : Instant,
+auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
+looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
   let mut c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info,
     console, looked_up, sessions)?;
   if tunnel {
@@ -2201,9 +2206,15 @@ sessions : &mut TlsSessions) -> Result<Conn, Failure> {
     let _sent = c.send(&haproxy_line(cfg, &c))?;
   }
   if secure {
-    // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no.
-    let _tls = tls_handshake(&mut c, &tls.server, &u.host, host_is_address(&u.host, u.ipv6),
-      !cfg.no_h2 && !cfg.http10, false, cfg.verbose, console, sessions, &server_peer(cfg, u))?;
+    // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no. As libcurl,
+    // `--pinnedpubkey` is only for the first host of the transfer.
+    let mut server_pin = no_pinned_key();
+    if first_origin {
+      server_pin = clone_pinned_key(&tls.server_pin);
+    }
+    let _tls = tls_handshake(&mut c, &tls.server, &server_pin, &u.host,
+      host_is_address(&u.host, u.ipv6), !cfg.no_h2 && !cfg.http10, false, cfg.verbose, console,
+      sessions, &server_peer(cfg, u, first_origin))?;
     info.time_appconnect = info.time_appconnect + request_us(info);
   }
   if cfg.verbose {
@@ -2219,9 +2230,12 @@ sessions : &mut TlsSessions) -> Result<Conn, Failure> {
 ///
 /// A session of `peer` from an earlier connection of the run is resumed, as libcurl does with
 /// the session cache that curl's tool shares, and the session of this one is kept.
-fn tls_handshake(c : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-offer_h2 : bool, proxy : bool, verbose : bool, console : &mut Console, sessions : &mut TlsSessions,
-peer : &SessionPeer) -> Result<i32, Failure> {
+///
+/// After the handshake comes the check of `pin`, as libcurl's: `-v` shows the hash of the key of
+/// the peer, and a key that does not match fails.
+fn tls_handshake(c : &mut Conn, config : &TlsConfig, pin : &PinnedKey, host : &Vec<u8>,
+host_is_ip : bool, offer_h2 : bool, proxy : bool, verbose : bool, console : &mut Console,
+sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   // libcurl sets the lists of `--ciphers` and the like first, and says so.
   if verbose {
     for note in config.notes().iter() {
@@ -2229,8 +2243,9 @@ peer : &SessionPeer) -> Result<i32, Failure> {
     }
   }
   // libcurl loads the client certificate first: a key that does not load fails before these.
+  // With `--cert-status` it resumes no session: the check needs a whole handshake.
   let mut resume = Vec<u8>::new();
-  if !config.has_cert_error && config.keeps_sessions() {
+  if !config.has_cert_error && config.keeps_sessions() && !config.requests_status() {
     match sessions.take(peer) {
       Option<TlsSession>::Some(s) => {
         if config.verifies() && s.verify_result != 0i64 {
@@ -2267,42 +2282,86 @@ peer : &SessionPeer) -> Result<i32, Failure> {
   }
   let trace = console.tls_trace();
   let started = c.start_tls(config, host, host_is_ip, offer_h2, &trace, &resume);
-  if started.is_ok() && config.keeps_sessions() {
-    sessions.put(peer, c.tls_session(proxy));
-  }
-  if !verbose {
-    return started;
-  }
-  console.show_tls();
-  console.tls_anchors(Vec<u8>::new(), Vec<Vec<u8>>::new());
-  let checks = config.verifies();
-  match &started {
-    Result<i32, Failure>::Ok(_v) => {
-      let report = c.tls_report(host, host_is_ip, checks);
-      for line in handshake_lines(&report, proxy, host, checks).iter() {
-        // With `--no-alpn`, curl has no line about ALPN.
-        if config.offers_alpn() || !starts_lit(line, "ALPN: ") {
-          verbose_info(console, line);
-        }
-      }
-    },
-    Result<i32, Failure>::Err(f) => {
-      // As curl, a certificate for another name shows before the failure.
-      if starts_lit(&f.message, "SSL: no alternative certificate subject name") {
-        let report = c.tls_report(host, host_is_ip, false);
-        let mut kind = "hostname";
-        if host_is_ip && find_byte(host, 58u8, 0) >= 0 {
-          kind = "IPv6 address";
-        } else if host_is_ip {
-          kind = "IPv4 address";
-        }
-        for line in name_mismatch_lines(&report, proxy, host, kind).iter() {
-          verbose_info(console, line);
+  if verbose {
+    console.show_tls();
+    console.tls_anchors(Vec<u8>::new(), Vec<Vec<u8>>::new());
+    let checks = config.verifies();
+    match &started {
+      Result<i32, Failure>::Ok(_v) => {
+        let report = c.tls_report(host, host_is_ip, checks);
+        show_handshake_lines(console, config, &report, proxy, host, checks);
+      },
+      Result<i32, Failure>::Err(f) => {
+        // As curl, a certificate for another name shows before the failure.
+        if starts_lit(&f.message, "SSL: no alternative certificate subject name") {
+          let report = c.tls_report(host, host_is_ip, false);
+          let mut kind = "hostname";
+          if host_is_ip && find_byte(host, 58u8, 0) >= 0 {
+            kind = "IPv6 address";
+          } else if host_is_ip {
+            kind = "IPv4 address";
+          }
+          for line in name_mismatch_lines(&report, proxy, host, kind).iter() {
+            verbose_info(console, line);
+          }
+        } else if f.code == SSL_INVALIDCERTSTATUS {
+          // So does the certificate and its check before a failure of its OCSP status.
+          let status_report = c.tls_report(host, host_is_ip, checks);
+          show_handshake_lines(console, config, &status_report, proxy, host, checks);
         }
       }
     }
   }
-  return started;
+  match started {
+    Result<i32, Failure>::Ok(_ready) => {},
+    Result<i32, Failure>::Err(failed) => {
+      return Result<i32, Failure>::Err(crl_failure(failed, config, verbose));
+    }
+  }
+  if pin.given {
+    let pinned = check_pinned_key(pin, &c.peer_public_key());
+    if verbose && pinned.hash.len() > 0 {
+      verbose_info(console, &lit_then(" public key hash: sha256//", &pinned.hash));
+    }
+    if !pinned.matched {
+      return Result<i32, Failure>::Err(fail_lit(SSL_PINNEDPUBKEYNOTMATCH,
+        "SSL: public key does not match pinned public key"));
+    }
+  }
+  if config.keeps_sessions() {
+    sessions.put(peer, c.tls_session(proxy));
+  }
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// curl's lines of `-v` after a TLS handshake, from `report`, and with `--cert-status` the line
+/// about the OCSP status of the certificate.
+fn show_handshake_lines(console : &mut Console, config : &TlsConfig, report : &TlsReport,
+proxy : bool, host : &Vec<u8>, checks : bool) -> void {
+  for line in handshake_lines(report, proxy, host, checks).iter() {
+    // With `--no-alpn`, curl has no line about ALPN.
+    if config.offers_alpn() || !starts_lit(line, "ALPN: ") {
+      verbose_info(console, line);
+    }
+  }
+  if report.cert_status.len() > 0 {
+    verbose_info(console, &report.cert_status);
+  }
+}
+
+/// `f`, with curl's lines of `-v` for a CRL file that did not load: libcurl tries its trust
+/// anchors and the CRL file again while it closes the connection, and says the same again.
+fn crl_failure(f : Failure, config : &TlsConfig, verbose : bool) -> Failure {
+  if !verbose || f.code != SSL_CRL_BADFILE {
+    return f;
+  }
+  let mut out = f;
+  out.notes.push(clone_bytes(&out.message));
+  for line in trust_anchor_lines(config).iter() {
+    out.notes.push(clone_bytes(line));
+  }
+  out.notes.push(clone_bytes(&out.message));
+  return out;
 }
 
 /// curl's line for `-v` when the connection is ready, after any proxy and TLS: the name of the
@@ -2402,7 +2461,7 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessio
   // An HTTPS proxy speaks TLS, with ALPN for HTTP/1.1 only, as curl does without
   // `--proxy-http2`.
   if proxy.used && proxy.kind == PROXY_HTTPS {
-    let _proxy_tls = tls_handshake(&mut c, &tls.proxy, &proxy.url.host,
+    let _proxy_tls = tls_handshake(&mut c, &tls.proxy, &tls.proxy_pin, &proxy.url.host,
       host_is_address(&proxy.url.host, proxy.url.ipv6), false, true, cfg.verbose, console,
       sessions, &proxy_peer(cfg, proxy))?;
     if !secure {
@@ -3002,10 +3061,9 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
 
 /// A connection for a request with `key`: an open one from the pool, or else a new one.
 fn pooled_or_new(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
-address : &Vec<u8>, secure : bool, tunnel : bool, key : &ConnKey, deadline : Instant,
-auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo, console : &mut Console,
-sinks : &mut Sinks)
--> Result<Link, Failure> {
+address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, key : &ConnKey,
+deadline : Instant, auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo,
+console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
   session.pool.prune_dead();
   loop {
     match session.pool.take(key) {
@@ -3038,8 +3096,8 @@ sinks : &mut Sinks)
         }
       },
       Option<Link>::None() => {
-        let c = new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, auth,
-          session, info, console, sinks)?;
+        let c = new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, first_origin,
+          deadline, auth, session, info, console, sinks)?;
         return Result<Link, Failure>::Ok(Link {
           conn : c,
           h2 : new_h2()
@@ -3051,9 +3109,9 @@ sinks : &mut Sinks)
 
 /// Open a new connection for the request.
 fn new_conn(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
-address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, auth : &mut AuthContext,
-session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks)
--> Result<Conn, Failure> {
+address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline : Instant,
+auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo, console : &mut Console,
+sinks : &mut Sinks) -> Result<Conn, Failure> {
   // The connect, the CONNECT of a proxy and the TLS handshake end at the deadline of
   // `--connect-timeout`, or at the deadline of `-m` when it is earlier.
   let started = Instant::now();
@@ -3064,7 +3122,7 @@ session : &mut Session, info : &mut TransferInfo, console : &mut Console, sinks 
   info.conn_id = id;
   console.on_connection(id);
   let mut c = connected(connect_phase(network, tls, cfg, u, proxy, address, secure, tunnel,
-    connect_deadline, auth, info, console, sinks, &mut session.looked_up,
+    first_origin, connect_deadline, auth, info, console, sinks, &mut session.looked_up,
     &mut session.tls_sessions), &started)?;
   c.id = id;
   return Result<Conn, Failure>::Ok(c);
