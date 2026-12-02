@@ -2167,6 +2167,12 @@ sessions : &mut TlsSessions) -> Result<Conn, Failure> {
 fn tls_handshake(c : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
 offer_h2 : bool, proxy : bool, verbose : bool, console : &mut Console, sessions : &mut TlsSessions,
 peer : &SessionPeer) -> Result<i32, Failure> {
+  // libcurl sets the lists of `--ciphers` and the like first, and says so.
+  if verbose {
+    for note in config.notes().iter() {
+      verbose_info(console, note);
+    }
+  }
   // libcurl loads the client certificate first: a key that does not load fails before these.
   let mut resume = Vec<u8>::new();
   if !config.has_cert_error {

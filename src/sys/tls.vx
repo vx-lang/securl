@@ -43,6 +43,8 @@ extern "C" {
   fn SSL_CTX_set_options(ctx : *mut i8, options : u64) -> u64;
   fn SSL_CTX_free(ctx : *mut i8) -> void;
   fn SSL_CTX_ctrl(ctx : *mut i8, cmd : i32, larg : i64, parg : *mut i8) -> i64;
+  fn SSL_CTX_set_cipher_list(ctx : *mut i8, list : *const i8) -> i32;
+  fn SSL_CTX_set_ciphersuites(ctx : *mut i8, list : *const i8) -> i32;
   fn SSL_CTX_set_verify(ctx : *mut i8, mode : i32, callback : *mut i8) -> void;
   fn SSL_CTX_load_verify_file(ctx : *mut i8, file : *const i8) -> i32;
   fn SSL_CTX_load_verify_dir(ctx : *mut i8, dir : *const i8) -> i32;
@@ -273,6 +275,10 @@ const CURLE_SSL_CONNECT_ERROR : i32 = 35;
 const CURLE_PEER_FAILED_VERIFICATION : i32 = 60;
 const CURLE_SSL_CACERT_BADFILE : i32 = 77;
 const CURLE_SSL_CERTPROBLEM : i32 = 58;
+const CURLE_SSL_CIPHER : i32 = 59;
+// SSL_CTX_set1_groups_list and SSL_CTX_set1_sigalgs_list, macros of SSL_CTX_ctrl.
+const SSL_CTRL_SET_GROUPS_LIST : i32 = 92;
+const SSL_CTRL_SET_SIGALGS_LIST : i32 = 98;
 const CURLE_BAD_FUNCTION_ARGUMENT : i32 = 43;
 
 // The file types of OpenSSL.
@@ -526,9 +532,12 @@ struct TlsConfig {
   // fails with this error.
   has_ca_error : bool,
   ca_error : Vec<u8>,
-  // The client certificate could not be loaded. Each TLS connection fails with this error.
+  // A setting could not be applied: a list of `--ciphers` and the like, or the client
+  // certificate. Each TLS connection fails with this error.
   has_cert_error : bool,
   cert_error : TlsError,
+  // curl's lines of `-v` for the lists that it set, which each connection writes first.
+  setup_notes : Vec<Vec<u8>>,
   // The file and the folder of certificate authorities that it loaded, for `-v`. Both are empty
   // with `-k`, and when the system has neither, so that it has only the paths of OpenSSL.
   ca_file : Vec<u8>,
@@ -642,6 +651,7 @@ impl TlsConfig {
       ca_error : Vec<u8>::new(),
       has_cert_error : false,
       cert_error : tls_error(0, Vec<u8>::new()),
+      setup_notes : Vec<Vec<u8>>::new(),
       ca_file : Vec<u8>::new(),
       ca_dir : Vec<u8>::new()
     };
@@ -764,6 +774,9 @@ impl TlsConfig {
   /// `http://` URL does not load the certificate. Reading the files needs the right to open
   /// files.
   pub fn use_client_cert(self : &mut TlsConfig, _files : &Files, client : &ClientCert) -> void {
+    if self.has_cert_error {
+      return;
+    }
     match load_client_cert(self.ctx, client) {
       Option<TlsError>::Some(e) => {
         self.has_cert_error = true;
@@ -772,6 +785,97 @@ impl TlsConfig {
       Option<TlsError>::None() => {}
     }
     unsafe { ERR_clear_error(); }
+  }
+}
+
+impl TlsConfig {
+  /// `--ciphers` and `--tls13-ciphers`, as libcurl's `ossl_init_ctx` sets them before the
+  /// client certificate, with its lines of `-v` and its errors. An empty list is not given. As
+  /// in libcurl, the list for TLS 1.2 counts only with a minimum below TLS 1.3, and the one for
+  /// TLS 1.3 only with no maximum below it, in the numbers of `set_versions`.
+  pub fn set_cipher_lists(self : &mut TlsConfig, list12 : &Vec<u8>, list13 : &Vec<u8>, min : i32,
+  max : i32) -> void {
+    if self.has_cert_error {
+      return;
+    }
+    if list12.len() > 0 && min < 4 {
+      if !set_list(self.ctx, 0, list12) {
+        self.list_error("failed setting cipher list: ", list12, false);
+        return;
+      }
+      let mut note = lit("Cipher selection: ");
+      push_bytes(&mut note, list12);
+      self.setup_notes.push(note);
+    }
+    if list13.len() > 0 && (max == 0 || max >= 4) {
+      if !set_list(self.ctx, 1, list13) {
+        self.list_error("failed setting TLS 1.3 cipher suite: ", list13, false);
+        return;
+      }
+      let mut note13 = lit("TLS 1.3 cipher selection: ");
+      push_bytes(&mut note13, list13);
+      self.setup_notes.push(note13);
+    }
+  }
+
+  /// `--curves` and `--sigalgs`, which libcurl sets after the client certificate.
+  pub fn set_groups(self : &mut TlsConfig, curves : &Vec<u8>, sigalgs : &Vec<u8>) -> void {
+    if self.has_cert_error {
+      return;
+    }
+    if curves.len() > 0 && !set_list(self.ctx, 2, curves) {
+      self.list_error("failed setting curves list: ", curves, true);
+      return;
+    }
+    if sigalgs.len() > 0 && !set_list(self.ctx, 3, sigalgs) {
+      self.list_error("failed setting signature algorithms: ", sigalgs, true);
+    }
+  }
+
+  /// curl's lines of `-v` for the lists of `set_cipher_lists`.
+  pub fn notes(self : &TlsConfig) -> Vec<Vec<u8>> {
+    let mut out = Vec<Vec<u8>>::new();
+    for n in self.setup_notes.iter() {
+      out.push(clone_of(n));
+    }
+    return out;
+  }
+
+  fn list_error(self : &mut TlsConfig, what : *const i8, list : &Vec<u8>, quoted : bool) -> void {
+    let mut m = lit(what);
+    if quoted {
+      push_bytes(&mut m, &lit("'"));
+    }
+    push_bytes(&mut m, list);
+    if quoted {
+      push_bytes(&mut m, &lit("'"));
+    }
+    self.has_cert_error = true;
+    self.cert_error = tls_error(CURLE_SSL_CIPHER, m);
+    unsafe { ERR_clear_error(); }
+  }
+}
+
+/// Give `ctx` the list `text`: with `kind` 0 the ciphers of TLS 1.2, 1 those of TLS 1.3, 2 the
+/// groups (curl's curves) and 3 the signature algorithms. False when OpenSSL refuses it.
+fn set_list(ctx : *mut i8, kind : i32, text : &Vec<u8>) -> bool {
+  match c_string(text) {
+    Option<Vec<i8>>::Some(c) => {
+      let p = c.as_mut_ptr();
+      if kind == 0 {
+        return unsafe { SSL_CTX_set_cipher_list(ctx, p as *const i8) } == 1;
+      }
+      if kind == 1 {
+        return unsafe { SSL_CTX_set_ciphersuites(ctx, p as *const i8) } == 1;
+      }
+      if kind == 2 {
+        return unsafe { SSL_CTX_ctrl(ctx, SSL_CTRL_SET_GROUPS_LIST, 0i64, p) } == 1i64;
+      }
+      return unsafe { SSL_CTX_ctrl(ctx, SSL_CTRL_SET_SIGALGS_LIST, 0i64, p) } == 1i64;
+    },
+    Option<Vec<i8>>::None() => {
+      return false;
+    }
   }
 }
 

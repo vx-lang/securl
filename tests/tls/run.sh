@@ -1043,6 +1043,36 @@ check "--proxy-tlsv1 still reaches an HTTPS proxy" 0 "hello over tls" \
   -sS --proxy-tlsv1 --proxy-cacert "$certs/ca.pem" --cacert "$certs/ca.pem" \
   -x "https://localhost:$tlsproxy" "https://localhost:$https/"
 
+# --ciphers, --tls13-ciphers, --curves and --sigalgs go to OpenSSL as in curl, with its lines
+# of -v and its errors.
+check "--ciphers" 0 "TLSv1.2" -sv --tls-max 1.2 --ciphers ECDHE-RSA-AES256-GCM-SHA384 \
+  --cacert "$certs/ca.pem" "https://localhost:$https/tls-version"
+stderr_has "  says so" "* Cipher selection: ECDHE-RSA-AES256-GCM-SHA384"
+stderr_has "  and uses it" "* SSL connection using TLSv1.2 / ECDHE-RSA-AES256-GCM-SHA384 /"
+check "--tls13-ciphers" 0 "TLSv1.3" -sv --tls13-ciphers TLS_AES_128_GCM_SHA256 \
+  --cacert "$certs/ca.pem" "https://localhost:$https/tls-version"
+stderr_has "  says so" "* TLS 1.3 cipher selection: TLS_AES_128_GCM_SHA256"
+stderr_has "  and uses it" "* SSL connection using TLSv1.3 / TLS_AES_128_GCM_SHA256 /"
+check "--curves" 0 "TLSv1.3" -sv --curves P-256 --cacert "$certs/ca.pem" \
+  "https://localhost:$https/tls-version"
+stderr_has "  uses it" " / secp256r1 / "
+check "--sigalgs" 0 "TLSv1.3" -sS --sigalgs rsa_pss_rsae_sha384 --cacert "$certs/ca.pem" \
+  "https://localhost:$https/tls-version"
+check "a cipher list that OpenSSL refuses" 59 "" -sS --ciphers nope --cacert "$certs/ca.pem" \
+  "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: (59) failed setting cipher list: nope"
+check "  and a TLS 1.3 one" 59 "" -sS --tls13-ciphers nope --cacert "$certs/ca.pem" \
+  "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: (59) failed setting TLS 1.3 cipher suite: nope"
+check "  and curves" 59 "" -sS --curves nope --cacert "$certs/ca.pem" "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: (59) failed setting curves list: 'nope'"
+check "  and signature algorithms" 59 "" -sS --sigalgs nope --cacert "$certs/ca.pem" \
+  "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: (59) failed setting signature algorithms: 'nope'"
+check "  but not over plain HTTP" 0 "hello over tls" -sS --ciphers nope "http://127.0.0.1:$http/"
+check "--ciphers is not blank" 2 "" -sS --ciphers '' "https://localhost:$https/"
+stderr_has "  with curl's message" "curl: option --ciphers: blank argument where content is expected"
+
 # --preproxy: a SOCKS proxy that connects to the HTTP proxy.
 s=127.0.0.1:$socks
 check "--preproxy, then a CONNECT tunnel" 0 "hello over tls" -sS --preproxy "socks5://$s" \

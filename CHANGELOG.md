@@ -107,6 +107,9 @@
 - **`--crlf`, `--socks5-basic` and `--trace-ids`:** as in curl. `--crlf` sends each LF of a
   body as CRLF, in chunks; `--trace-ids` and `--trace-config ids` put the ids of the transfer
   and the connection on each line of `-v`.
+- **TLS lists:** `--ciphers`, `--tls13-ciphers`, `--curves` and `--sigalgs` go to OpenSSL as in
+  curl, with its lines of `-v` and its errors, and a connection or a TLS session is reused only
+  with the same lists.
 - **Proxy auth:** Digest and `--proxy-anyauth` for CONNECT, with a new connection when the
   proxy closes it after a 407.
 - **As libcurl:** URL host and port checks, one to three slashes after the scheme, the

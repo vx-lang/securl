@@ -182,6 +182,12 @@ struct Config {
   // `--trace-ids`: each line of `-v` starts with the ids of its transfer and its connection. A
   // global option.
   trace_ids : bool,
+  // `--ciphers`, `--tls13-ciphers`, `--curves` and `--sigalgs`: the lists that OpenSSL gets,
+  // or empty.
+  ciphers : Vec<u8>,
+  tls13_ciphers : Vec<u8>,
+  curves : Vec<u8>,
+  sigalgs : Vec<u8>,
   // `--compressed`: ask for gzip and deflate, and decode them.
   compressed : bool,
   // `--tr-encoding`: ask for gzip as a transfer coding, and decode the transfer codings.
@@ -442,6 +448,10 @@ pub fn default_config() -> Config {
     crlf : false,
     socks5_auth : 0,
     trace_ids : false,
+    ciphers : Vec<u8>::new(),
+    tls13_ciphers : Vec<u8>::new(),
+    curves : Vec<u8>::new(),
+    sigalgs : Vec<u8>::new(),
     compressed : false,
     tr_encoding : false,
     proxytunnel : false,
@@ -709,6 +719,10 @@ const OPT_PROTO_REDIR : i32 = 160;
 const OPT_SOCKS5_BASIC : i32 = 162;
 const OPT_CRLF : i32 = 163;
 const OPT_TRACE_IDS : i32 = 164;
+const OPT_CIPHERS : i32 = 165;
+const OPT_TLS13_CIPHERS : i32 = 166;
+const OPT_CURVES : i32 = 167;
+const OPT_SIGALGS : i32 = 168;
 
 // curl's CURLAUTH_BASIC, for `--socks5-basic`.
 const SOCKS5_AUTH_BASIC : i32 = 1;
@@ -891,6 +905,10 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "socks5-basic") { return OPT_SOCKS5_BASIC; }
   if eq_lit(name, "crlf") { return OPT_CRLF; }
   if eq_lit(name, "trace-ids") { return OPT_TRACE_IDS; }
+  if eq_lit(name, "ciphers") { return OPT_CIPHERS; }
+  if eq_lit(name, "tls13-ciphers") { return OPT_TLS13_CIPHERS; }
+  if eq_lit(name, "curves") { return OPT_CURVES; }
+  if eq_lit(name, "sigalgs") { return OPT_SIGALGS; }
   return OPT_UNKNOWN;
 }
 
@@ -966,7 +984,8 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_TLS_MAX || id == OPT_PROXY_SERVICE_NAME || id == OPT_SERVICE_NAME
     || id == OPT_PREPROXY || id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST
     || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP
-    || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR;
+    || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR
+    || (id >= OPT_CIPHERS && id <= OPT_SIGALGS);
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -1562,6 +1581,22 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_CRLF {
     cfg.crlf = enable;
+    return done();
+  }
+  if id >= OPT_CIPHERS && id <= OPT_SIGALGS {
+    if value.len() == 0 {
+      return Result<i32, Failure>::Err(option_error(shown,
+        "blank argument where content is expected"));
+    }
+    if id == OPT_CIPHERS {
+      cfg.ciphers = clone_bytes(value);
+    } else if id == OPT_TLS13_CIPHERS {
+      cfg.tls13_ciphers = clone_bytes(value);
+    } else if id == OPT_CURVES {
+      cfg.curves = clone_bytes(value);
+    } else {
+      cfg.sigalgs = clone_bytes(value);
+    }
     return done();
   }
   if id == OPT_SOCKS5_BASIC {

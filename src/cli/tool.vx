@@ -1410,6 +1410,7 @@ cfg : &Config, session : &mut Session) -> i32 {
     Result<TlsConfig, TlsError>::Ok(t) => {
       let mut tls = t;
       tls.set_versions(cfg.tls_min, cfg.tls_max);
+      tls.set_cipher_lists(&cfg.ciphers, &cfg.tls13_ciphers, cfg.tls_min, cfg.tls_max);
       // The client certificate, read with the file right like the certificate authorities.
       if cfg.cert.len() > 0 {
         tls.use_client_cert(files, &ClientCert {
@@ -1421,6 +1422,7 @@ cfg : &Config, session : &mut Session) -> i32 {
           pass : clone_bytes(&cfg.pass)
         });
       }
+      tls.set_groups(&cfg.curves, &cfg.sigalgs);
       // The settings for an HTTPS proxy. curl takes `--capath` for it too when there is no
       // `--proxy-capath`. A run that cannot meet an HTTPS proxy gets settings that load no
       // certificates, and never uses them.

@@ -699,6 +699,12 @@ forms : &Vec<FormPart>) -> bool {
   } else if cfg.capath.len() > 0 {
     set_str(src, "CURLOPT_PROXY_CAPATH", &cfg.capath);
   }
+  if cfg.curves.len() > 0 {
+    set_str(src, "CURLOPT_SSL_EC_CURVES", &cfg.curves);
+  }
+  if cfg.sigalgs.len() > 0 {
+    set_str(src, "CURLOPT_SSL_SIGNATURE_ALGORITHMS", &cfg.sigalgs);
+  }
   set_flag(src, "CURLOPT_CERTINFO", cfg.has_write_out);
   if cfg.cert.len() > 0 {
     set_str(src, "CURLOPT_SSLCERT", &cfg.cert);
@@ -725,6 +731,12 @@ forms : &Vec<FormPart>) -> bool {
   set_tls_version(src, cfg.tls_min, cfg.tls_max);
   if has_proxy && cfg.proxy_tlsv1 {
     set_enum(src, "CURLOPT_PROXY_SSLVERSION", "CURL_SSLVERSION_TLSv1");
+  }
+  if cfg.ciphers.len() > 0 {
+    set_str(src, "CURLOPT_SSL_CIPHER_LIST", &cfg.ciphers);
+  }
+  if cfg.tls13_ciphers.len() > 0 {
+    set_str(src, "CURLOPT_TLS13_CIPHERS", &cfg.tls13_ciphers);
   }
 
   // The network.
