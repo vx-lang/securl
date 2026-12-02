@@ -1026,6 +1026,21 @@ check "credentials: -H Authorization and Cookie, not to another host" 0 "$none" 
   -H "Authorization: Bearer t" -H "Cookie: k=v" "$to$other_host"
 check "credentials: those of a proxy do not go to the server" 0 "$none" -s -p \
   -x "http://u:p@127.0.0.1:$proxy" "$here_s"
+# --aws-sigv4 signs with the secret key of -u, so it goes where -u may go. A -H Host and a -H
+# date make the signature the same in each run; curl signs the Host of -H even where it does
+# not send it.
+aws="auth=AWS4-HMAC-SHA256 Credential=AKID/20240101/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=dde96008da11a2a32998cc414b31e6f88e0c5b3223143b595bd80c800666b141 cookie="
+check "aws-sigv4: the signature goes to the server" 0 "$aws" -s -u AKID:SECRET \
+  --aws-sigv4 aws:amz:us-east-1:s3 -H "Host: bucket.example" \
+  -H "X-Amz-Date: 20240101T000000Z" "$here_s"
+check "aws-sigv4: not after a redirect to another host" 0 "$none" -s -L -u AKID:SECRET \
+  --aws-sigv4 aws:amz:us-east-1:s3 "$to$other_host"
+check "aws-sigv4: --location-trusted signs for another host" 0 "$aws" -s -L --location-trusted \
+  -u AKID:SECRET --aws-sigv4 aws:amz:us-east-1:s3 -H "Host: bucket.example" \
+  -H "X-Amz-Date: 20240101T000000Z" "$to$other_host"
+check "aws-sigv4: no service in the host name" 3 "" -sS -u a:b --aws-sigv4 aws:amz \
+  "http://localhost:$http/secrets"
+stderr_has "  with curl's message" "aws-sigv4: service missing in parameters and hostname"
 # -w %{time_*}: libcurl's timers, which never go down in this order: the lookup, the connect,
 # the TLS handshake (0 without TLS), the request sent, its body sent, the first byte, and the
 # total. A redirect sets time_redirect.

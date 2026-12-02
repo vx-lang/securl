@@ -285,6 +285,10 @@ struct Config {
   // `--oauth2-bearer`: the token that goes as `Authorization: Bearer`.
   has_bearer : bool,
   bearer : Vec<u8>,
+  // `--aws-sigv4`: sign the requests with AWS Signature Version 4, with this
+  // `provider1[:provider2[:region[:service]]]`, which may be empty.
+  has_aws_sigv4 : bool,
+  aws_sigv4 : Vec<u8>,
   // `--proxy-header`: the headers for the proxy, in a CONNECT and in a request through it.
   proxy_headers : Vec<Vec<u8>>,
   // `--proxy1.0`: the CONNECT of the HTTP proxy goes as HTTP/1.0.
@@ -512,6 +516,8 @@ pub fn default_config() -> Config {
     disallow_username : false,
     has_bearer : false,
     bearer : Vec<u8>::new(),
+    has_aws_sigv4 : false,
+    aws_sigv4 : Vec<u8>::new(),
     proxy_headers : Vec<Vec<u8>>::new(),
     proxy10 : false,
     http09 : false,
@@ -721,6 +727,7 @@ const OPT_SPEED_LIMIT : i32 = 157;
 const OPT_SPEED_TIME : i32 = 158;
 const OPT_PROTO : i32 = 159;
 const OPT_PROTO_REDIR : i32 = 160;
+const OPT_AWS_SIGV4 : i32 = 161;
 const OPT_SOCKS5_BASIC : i32 = 162;
 const OPT_CRLF : i32 = 163;
 const OPT_TRACE_IDS : i32 = 164;
@@ -871,6 +878,7 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "fail-early") { return OPT_FAIL_EARLY; }
   if eq_lit(name, "disallow-username-in-url") { return OPT_DISALLOW_USERNAME; }
   if eq_lit(name, "oauth2-bearer") { return OPT_OAUTH2_BEARER; }
+  if eq_lit(name, "aws-sigv4") { return OPT_AWS_SIGV4; }
   if eq_lit(name, "proxy-header") { return OPT_PROXY_HEADER; }
   if eq_lit(name, "proxy1.0") { return OPT_PROXY10; }
   if eq_lit(name, "http0.9") { return OPT_HTTP09; }
@@ -996,7 +1004,8 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_PREPROXY || id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST
     || id == OPT_INTERFACE || id == OPT_LOCAL_PORT || id == OPT_HAPROXY_CLIENTIP
     || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR
-    || (id >= OPT_CIPHERS && id <= OPT_SIGALGS) || id == OPT_SSL_SESSIONS;
+    || (id >= OPT_CIPHERS && id <= OPT_SIGALGS) || id == OPT_SSL_SESSIONS
+    || id == OPT_AWS_SIGV4;
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -2225,6 +2234,13 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
       cfg.has_bearer = true;
       cfg.bearer = clone_bytes(value);
     }
+    return done();
+  }
+  if id == OPT_AWS_SIGV4 {
+    // An empty value is `aws:amz`. curl sets the bit, but libcurl then uses this method only.
+    cfg.auth_type = cfg.auth_type | AUTH_AWS_SIGV4;
+    cfg.has_aws_sigv4 = true;
+    cfg.aws_sigv4 = clone_bytes(value);
     return done();
   }
   if id == OPT_URL_QUERY {

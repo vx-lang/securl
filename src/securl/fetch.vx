@@ -29,6 +29,7 @@ import securl::http;
 import securl::options;
 import securl::output;
 import securl::pool;
+import securl::sigv4;
 import securl::socks;
 import securl::terminal;
 import securl::tlsinfo;
@@ -207,6 +208,10 @@ struct Sinks {
   // The length of a form is not known before it goes: libcurl finds the length of a
   // quoted-printable field only by encoding it.
   post_size_unknown : bool,
+  // The body is the data of `-d` (libcurl's POSTFIELDS), and the size of the file of `-T`
+  // when curl knows it, or -1. AWS Signature Version 4 hashes the one and looks at the other.
+  post_fields : bool,
+  upload_size : i64,
   // `--etag-save`: take the ETag of each 2xx and 3xx response. To standard output it goes at
   // once; for a file, the tool writes the last one when the transfer ends.
   save_etag : bool,
@@ -1162,10 +1167,35 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if custom_te {
     chunked_upload = custom_chunked;
   }
+  // What `--aws-sigv4` signs: the body of `-d` even after a redirect made a GET of the POST,
+  // as libcurl.
+  let mut aws_request = no_aws_request();
+  if cfg.has_aws_sigv4 {
+    let mut postfields = Vec<u8>::new();
+    if sinks.post_fields {
+      postfields = clone_bytes(body);
+    }
+    aws_request = AwsRequest {
+      present : true,
+      params : clone_bytes(&cfg.aws_sigv4),
+      hostname : clone_bytes(&u.host),
+      host : host_header_value(u),
+      method : clone_bytes(&method),
+      target : clone_bytes(&u.path),
+      headers : clone_lines(headers),
+      has_postfields : sinks.post_fields,
+      postfields : postfields,
+      empty_method : req_kind == REQ_GET || req_kind == REQ_HEAD,
+      post_payload : req_kind == REQ_POST && sinks.post_fields,
+      upload_size : sinks.upload_size,
+      path_as_is : cfg.path_as_is,
+      now : unix_timestamp() as i64
+    };
+  }
   // The credentials go only where their scope allows (`server_credential`).
   let allowed = may_send(creds, u);
   let auth_header = output_auth(&mut auth.host, &mut auth.digest, creds, u, &u.path,
-    has_custom(headers, "Authorization"), &method);
+    has_custom(headers, "Authorization"), &method, &aws_request);
   // The credentials of an HTTP proxy go with each request that goes through it. The CONNECT of
   // a tunnel sends its own.
   let tunnel = tunnels(cfg, u, &proxy, secure)?;
@@ -1176,7 +1206,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   let proxy_allowed = may_send(&proxy_creds, &proxy.url);
   let proxy_header = output_auth(&mut auth.proxy, &mut auth.proxy_digest, &proxy_creds,
-    &proxy.url, &u.path, has_custom(headers, "Proxy-Authorization"), &method);
+    &proxy.url, &u.path, has_custom(headers, "Proxy-Authorization"), &method,
+    &no_aws_request());
   // Before Digest has its nonce, a POST or a PUT goes with an empty body, as a probe.
   let probe = needs_probe(auth) && sends_body;
   // The cookies of the engine that match the host and the path. `build_request` adds those of
@@ -1254,6 +1285,27 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   console.request_connected();
   let mut c = link.conn;
   let mut h2 = link.h2;
+  if req_info.auth.failed {
+    // libcurl signs with `--aws-sigv4` after the connect, so its error comes now, and the
+    // connection stays for the next transfer.
+    let mut sig_failure = fail_with(req_info.auth.fail_code,
+      clone_bytes(&req_info.auth.fail_message));
+    if cfg.verbose {
+      show_note(console, &auth_note(&req_info.proxy_auth, true));
+      for sig_note in req_info.auth.notes.iter() {
+        show_note(console, sig_note);
+      }
+      show_failure(console, &sig_failure, -1);
+      verbose_info(console, &left_intact(&c, u, &proxy, via_proxy));
+      sig_failure.shown = true;
+    }
+    sig_failure.conn_done = true;
+    session.pool.keep(key, Link {
+      conn : c,
+      h2 : h2
+    });
+    return Result<Hop, Failure>::Err(sig_failure);
+  }
   let mut use_h2 = false;
   let request_size = info.size_request;
   let header_total = info.size_header_total;
@@ -3120,6 +3172,9 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   if cfg.verbose {
     // libcurl says which credentials go while it makes the request.
     show_note(console, &auth_note(&req_info.proxy_auth, true));
+    for auth_line in req_info.auth.notes.iter() {
+      show_note(console, auth_line);
+    }
     show_note(console, &auth_note(&req_info.auth, false));
   }
   info.size_request = info.size_request + (request.len() as i64);
@@ -3672,7 +3727,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     // Digest signs the method and the target of the CONNECT.
     let header = output_auth(&mut auth.proxy, &mut auth.proxy_digest, &proxy.credential,
       &proxy.url, &target, has_custom(&cfg.proxy_headers, "Proxy-Authorization"),
-      &lit("CONNECT"));
+      &lit("CONNECT"), &no_aws_request());
     let request = build_connect_request(&target, &proxy.url, &header, cfg.has_user_agent,
       &cfg.user_agent, cfg.proxy10 && proxy.kind == PROXY_HTTP, &cfg.proxy_headers);
     if cfg.verbose {
@@ -3836,7 +3891,12 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   let first = hsts_upgrade(console, cfg, &mut session.hsts, parsed);
   // Where the credentials of `-u` and the cookies of the user may go, for the whole transfer.
   let scope = transfer_scope(&first, cfg.location_trusted);
-  let mut auth = new_auth_context(cfg.auth_type, cfg.proxy_auth_type);
+  // `--aws-sigv4` replaces the other methods, as libcurl's CURLOPT_AWS_SIGV4.
+  let mut want = cfg.auth_type;
+  if cfg.has_aws_sigv4 {
+    want = AUTH_AWS_SIGV4;
+  }
+  let mut auth = new_auth_context(want, cfg.proxy_auth_type);
   // A server that asks for new credentials again and again does not keep securl forever.
   let mut auth_rounds = 0;
   let first_port = first.port;

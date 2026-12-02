@@ -31,7 +31,8 @@ max-filesize next config retry retry-delay retry-max-time retry-connrefused
 retry-all-errors continue-at manual remote-header-name stderr unix-socket time-cond etag-save
 etag-compare netrc netrc-optional netrc-file variable
 post301 post302 post303 follow request-target url-query fail-early disallow-username-in-url
-oauth2-bearer proxy-header proxy1.0 http0.9 expect100-timeout ignore-content-length proto-default
+oauth2-bearer aws-sigv4 proxy-header proxy1.0 http0.9 expect100-timeout ignore-content-length
+proto-default
 ipv4 ipv6 out-null skip-existing clobber rate trace-config libcurl
 tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 tls-max proxy-tlsv1 proxy-service-name
 socks5-gssapi-service service-name preproxy parallel parallel-immediate parallel-max

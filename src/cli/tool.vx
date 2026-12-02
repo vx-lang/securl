@@ -2007,16 +2007,16 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       result = Result<i32, Failure>::Err(fail_lit(READ_ERROR, "read error getting mime data"));
     } else if this_kind == REQ_PUT {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        &upload_body, this_kind, form_boundary, session, &plan, from_stdin || crlf_put, false,
-        &mut info, &mut state);
+        &upload_body, this_kind, form_boundary, session, &plan, from_stdin || crlf_put,
+        upload_size, false, &mut info, &mut state);
     } else if crlf_post {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        &crlf_body, this_kind, form_boundary, session, &plan, from_stdin, true, &mut info,
+        &crlf_body, this_kind, form_boundary, session, &plan, from_stdin, -1i64, true, &mut info,
         &mut state);
     } else {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        request_body, this_kind, form_boundary, session, &plan, from_stdin, post_size_unknown,
-        &mut info, &mut state);
+        request_body, this_kind, form_boundary, session, &plan, from_stdin, -1i64,
+        post_size_unknown, &mut info, &mut state);
     }
     created = created || state.created;
     made = clone_bytes(&state.made);
@@ -2166,8 +2166,9 @@ fn transfer_one(network : &Network, files : &Files, console : &mut Console, tls 
 cfg : &Config,
 headers : &Vec<Vec<u8>>,
 url_text : &Vec<u8>, request_body : &Vec<u8>, kind : i32, form_boundary : &Vec<u8>,
-session : &mut Session, plan : &OutputPlan, upload_from_stdin : bool, post_size_unknown : bool,
-info : &mut TransferInfo, state : &mut OutputState) -> Result<i32, Failure> {
+session : &mut Session, plan : &OutputPlan, upload_from_stdin : bool, upload_size : i64,
+post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
+-> Result<i32, Failure> {
   // curl refuses to resume a POST of `-d` or `-F` before it starts.
   if kind == REQ_POST && cfg.use_resume && (cfg.resume_from != 0i64 || cfg.resume_current) {
     return Result<i32, Failure>::Err(fail_lit(BAD_FUNCTION_ARGUMENT, "HTTP upload cannot be resumed"));
@@ -2213,6 +2214,8 @@ info : &mut TransferInfo, state : &mut OutputState) -> Result<i32, Failure> {
     resume_from : state.resume,
     upload_from_stdin : upload_from_stdin,
     post_size_unknown : post_size_unknown,
+    post_fields : kind == REQ_POST && form_boundary.len() == 0,
+    upload_size : upload_size,
     save_etag : cfg.has_etag_save,
     etag_to_stdout : eq_lit(&cfg.etag_save, "-"),
     has_etag : false,

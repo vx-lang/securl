@@ -1,0 +1,744 @@
+// AWS Signature Version 4 (`--aws-sigv4`), as libcurl's http_aws_sigv4.c makes it: the
+// canonical request, the string to sign, and the headers that go with the signature.
+//
+// The signature needs the secret key, which is the password of `-u`. So this file never sees
+// it: `aws_plan` makes all that the signature covers, and auth.vx makes the signing key from
+// the password with `hmac_sha256` and signs the plan.
+//
+// curl's rules, which the signature depends on, so securl keeps them byte for byte:
+// - `provider1[:provider2[:region[:service]]]`, each part at most 64 bytes. With no service,
+//   the first label of the host name is the service and the second the region.
+// - The signed headers: Host, the content hash of S3, the `-H` headers, and the date, with
+//   lowercase names, collapsed blanks, sorted by name, and duplicates joined with commas.
+// - The query: each `key=value` decoded and encoded again, then sorted. The path: encoded once
+//   more, except for the S3 services.
+import core::option;
+import core::result;
+import std::vec;
+import sys::hash;
+import sys::text;
+import securl::bytes;
+import securl::date;
+import securl::failure;
+
+// The longest provider, region or service that libcurl takes.
+const MAX_SIGV4_LEN : i32 = 64;
+// libcurl refuses a query with this many parts or more.
+const MAX_QUERY_COMPONENTS : i32 = 128;
+
+/// What AWS Signature Version 4 signs of one request. fetch.vx makes it for each request.
+struct AwsRequest {
+  // False for a request that signs nothing, such as one to a proxy.
+  present : bool,
+  // The value of `--aws-sigv4`. Empty means `aws:amz`.
+  params : Vec<u8>,
+  // The host name of the URL, for the service and the region that the value does not give.
+  hostname : Vec<u8>,
+  // The value of the Host header that curl makes, such as `example.com:8080`.
+  host : Vec<u8>,
+  method : Vec<u8>,
+  // The path and the query of the URL, as in the request line.
+  target : Vec<u8>,
+  // The `-H` headers.
+  headers : Vec<Vec<u8>>,
+  // The body is the data of `-d` (libcurl's POSTFIELDS), which the hash covers.
+  has_postfields : bool,
+  postfields : Vec<u8>,
+  // The request is a GET or a HEAD, or the POST of `-d`, for the hash of S3.
+  empty_method : bool,
+  post_payload : bool,
+  // The size of the file of `-T` when curl knows it, else -1 (libcurl's INFILESIZE).
+  upload_size : i64,
+  path_as_is : bool,
+  // The time of the request, in seconds since 1970.
+  now : i64,
+}
+
+/// A request that signs nothing.
+pub fn no_aws_request() -> AwsRequest {
+  return AwsRequest {
+    present : false,
+    params : Vec<u8>::new(),
+    hostname : Vec<u8>::new(),
+    host : Vec<u8>::new(),
+    method : Vec<u8>::new(),
+    target : Vec<u8>::new(),
+    headers : Vec<Vec<u8>>::new(),
+    has_postfields : false,
+    postfields : Vec<u8>::new(),
+    empty_method : true,
+    post_payload : false,
+    upload_size : -1i64,
+    path_as_is : false,
+    now : 0i64
+  };
+}
+
+/// All that the signature needs but the secret key.
+struct AwsPlan {
+  // The first provider as the user wrote it, such as `aws`.
+  provider0 : Vec<u8>,
+  // `YYYYMMDD`, or empty when a `-H` date had no timestamp.
+  date : Vec<u8>,
+  region : Vec<u8>,
+  service : Vec<u8>,
+  // `aws4_request`.
+  request_type : Vec<u8>,
+  // `date/region/service/aws4_request`.
+  scope : Vec<u8>,
+  string_to_sign : Vec<u8>,
+  signed_headers : Vec<u8>,
+  // The lines that go after the Authorization header, each with its CRLF: the date unless a
+  // `-H` gives it, and the content hash of S3.
+  extra : Vec<u8>,
+}
+
+/// The parts of `--aws-sigv4`.
+struct AwsParams {
+  provider0 : Vec<u8>,
+  provider1 : Vec<u8>,
+  region : Vec<u8>,
+  service : Vec<u8>,
+}
+
+/// HMAC-SHA256 of `message` with `key` (RFC 2104).
+pub fn hmac_sha256(key : &Vec<u8>, message : &Vec<u8>) -> Vec<u8> {
+  let mut k = clone_bytes(key);
+  if k.len() > 64 {
+    k = hash_bytes(HASH_SHA256, key);
+  }
+  let mut inner = Vec<u8>::with_capacity(64 + message.len());
+  let mut outer = Vec<u8>::with_capacity(96);
+  let mut i = 0;
+  while i < 64 {
+    let mut b = 0u8;
+    if i < k.len() {
+      b = k.get(i);
+    }
+    inner.push(b ^ 54u8);
+    outer.push(b ^ 92u8);
+    i = i + 1;
+  }
+  append(&mut inner, message);
+  let inner_hash = hash_bytes(HASH_SHA256, &inner);
+  append(&mut outer, &inner_hash);
+  return hash_bytes(HASH_SHA256, &outer);
+}
+
+/// `bytes` in lowercase hexadecimal.
+fn lower_hex_of(bytes : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  for b in bytes.iter() {
+    out.push(ascii_lower(hex_digit(*b / 16u8)));
+    out.push(ascii_lower(hex_digit(*b % 16u8)));
+  }
+  return out;
+}
+
+fn sha256_hex(data : &Vec<u8>) -> Vec<u8> {
+  return lower_hex_of(&hash_bytes(HASH_SHA256, data));
+}
+
+/// Where the word at `at` of `s` ends, at `delim` or at the end, or -1 when it is empty or
+/// longer than 64 bytes (libcurl's `curlx_str_until`).
+fn word_end(s : &Vec<u8>, at : i32, delim : u8) -> i32 {
+  let mut i = at;
+  while i < s.len() && s.get(i) != delim {
+    i = i + 1;
+    if i - at > MAX_SIGV4_LEN {
+      return -1;
+    }
+  }
+  if i == at {
+    return -1;
+  }
+  return i;
+}
+
+fn byte_at(s : &Vec<u8>, at : i32, b : u8) -> bool {
+  return at >= 0 && at < s.len() && s.get(at) == b;
+}
+
+/// The parts of `--aws-sigv4`, and the service and the region from the host name when the
+/// value has no service (libcurl's `parse_sigv4_params`). The notes of `-v` go to `notes`.
+fn parse_params(text : &Vec<u8>, hostname : &Vec<u8>, notes : &mut Vec<Vec<u8>>)
+-> Result<AwsParams, Failure> {
+  let mut line = clone_bytes(text);
+  if line.len() == 0 {
+    line = lit("aws:amz");
+  }
+  let e0 = word_end(&line, 0, 58u8);
+  if e0 < 0 {
+    return Result<AwsParams, Failure>::Err(fail_lit(BAD_FUNCTION_ARGUMENT,
+      "first aws-sigv4 provider cannot be empty"));
+  }
+  let provider0 = range_of(&line, 0, e0);
+  let mut provider1 = clone_bytes(&provider0);
+  let mut region = Vec<u8>::new();
+  let mut service = Vec<u8>::new();
+  // An empty or a long part ends the value there.
+  if byte_at(&line, e0, 58u8) {
+    let e1 = word_end(&line, e0 + 1, 58u8);
+    if e1 >= 0 {
+      provider1 = range_of(&line, e0 + 1, e1);
+      if byte_at(&line, e1, 58u8) {
+        let e2 = word_end(&line, e1 + 1, 58u8);
+        if e2 >= 0 {
+          region = range_of(&line, e1 + 1, e2);
+          if byte_at(&line, e2, 58u8) {
+            let e3 = word_end(&line, e2 + 1, 58u8);
+            if e3 >= 0 {
+              service = range_of(&line, e2 + 1, e3);
+            }
+          }
+        }
+      }
+    }
+  }
+  if service.len() == 0 {
+    let s_end = word_end(hostname, 0, 46u8);
+    if s_end < 0 || !byte_at(hostname, s_end, 46u8) {
+      return Result<AwsParams, Failure>::Err(fail_lit(URL_MALFORMAT,
+        "aws-sigv4: service missing in parameters and hostname"));
+    }
+    service = range_of(hostname, 0, s_end);
+    let mut picked = lit_then("aws_sigv4: picked service ", &service);
+    push_lit(&mut picked, " from host");
+    notes.push(picked);
+    if region.len() == 0 {
+      let r_end = word_end(hostname, s_end + 1, 46u8);
+      if r_end < 0 || !byte_at(hostname, r_end, 46u8) {
+        return Result<AwsParams, Failure>::Err(fail_lit(URL_MALFORMAT,
+          "aws-sigv4: region missing in parameters and hostname"));
+      }
+      region = range_of(hostname, s_end + 1, r_end);
+      let mut picked_region = lit_then("aws_sigv4: picked region ", &region);
+      push_lit(&mut picked_region, " from host");
+      notes.push(picked_region);
+    }
+  }
+  return Result<AwsParams, Failure>::Ok(AwsParams {
+    provider0 : provider0,
+    provider1 : provider1,
+    region : region,
+    service : service
+  });
+}
+
+/// The index of the first `-H` header called `name` (in any case, before a `:` or a `;`), as
+/// libcurl's `Curl_checkheaders`, or -1.
+fn find_header(headers : &Vec<Vec<u8>>, name : &Vec<u8>) -> i32 {
+  let mut i = 0;
+  while i < headers.len() {
+    let line = headers.get_ref(i);
+    if line.len() > name.len() && eq_nocase(&range_of(line, 0, name.len()), name) {
+      let sep = line.get(name.len());
+      if sep == 58u8 || sep == 59u8 {
+        return i;
+      }
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+/// The value of a `-H x-PROVIDER-content-sha256` header without its blanks: the hash of the
+/// body that the user gives (libcurl's `parse_content_sha_hdr`). None when there is none, or
+/// it has no `:`.
+fn given_payload_hash(headers : &Vec<Vec<u8>>, provider1 : &Vec<u8>) -> Option<Vec<u8>> {
+  let mut key = lit("x-");
+  append(&mut key, provider1);
+  push_lit(&mut key, "-content-sha256");
+  let at = find_header(headers, &key);
+  if at < 0 {
+    return Option<Vec<u8>>::None();
+  }
+  let line = headers.get_ref(at);
+  let colon = find_byte(line, 58u8, 0);
+  if colon < 0 {
+    return Option<Vec<u8>>::None();
+  }
+  return Option<Vec<u8>>::Some(trim_blanks(&rest_from(line, colon + 1)));
+}
+
+/// `line` as a canonical header: the name in lower case, and the value without blanks at its
+/// ends, with each run of blanks inside as one space (libcurl's `trim_headers`).
+fn trimmed_header(line : &Vec<u8>) -> Vec<u8> {
+  let colon = find_byte(line, 58u8, 0);
+  if colon < 0 {
+    return to_lower(line);
+  }
+  let mut out = to_lower(&range_of(line, 0, colon));
+  out.push(58u8);
+  let mut i = colon + 1;
+  while i < line.len() && is_blank(line.get(i)) {
+    i = i + 1;
+  }
+  while i < line.len() {
+    if is_blank(line.get(i)) {
+      while i < line.len() && is_blank(line.get(i)) {
+        i = i + 1;
+      }
+      if i < line.len() {
+        out.push(32u8);
+      }
+    } else {
+      out.push(line.get(i));
+      i = i + 1;
+    }
+  }
+  return out;
+}
+
+/// The name of a canonical header: the bytes before its `:`.
+fn header_name(line : &Vec<u8>) -> Vec<u8> {
+  let colon = find_byte(line, 58u8, 0);
+  if colon < 0 {
+    return clone_bytes(line);
+  }
+  return range_of(line, 0, colon);
+}
+
+/// The order of `a` and `b` as C's `strcmp`: below 0 when `a` comes first.
+fn compare_bytes(a : &Vec<u8>, b : &Vec<u8>) -> i32 {
+  let mut i = 0;
+  while i < a.len() && i < b.len() {
+    if a.get(i) != b.get(i) {
+      return (a.get(i) as i32) - (b.get(i) as i32);
+    }
+    i = i + 1;
+  }
+  return a.len() - b.len();
+}
+
+/// The headers that the signature covers, as libcurl's `make_headers`: the canonical headers,
+/// each with `\n`, in `canonical`, and their names in `signed`. Gives the timestamp of the
+/// signature: `timestamp`, or the one of a `-H` date header. `date_line` gets the date header
+/// that curl adds, or stays empty.
+fn make_headers(r : &AwsRequest, p : &AwsParams, timestamp : &Vec<u8>, content_sha : &Vec<u8>,
+canonical : &mut Vec<u8>, signed : &mut Vec<u8>, date_line : &mut Vec<u8>)
+-> Result<Vec<u8>, Failure> {
+  // `X-Amz-Date` for the provider `amz`.
+  let mut date_key = lit("X-");
+  if p.provider1.len() > 0 {
+    let low = to_lower(&p.provider1);
+    let first_upper = to_upper(&range_of(&low, 0, 1));
+    append(&mut date_key, &first_upper);
+    append_range(&mut date_key, &low, 1, low.len());
+  }
+  push_lit(&mut date_key, "-Date");
+
+  let mut head = Vec<Vec<u8>>::new();
+  if find_header(&r.headers, &lit("Host")) < 0 {
+    head.push(lit_then("Host: ", &r.host));
+  }
+  if content_sha.len() > 0 {
+    head.push(clone_bytes(content_sha));
+  }
+  // The `-H` headers that go: `name;` goes as `name:`, while `name:` and a value of blanks
+  // only do not.
+  for line in r.headers.iter() {
+    let mut sep = find_byte(line, 58u8, 0);
+    if sep < 0 {
+      sep = find_byte(line, 59u8, 0);
+    }
+    let mut keep = sep >= 0;
+    if keep && line.get(sep) == 58u8 && sep + 1 == line.len() {
+      keep = false;
+    }
+    if keep {
+      let mut v = sep + 1;
+      while v < line.len() && is_blank(line.get(v)) {
+        v = v + 1;
+      }
+      if v == line.len() && v != sep + 1 {
+        keep = false;
+      }
+    }
+    if keep {
+      let mut copy = range_of(line, 0, sep);
+      copy.push(58u8);
+      append_range(&mut copy, line, sep + 1, line.len());
+      head.push(copy);
+    }
+  }
+  let mut trimmed = Vec<Vec<u8>>::new();
+  for h in head.iter() {
+    trimmed.push(trimmed_header(h));
+  }
+
+  let mut stamp = clone_bytes(timestamp);
+  let mut date_at = find_header(&r.headers, &date_key);
+  if date_at < 0 {
+    date_at = find_header(&r.headers, &lit("Date"));
+  }
+  if date_at < 0 {
+    let mut full = lit("x-");
+    append(&mut full, &to_lower(&p.provider1));
+    push_lit(&mut full, "-date:");
+    append(&mut full, timestamp);
+    trimmed.push(full);
+    let mut d = clone_bytes(&date_key);
+    push_lit(&mut d, ": ");
+    append(&mut d, timestamp);
+    push_lit(&mut d, "\r\n");
+    *date_line = d;
+  } else {
+    // The timestamp of the header, when it is 16 letters and digits.
+    let given = clone_bytes(r.headers.get_ref(date_at));
+    let colon = find_byte(&given, 58u8, 0);
+    if colon < 0 {
+      // libcurl fails there with this code.
+      return Result<Vec<u8>, Failure>::Err(fail_lit(27, "Out of memory"));
+    }
+    let mut start = colon + 1;
+    while start < given.len() && is_blank(given.get(start)) {
+      start = start + 1;
+    }
+    let mut end = start;
+    while end < given.len() && is_alnum_byte(given.get(end)) {
+      end = end + 1;
+    }
+    if end - start == 16 {
+      stamp = range_of(&given, start, end);
+    } else {
+      stamp = Vec<u8>::new();
+    }
+  }
+
+  // Sort by name, and keep the order of the headers of one name.
+  let mut sorted = Vec<Vec<u8>>::new();
+  for h in trimmed.iter() {
+    let name = header_name(h);
+    let mut placed = Vec<Vec<u8>>::new();
+    let mut done = false;
+    for o in sorted.iter() {
+      if !done && compare_bytes(&name, &header_name(o)) < 0 {
+        placed.push(clone_bytes(h));
+        done = true;
+      }
+      placed.push(clone_bytes(o));
+    }
+    if !done {
+      placed.push(clone_bytes(h));
+    }
+    sorted = placed;
+  }
+  // Headers of one name become one, with their values in order, after commas.
+  let mut merged = Vec<Vec<u8>>::new();
+  for h in sorted.iter() {
+    let n = merged.len();
+    if n > 0 && same_bytes(&header_name(merged.get_ref(n - 1)), &header_name(h)) {
+      let mut joined = clone_bytes(merged.get_ref(n - 1));
+      joined.push(44u8);
+      append_range(&mut joined, h, find_byte(h, 58u8, 0) + 1, h.len());
+      merged.set(n - 1, joined);
+    } else {
+      merged.push(clone_bytes(h));
+    }
+  }
+  let mut first = true;
+  for h in merged.iter() {
+    append(canonical, h);
+    canonical.push(10u8);
+    if !first {
+      signed.push(59u8);
+    }
+    append(signed, &header_name(h));
+    first = false;
+  }
+  return Result<Vec<u8>, Failure>::Ok(stamp);
+}
+
+fn is_alnum_byte(b : u8) -> bool {
+  return is_digit(b) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8);
+}
+
+/// Whether URL encoding keeps `b`: a letter, a digit, or one of `-._~` (RFC 3986).
+fn is_unreserved_byte(b : u8) -> bool {
+  return is_alnum_byte(b) || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8;
+}
+
+fn push_escaped(out : &mut Vec<u8>, b : u8) -> void {
+  out.push(37u8);
+  out.push(hex_digit(b / 16u8));
+  out.push(hex_digit(b % 16u8));
+}
+
+/// The canonical path: `path` with each byte but `/` and the unreserved ones as `%XX`, a `%XX`
+/// too unless `double_encode` is false, and `/` when it is empty (libcurl's `canon_path`).
+pub fn canonical_path(path : &Vec<u8>, double_encode : bool) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < path.len() {
+    let b = path.get(i);
+    if !double_encode && b == 37u8 && i + 2 < path.len() && hex_value(path.get(i + 1)) >= 0
+       && hex_value(path.get(i + 2)) >= 0 {
+      append_range(&mut out, path, i, i + 3);
+      i = i + 3;
+    } else {
+      if is_unreserved_byte(b) || b == 47u8 {
+        out.push(b);
+      } else {
+        push_escaped(&mut out, b);
+      }
+      i = i + 1;
+    }
+  }
+  if out.len() == 0 {
+    out.push(47u8);
+  }
+  return out;
+}
+
+/// A key or a value of the query, decoded and encoded again, with `+` as a space and `%2B` as a
+/// plus (libcurl's `normalize_query`).
+fn normalize_query(s : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < s.len() {
+    let mut b = s.get(i);
+    let mut encoded_plus = false;
+    if b == 37u8 && s.len() - i > 2 && hex_value(s.get(i + 1)) >= 0
+       && hex_value(s.get(i + 2)) >= 0 {
+      b = (hex_value(s.get(i + 1)) * 16 + hex_value(s.get(i + 2))) as u8;
+      i = i + 3;
+      encoded_plus = b == 43u8;
+    } else {
+      i = i + 1;
+    }
+    if encoded_plus {
+      push_lit(&mut out, "%2B");
+    } else if is_unreserved_byte(b) {
+      out.push(b);
+    } else if b == 43u8 {
+      push_lit(&mut out, "%20");
+    } else {
+      push_escaped(&mut out, b);
+    }
+  }
+  return out;
+}
+
+/// The order of two query parts as libcurl's `compare_func`: an empty key first, and two empty
+/// keys as equal, whatever their values.
+fn compare_query(ak : &Vec<u8>, av : &Vec<u8>, bk : &Vec<u8>, bv : &Vec<u8>) -> i32 {
+  if ak.len() == 0 && bk.len() == 0 {
+    return 0;
+  }
+  if ak.len() == 0 {
+    return -1;
+  }
+  if bk.len() == 0 {
+    return 1;
+  }
+  let by_key = compare_bytes(ak, bk);
+  if by_key != 0 {
+    return by_key;
+  }
+  return compare_bytes(av, bv);
+}
+
+/// The canonical query of `query` (the text after the `?`), or None when it has 128 parts or
+/// more (libcurl's `canon_query`).
+pub fn canonical_query(query : &Vec<u8>) -> Option<Vec<u8>> {
+  let mut keys = Vec<Vec<u8>>::new();
+  let mut values = Vec<Vec<u8>>::new();
+  let mut start = 0;
+  while start <= query.len() {
+    let mut end = find_byte(query, 38u8, start);
+    if end < 0 {
+      end = query.len();
+    }
+    if end > start {
+      if keys.len() + 1 >= MAX_QUERY_COMPONENTS {
+        return Option<Vec<u8>>::None();
+      }
+      let part = range_of(query, start, end);
+      let eq = find_byte(&part, 61u8, 0);
+      if eq < 0 {
+        keys.push(normalize_query(&part));
+        values.push(Vec<u8>::new());
+      } else {
+        keys.push(normalize_query(&range_of(&part, 0, eq)));
+        values.push(normalize_query(&rest_from(&part, eq + 1)));
+      }
+    }
+    start = end + 1;
+  }
+  // Sort, and keep the order of parts that compare equal, as the merge sort of glibc's qsort.
+  let mut order = Vec<i32>::new();
+  let mut k = 0;
+  while k < keys.len() {
+    let mut placed = Vec<i32>::new();
+    let mut done = false;
+    for o in order.iter() {
+      if !done && compare_query(keys.get_ref(k), values.get_ref(k), keys.get_ref(*o),
+           values.get_ref(*o)) < 0 {
+        placed.push(k);
+        done = true;
+      }
+      placed.push(*o);
+    }
+    if !done {
+      placed.push(k);
+    }
+    order = placed;
+    k = k + 1;
+  }
+  let mut out = Vec<u8>::new();
+  let mut first = true;
+  for o in order.iter() {
+    if !first {
+      out.push(38u8);
+    }
+    first = false;
+    let key = keys.get_ref(*o);
+    if key.len() == 0 {
+      // libcurl prints its empty key, a NULL buffer, as `(nil)`.
+      push_lit(&mut out, "(nil)");
+    } else {
+      append(&mut out, key);
+    }
+    out.push(61u8);
+    append(&mut out, values.get_ref(*o));
+  }
+  return Option<Vec<u8>>::Some(out);
+}
+
+/// Whether the path gets encoded once more: not for the services of S3, whose paths curl
+/// encoded already.
+fn encodes_path(service : &Vec<u8>) -> bool {
+  return !(eq_lit(service, "s3") || eq_lit(service, "s3express") || eq_lit(service, "s3-outposts")
+    || eq_lit(service, "s3-object-lambda"));
+}
+
+/// The hash of the body as the signature takes it, and the content hash header that S3 needs,
+/// or empty (libcurl's `get_payload_hash`). A `-H` hash wins.
+fn payload_hash(r : &AwsRequest, p : &AwsParams, content_sha : &mut Vec<u8>) -> Vec<u8> {
+  let given = given_payload_hash(&r.headers, &p.provider1);
+  match given {
+    Option<Vec<u8>>::Some(v) => {
+      return v;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  let mut body = Vec<u8>::new();
+  if r.has_postfields {
+    body = clone_bytes(&r.postfields);
+  }
+  if !(eq_lit_nocase(&p.provider0, "aws") && eq_lit_nocase(&p.service, "s3")) {
+    return sha256_hex(&body);
+  }
+  // S3 takes `UNSIGNED-PAYLOAD` for a body that curl does not have in memory: a form, or a
+  // file of `-T`.
+  let mut hash = lit("UNSIGNED-PAYLOAD");
+  if r.empty_method || r.upload_size == 0i64 || r.post_payload {
+    hash = sha256_hex(&body);
+  }
+  let mut header = lit("x-");
+  append(&mut header, &p.provider1);
+  push_lit(&mut header, "-content-sha256: ");
+  append(&mut header, &hash);
+  *content_sha = header;
+  return hash;
+}
+
+/// The timestamp of `t`, seconds since 1970: `YYYYMMDDThhmmssZ`.
+fn timestamp_of(t : i64) -> Vec<u8> {
+  let c = compact_date(t);
+  // `YYYYMMDD hh:mm:ss`.
+  let mut out = Vec<u8>::new();
+  for b in c.iter() {
+    if *b == 32u8 {
+      out.push(84u8);
+    } else if *b != 58u8 {
+      out.push(*b);
+    }
+  }
+  out.push(90u8);
+  return out;
+}
+
+/// What the signature of `r` covers (libcurl's `Curl_output_aws_sigv4` up to the signing key).
+/// The lines of `-v` go to `notes`, also when it fails.
+pub fn aws_plan(r : &AwsRequest, notes : &mut Vec<Vec<u8>>) -> Result<AwsPlan, Failure> {
+  let p = parse_params(&r.params, &r.hostname, notes)?;
+  let mut content_sha = Vec<u8>::new();
+  let hash = payload_hash(r, &p, &mut content_sha);
+  let mut canonical_headers = Vec<u8>::new();
+  let mut signed = Vec<u8>::new();
+  let mut date_line = Vec<u8>::new();
+  let stamp = make_headers(r, &p, &timestamp_of(r.now), &content_sha, &mut canonical_headers,
+    &mut signed, &mut date_line)?;
+  let q = find_byte(&r.target, 63u8, 0);
+  let mut path = clone_bytes(&r.target);
+  let mut query = Vec<u8>::new();
+  if q >= 0 {
+    path = range_of(&r.target, 0, q);
+    query = rest_from(&r.target, q + 1);
+  }
+  let canonical = canonical_query(&query);
+  let mut query_text = Vec<u8>::new();
+  match canonical {
+    Option<Vec<u8>>::Some(t) => {
+      query_text = t;
+    },
+    Option<Vec<u8>>::None() => {
+      return Result<AwsPlan, Failure>::Err(fail_lit(TOO_LARGE, "HTTP request too large"));
+    }
+  }
+  let mut request = clone_bytes(&r.method);
+  request.push(10u8);
+  append(&mut request, &canonical_path(&path, encodes_path(&p.service)));
+  request.push(10u8);
+  append(&mut request, &query_text);
+  request.push(10u8);
+  append(&mut request, &canonical_headers);
+  request.push(10u8);
+  append(&mut request, &signed);
+  request.push(10u8);
+  append(&mut request, &hash);
+
+  let mut date = clone_bytes(&stamp);
+  if date.len() > 8 {
+    date = range_of(&stamp, 0, 8);
+  }
+  let mut request_type = to_lower(&p.provider0);
+  push_lit(&mut request_type, "4_request");
+  let mut scope = clone_bytes(&date);
+  scope.push(47u8);
+  append(&mut scope, &p.region);
+  scope.push(47u8);
+  append(&mut scope, &p.service);
+  scope.push(47u8);
+  append(&mut scope, &request_type);
+  let mut to_sign = to_upper(&p.provider0);
+  push_lit(&mut to_sign, "4-HMAC-SHA256\n");
+  append(&mut to_sign, &stamp);
+  to_sign.push(10u8);
+  append(&mut to_sign, &scope);
+  to_sign.push(10u8);
+  append(&mut to_sign, &sha256_hex(&request));
+  let mut note = lit("aws_sigv4: String to sign (enclosed in []) - [");
+  append(&mut note, &to_sign);
+  push_lit(&mut note, "]");
+  notes.push(note);
+
+  let mut extra = date_line;
+  if content_sha.len() > 0 {
+    append(&mut extra, &content_sha);
+    push_lit(&mut extra, "\r\n");
+  }
+  return Result<AwsPlan, Failure>::Ok(AwsPlan {
+    provider0 : clone_bytes(&p.provider0),
+    date : date,
+    region : clone_bytes(&p.region),
+    service : clone_bytes(&p.service),
+    request_type : request_type,
+    scope : scope,
+    string_to_sign : to_sign,
+    signed_headers : signed,
+    extra : extra
+  });
+}

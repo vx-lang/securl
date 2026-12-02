@@ -138,8 +138,8 @@ struct RequestInfo {
   http10 : bool,
   // The `-H` headers, with the ones that `--json` adds.
   headers : Vec<Vec<u8>>,
-  // The Authorization header (Basic or Digest), which `auth.vx` makes for one origin. It goes
-  // only to that origin.
+  // The Authorization header (Basic, Digest, Bearer or AWS Signature Version 4), which
+  // `auth.vx` makes for one origin. It goes only to that origin.
   auth : AuthHeader,
   // Where the cookies of `-b` and the `Authorization` and `Cookie` headers of `-H` may go.
   scope : Scope,
@@ -316,6 +316,8 @@ pub fn build_request(u : &Url, info : &RequestInfo) -> Vec<u8> {
 
   if header_fits(&info.auth, u) {
     add_line(&mut out, "Authorization: ", &info.auth.value);
+    // The date and the content hash of AWS Signature Version 4 come with it.
+    append(&mut out, &info.auth.extra);
   }
 
   if info.has_range {

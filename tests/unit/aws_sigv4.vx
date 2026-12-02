@@ -1,0 +1,250 @@
+// Checks AWS Signature Version 4 (securl::sigv4 and the signature of securl::auth) against
+// curl's unit tests 1979 and 1980, the HMAC examples of RFC 4231, and the signatures of curl's
+// tests 439 and 1978, whose time is 1970-01-01.
+import core::option;
+import core::result;
+import std::string;
+import std::vec;
+import sys::text;
+import securl::auth;
+import securl::bytes;
+import securl::failure;
+import securl::netrc;
+import securl::sigv4;
+import securl::url;
+
+fn expect(got : &Vec<u8>, want : *const i8, what : *const i8) -> void {
+  if !eq_lit(got, want) {
+    let mut m = lit("got:  ");
+    append(&mut m, got);
+    push_lit(&mut m, "\nwant: ");
+    append(&mut m, &lit(want));
+    push_lit(&mut m, "\n");
+    match String::from_utf8(&m) {
+      Result<String, Utf8Error>::Ok(text) => {
+        eprintln!("{}", text);
+      },
+      Result<String, Utf8Error>::Err(_e) => {}
+    }
+    panic(what);
+  }
+}
+
+fn query(q : *const i8) -> Vec<u8> {
+  match canonical_query(&lit(q)) {
+    Option<Vec<u8>>::Some(v) => {
+      return v;
+    },
+    Option<Vec<u8>>::None() => {
+      panic("the query should have a canonical form");
+    }
+  }
+}
+
+fn hex(bytes : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  for b in bytes.iter() {
+    out.push(ascii_lower(hex_digit(*b / 16u8)));
+    out.push(ascii_lower(hex_digit(*b % 16u8)));
+  }
+  return out;
+}
+
+/// `n` copies of the byte `b`.
+fn repeated(b : u8, n : i32) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < n {
+    out.push(b);
+    i = i + 1;
+  }
+  return out;
+}
+
+fn parsed(s : *const i8) -> Url {
+  match parse_url(&lit(s), false) {
+    Result<Url, Failure>::Ok(u) => {
+      return u;
+    },
+    Result<Url, Failure>::Err(_f) => {
+      panic("the URL should parse");
+    }
+  }
+}
+
+/// The Authorization header for `url` with `--aws-sigv4 params`, `-u login`, the `-H`
+/// headers `headers` and the request `method`, at the time `now`.
+fn signed_at(url : *const i8, params : *const i8, login : *const i8, method : *const i8,
+headers : &Vec<Vec<u8>>, upload_size : i64, now : i64) -> AuthHeader {
+  let u = parsed(url);
+  let scope = transfer_scope(&u, false);
+  let mut note = Vec<u8>::new();
+  let mut creds = no_credential(&u);
+  match server_credential(&scope, true, &lit(login), false, &Vec<u8>::new(), &u, &no_netrc(),
+      &mut note) {
+    Result<Credential, Failure>::Ok(c) => {
+      creds = c;
+    },
+    Result<Credential, Failure>::Err(_f) => {
+      panic("the credentials should be good");
+    }
+  }
+  let r = AwsRequest {
+    present : true,
+    params : lit(params),
+    hostname : clone_bytes(&u.host),
+    host : host_header_value(&u),
+    method : lit(method),
+    target : clone_bytes(&u.path),
+    headers : clone_lines(headers),
+    has_postfields : false,
+    postfields : Vec<u8>::new(),
+    empty_method : eq_lit(&lit(method), "GET"),
+    post_payload : false,
+    upload_size : upload_size,
+    path_as_is : false,
+    now : now
+  };
+  let mut a = new_auth_state(AUTH_AWS_SIGV4);
+  let mut d = new_digest_state();
+  return output_auth(&mut a, &mut d, &creds, &u, &u.path, false, &lit(method), &r);
+}
+
+/// The same at 1970-01-01, the time of curl's tests.
+fn signed(url : *const i8, params : *const i8, login : *const i8, method : *const i8,
+headers : &Vec<Vec<u8>>, upload_size : i64) -> AuthHeader {
+  return signed_at(url, params, login, method, headers, upload_size, 0i64);
+}
+
+fn clone_lines(lines : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+  let mut out = Vec<Vec<u8>>::new();
+  for l in lines.iter() {
+    out.push(clone_bytes(l));
+  }
+  return out;
+}
+
+fn main() -> i32 {
+  // curl's unit test 1979: the canonical path, encoded once more or not.
+  expect(&canonical_path(&lit("/a=b"), true), "/a%3Db", "path /a=b");
+  expect(&canonical_path(&lit("/a=b"), false), "/a%3Db", "path /a=b for S3");
+  expect(&canonical_path(&lit("/bucket/test:key"), false), "/bucket/test%3Akey", "path colon");
+  expect(&canonical_path(&lit("/bucket/test%3Akey"), false), "/bucket/test%3Akey",
+    "an encoded path stays for S3");
+  expect(&canonical_path(&lit("/tables/arn%3Aaws%3As3tables%3Aus-east-1%3A022954301426%3Abucket%2Fjasoehartablebucket/jasoeharnamespace/jasoehartable/encryption"), true),
+    "/tables/arn%253Aaws%253As3tables%253Aus-east-1%253A022954301426%253Abucket%252Fjasoehartablebucket/jasoeharnamespace/jasoehartable/encryption",
+    "an encoded path is encoded again");
+  expect(&canonical_path(&lit("/"), true), "/", "path /");
+  expect(&canonical_path(&lit(""), true), "/", "an empty path is /");
+  expect(&canonical_path(&lit("/-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"), true),
+    "/-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", "unreserved");
+  expect(&canonical_path(&lit("//example//"), false), "//example//", "slashes");
+  expect(&canonical_path(&lit("/example space/"), true), "/example%20space/", "space");
+  expect(&canonical_path(&lit("/example+space/"), true), "/example%2Bspace/", "plus");
+  expect(&canonical_path(&lit("/example1/example2/../.."), false), "/example1/example2/../..",
+    "dots stay");
+
+  // curl's unit test 1980: the canonical query.
+  expect(&query("Param1="), "Param1=", "no value");
+  expect(&query("name=me&noval&aim=b%aad&weirdo=*.//-"),
+    "aim=b%AAd&name=me&noval=&weirdo=%2A.%2F%2F-", "test 439");
+  expect(&query("hello=a&b&c=&d"), "b=&c=&d=&hello=a", "blank values");
+  expect(&query("Param2=value2&Param1=value1"), "Param1=value1&Param2=value2", "order");
+  expect(&query("-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"),
+    "-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
+    "unreserved");
+  expect(&query("Param-3=Value3&Param=Value2&%E1%88%B4=Value1"),
+    "%E1%88%B4=Value1&Param=Value2&Param-3=Value3", "encoded keys");
+  expect(&query("p3= &p1=+&p2=%20"), "p1=%20&p2=%20&p3=%20", "spaces and plus");
+  expect(&query("p3=%2b&p1=+"), "p1=%20&p3=%2B", "an encoded plus stays one");
+  expect(&query(""), "", "no query");
+  // As libcurl: empty keys come first, in their order, and print as `(nil)`.
+  expect(&query("x=1&=b&=a&&"), "(nil)=b&(nil)=a&x=1", "empty keys");
+  let mut many = Vec<u8>::new();
+  let mut i = 0;
+  while i < 128 {
+    if i > 0 {
+      push_lit(&mut many, "&");
+    }
+    push_lit(&mut many, "k=v");
+    i = i + 1;
+  }
+  assert(canonical_query(&many).is_none(), "128 parts are too many");
+  let mut fewer = range_of(&many, 4, many.len());
+  assert(canonical_query(&fewer).is_some(), "127 parts are fine");
+  fewer.push(38u8);
+  assert(canonical_query(&fewer).is_some(), "an empty part does not count");
+
+  // RFC 4231, test cases 1, 2 and 6.
+  expect(&hex(&hmac_sha256(&repeated(11u8, 20), &lit("Hi There"))),
+    "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", "HMAC case 1");
+  expect(&hex(&hmac_sha256(&lit("Jefe"), &lit("what do ya want for nothing?"))),
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "HMAC case 2");
+  expect(&hex(&hmac_sha256(&repeated(170u8, 131),
+    &lit("Test Using Larger Than Block-Size Key - Hash Key First"))),
+    "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "HMAC case 6");
+
+  // curl's test 439.
+  let none = Vec<Vec<u8>>::new();
+  let h439 = signed("http://fake.fake.fake:8000/439/?name=me&noval&aim=b%aad&&&weirdo=*.//-",
+    "aws:amz:us-east-2:es", "user:secret", "GET", &none, -1i64);
+  expect(&h439.value,
+    "AWS4-HMAC-SHA256 Credential=user/19700101/us-east-2/es/aws4_request, SignedHeaders=host;x-amz-date, Signature=9dd8592929306832a6673d10063491391e486e5f50de4647ea7c2c797277e0a6",
+    "the signature of test 439");
+  expect(&h439.extra, "X-Amz-Date: 19700101T000000Z\r\n", "the date of test 439");
+  expect(&h439.method, "AWS_SIGV4", "the method");
+
+  // curl's test 1978: S3, an empty upload, and headers of one name merged.
+  let mut hs = Vec<Vec<u8>>::new();
+  hs.push(lit("x-amz-meta-test: test2"));
+  hs.push(lit("some-other-header: value"));
+  hs.push(lit("x-amz-meta-test: test1"));
+  hs.push(lit("duplicate-header: duplicate"));
+  hs.push(lit("header-no-value"));
+  hs.push(lit("x-amz-meta-test: test3"));
+  hs.push(lit("X-amz-meta-test2: test2"));
+  hs.push(lit("x-amz-meta-blah: blah"));
+  hs.push(lit("x-Amz-meta-test2: test1"));
+  hs.push(lit("x-amz-Meta-test2: test3"));
+  hs.push(lit("curr-header-no-colon"));
+  hs.push(lit("curr-header-no-colon: value"));
+  hs.push(lit("next-header-no-colon: value"));
+  hs.push(lit("next-header-no-colon"));
+  hs.push(lit("duplicate-header: duplicate"));
+  hs.push(lit("header-no-value;"));
+  hs.push(lit("header-no-value;"));
+  hs.push(lit("header-some-no-value;"));
+  hs.push(lit("header-some-no-value: value"));
+  let h1978 = signed("http://xxx:yyy@127.0.0.1:9000/1978/testapi/test", "aws:amz:us-east-1:s3",
+    "xxx:yyy", "PUT", &hs, 0i64);
+  expect(&h1978.value,
+    "AWS4-HMAC-SHA256 Credential=xxx/19700101/us-east-1/s3/aws4_request, SignedHeaders=curr-header-no-colon;duplicate-header;header-no-value;header-some-no-value;host;next-header-no-colon;some-other-header;x-amz-content-sha256;x-amz-date;x-amz-meta-blah;x-amz-meta-test;x-amz-meta-test2, Signature=b1e2ac88fd1307f0b9031140c3c99cc20d6263f3fe64b132dc433c95fe2c6316",
+    "the signature of test 1978");
+  expect(&h1978.extra,
+    "X-Amz-Date: 19700101T000000Z\r\nx-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\r\n",
+    "the headers of test 1978");
+
+  // The time of the request, and a date header of `-H`, which wins.
+  let later = signed_at("http://a.b.c/x", "aws:amz:r:s", "a:b", "GET", &none, -1i64,
+    1700000000i64);
+  expect(&later.extra, "X-Amz-Date: 20231114T221320Z\r\n", "the time of the request");
+  let mut dated = Vec<Vec<u8>>::new();
+  dated.push(lit("x-amz-date: 20240101T000000Z"));
+  let given = signed_at("http://a.b.c/x", "aws:amz:r:s", "a:b", "GET", &dated, -1i64,
+    1700000000i64);
+  expect(&given.extra, "", "no date header of curl's own");
+  assert(find_seq(&given.value, &lit("Credential=a/20240101/r/s/"), 0) > 0,
+    "the date of the -H header");
+
+  // The errors of libcurl, which come after the connect.
+  let bad = signed("http://localhost/x", "aws:amz", "a:b", "GET", &none, -1i64);
+  assert(bad.failed && bad.fail_code == URL_MALFORMAT && !bad.present, "no service");
+  expect(&bad.fail_message, "aws-sigv4: service missing in parameters and hostname",
+    "the message of no service");
+  let empty = signed("http://localhost/x", ":amz", "a:b", "GET", &none, -1i64);
+  assert(empty.failed && empty.fail_code == BAD_FUNCTION_ARGUMENT, "an empty provider");
+  let picked = signed("http://a.b.c/x", "aws:amz:r", "a:b", "GET", &none, -1i64);
+  assert(!picked.failed && picked.notes.len() == 3, "the service from the host, and notes");
+  expect(picked.notes.get_ref(0), "aws_sigv4: picked service a from host", "the first note");
+  return 0;
+}

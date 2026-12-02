@@ -636,6 +636,9 @@ forms : &Vec<FormPart>) -> bool {
       set_flag(src, "CURLOPT_FOLLOWLOCATION", cfg.follow);
     }
     set_flag(src, "CURLOPT_UNRESTRICTED_AUTH", cfg.location_trusted);
+    if cfg.has_aws_sigv4 {
+      set_str(src, "CURLOPT_AWS_SIGV4", &cfg.aws_sigv4);
+    }
     set_flag(src, "CURLOPT_AUTOREFERER", cfg.auto_referer);
     set_slist(src, "CURLOPT_PROXYHEADER", &cfg.proxy_headers);
     set_long(src, "CURLOPT_MAXREDIRS", cfg.max_redirs);

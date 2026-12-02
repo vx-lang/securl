@@ -312,6 +312,19 @@ pub fn to_lower(a : &Vec<u8>) -> Vec<u8> {
   return out;
 }
 
+/// The uppercase form of all of `a`: only ASCII letters change.
+pub fn to_upper(a : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::with_capacity(a.len());
+  for b in a.iter() {
+    if *b >= 97u8 && *b <= 122u8 {
+      out.push(*b - 32u8);
+    } else {
+      out.push(*b);
+    }
+  }
+  return out;
+}
+
 /// A `String` with the bytes of `bytes`, for the `std` calls that take a `String`, such as
 /// `TcpStream::connect` and `File::open`. Gives None when the bytes are not UTF-8, which a
 /// `String` must hold, or hold a NUL byte, because `std` passes the text on as a C string, which
