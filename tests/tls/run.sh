@@ -1078,6 +1078,108 @@ else
   echo "ok     turns it off"
 fi
 
+# The parts of curl's trace, which --trace-config names and -vv and on turn on: `* [NAME] text`
+# lines among those of -v, at the steps where curl writes them.
+check "-vv shows the protocol parts" 0 "hello over tls" -s -vv "http://127.0.0.1:$http/"
+stderr_order "  the setup" "[SETUP] happy eyeballing to origin 127.0.0.1:$http" \
+  "Trying 127.0.0.1:$http..." "[SETUP] query ALPN" "[SETUP] using HTTP/1.x" "> GET / HTTP/1.1"
+check "  -vvv the reads and the writes" 0 "hello over tls" -s -vvv "http://127.0.0.1:$http/"
+stderr_has "  the same" "[WRITE] client_write(type=1, len=15) -> 0"
+check "  and -vvvv the network" 0 "hello over tls" -s -vvvv "http://127.0.0.1:$http/"
+stderr_has "  the same" "[TCP] connected on fd="
+check "-v shows none of them" 0 "hello over tls" -s -v "http://127.0.0.1:$http/"
+stderr_lacks "  the same" "[SETUP]"
+check "--trace-config without -v shows nothing" 0 "hello over tls" -s --trace-config all \
+  "http://127.0.0.1:$http/"
+stderr_lacks "  the same" "[SETUP]"
+check "--trace-config tcp" 0 "hello over tls" -s -v --trace-config tcp "http://127.0.0.1:$http/"
+stderr_order "  the socket" "Trying 127.0.0.1:$http..." "[TCP] cf_socket_open() -> 0, fd=" \
+  "[TCP] local address 127.0.0.1 port " "[TCP] connected on fd=" "[TCP] send(len=" \
+  "> GET / HTTP/1.1" "[TCP] recv(len=102400) -> 0, " "< HTTP/1.1 200 OK"
+stderr_lacks "  and no other part" "[SETUP]"
+check "  and -tcp after it" 0 "hello over tls" -s -v --trace-config tcp,-tcp \
+  "http://127.0.0.1:$http/"
+stderr_lacks "  turns it off" "[TCP]"
+check "--trace-config unix" 0 "hello over tls" -s -v --trace-config unix,setup \
+  --unix-socket "$usock" "http://localhost/"
+stderr_order "  the socket" "[SETUP] happy eyeballing to origin $usock:0" \
+  "[UNIX] cf_socket_open() -> 0, fd=" "[UNIX] local address  port 0" "[UNIX] connected on fd=" \
+  "[SETUP] using HTTP/1.x" "[UNIX] send(len=" "[UNIX] recv(len=102400) -> 0, "
+check "--trace-config ssl,https-connect,setup" 0 "hello over tls" -s -v --cacert "$certs/ca.pem" \
+  --trace-config ssl,https-connect,setup "https://localhost:$https/"
+stderr_order "  the TLS connection" "[HTTPS-CONNECT] connect, init" \
+  "[HTTPS-CONNECT] 1st attempt uses h2 from wanted versions" \
+  "[SETUP] happy eyeballing to origin localhost:$https" "[SETUP] added SSL filter for origin" \
+  "[SSL] cf_connect()" "[SSL] ossl_connect, step1" "[SSL] ossl_connect, step2" \
+  "[SSL] SSL_connect() -> want recv" "[SSL] ossl_connect, step3" "[SSL] ossl_connect, done" \
+  "[SSL] cf_connect() -> 0, done=1" "[SETUP] query ALPN" "[SSL] query ALPN: returning '(nil)'" \
+  "[SETUP] using HTTP/1.x" "[HTTPS-CONNECT] connect -> 0, done=1" "> GET / HTTP/1.1" \
+  "[SSL] ossl_recv(len="
+check "  with --http1.1" 0 "hello over tls" -s -v --cacert "$certs/ca.pem" --http1.1 \
+  --trace-config https-connect "https://localhost:$https/"
+stderr_has "  the same" "[HTTPS-CONNECT] 1st attempt uses h1 from wanted versions"
+check "--trace-config proxy,setup through a tunnel" 0 "hello over tls" -s -v \
+  --cacert "$certs/ca.pem" --trace-config proxy,setup -x "http://127.0.0.1:$proxy" \
+  "https://localhost:$https/"
+stderr_order "  the tunnel" "[SETUP] happy eyeballing to proxy 127.0.0.1:$proxy" \
+  "Trying 127.0.0.1:$proxy..." "[SETUP] added HTTP proxy tunnel filter" "[HTTP-PROXY] CONNECT" \
+  "CONNECT: no ALPN negotiated" "[HTTP-PROXY] installing subfilter for HTTP/1.1" \
+  "[H1-PROXY] connect" "[H1-PROXY] CONNECT start" \
+  "Establishing HTTP proxy tunnel to localhost:$https" "[H1-PROXY] new tunnel state 'connect'" \
+  "[H1-PROXY] CONNECT send" "> CONNECT localhost:$https HTTP/1.1" \
+  "[H1-PROXY] new tunnel state 'receive'" "[H1-PROXY] CONNECT receive" "< HTTP/1.1 200" \
+  "[H1-PROXY] CONNECT HTTP status 200" "[H1-PROXY] new tunnel state 'response'" \
+  "[H1-PROXY] CONNECT response" "[H1-PROXY] new tunnel state 'established'" \
+  "CONNECT phase completed for HTTP proxy" "[SETUP] added SSL filter for origin" \
+  "[SETUP] using HTTP/1.x"
+check "  and through an HTTPS proxy" 0 "hello over tls" -s -v --cacert "$certs/ca.pem" \
+  --proxy-cacert "$certs/ca.pem" --trace-config ssl,ssl-proxy,setup \
+  -x "https://localhost:$tlsproxy" "https://localhost:$https/"
+stderr_order "  the TLS of the proxy and in its tunnel" \
+  "[SETUP] happy eyeballing to proxy localhost:$tlsproxy" \
+  "[SETUP] added SSL filter for HTTP proxy" "[SETUP] added HTTP proxy tunnel filter" \
+  "[SSL-PROXY] cf_connect()" "[SSL-PROXY] ossl_connect, step1" "[SSL-PROXY] ossl_connect, done" \
+  "[SSL-PROXY] cf_connect() -> 0, done=1" "[SSL-PROXY] query ALPN" \
+  "[SSL-PROXY] query ALPN: returning '(nil)'" "CONNECT: no ALPN negotiated" \
+  "[SETUP] added SSL filter for origin" "[SSL] cf_connect()" "[SSL] ossl_connect, done" \
+  "[SSL] cf_connect() -> 0, done=1" "[SETUP] query ALPN" "[SSL] query ALPN: returning '(nil)'" \
+  "[SETUP] using HTTP/1.x"
+# The proxy takes only CONNECT, and answers 405 to a request that it would forward.
+check "  and to HTTP through an HTTPS proxy" 0 "405" -s -v -o /dev/null -w '%{http_code}' \
+  --proxy-cacert "$certs/ca.pem" --trace-config ssl-proxy,setup -x "https://localhost:$tlsproxy" \
+  "http://127.0.0.1:$http/"
+stderr_order "  the same" "[SETUP] added SSL filter for origin" "[SETUP] query ALPN" \
+  "[SSL-PROXY] query ALPN: returning '(nil)'" "[SETUP] using HTTP/1.x"
+check "--trace-config socks,setup over SOCKS5" 0 "hello over tls" -s -v \
+  --trace-config socks,setup --socks5 "127.0.0.1:$socks" "http://127.0.0.1:$http/"
+stderr_order "  the handshake" "[SETUP] happy eyeballing to origin 127.0.0.1:$socks" \
+  "Trying 127.0.0.1:$socks..." "[SETUP] added SOCKS filter to 127.0.0.1:$http" \
+  "[SOCKS] SOCKS5: connecting to 127.0.0.1:$http" \
+  "[SOCKS] SOCKS5 connect to 127.0.0.1:$http (locally resolved)" \
+  "[SOCKS] SOCKS5 request granted." "Opened SOCKS connection"
+check "  and SOCKS5 with the name" 0 "hello over tls" -s -v --trace-config socks \
+  --socks5-hostname "127.0.0.1:$socks" "http://localhost:$http/"
+stderr_has "  the same" "[SOCKS] SOCKS5 connect to localhost:$http (remotely resolved)"
+check "  and SOCKS4" 0 "hello over tls" -s -v --trace-config socks --socks4 "127.0.0.1:$socks" \
+  "http://127.0.0.1:$http/"
+stderr_order "  the same" "[SOCKS] SOCKS4 connecting to 127.0.0.1:$http" \
+  "[SOCKS] SOCKS4 connect to IPv4 127.0.0.1 (locally resolved)" "[SOCKS] SOCKS4 request granted."
+check "  and SOCKS4a" 0 "hello over tls" -s -v --trace-config socks --socks4a "127.0.0.1:$socks" \
+  "http://localhost:$http/"
+stderr_order "  the same" "[SOCKS] SOCKS4a connecting to localhost:$http" \
+  "[SOCKS] SOCKS4a request granted."
+check "--trace-config setup with --haproxy-protocol" 0 \
+  "PROXY TCP4 127.0.0.1 127.0.0.1 N $haproxy" -s -v --cacert "$certs/ca.pem" \
+  --trace-config setup --haproxy-protocol "https://localhost:$haproxy/haproxy"
+stderr_order "  the filters" "[SETUP] happy eyeballing to origin localhost:$haproxy" \
+  "[SETUP] added HAPROXY filter" "[SETUP] added SSL filter for origin"
+check "--trace-config read,write" 0 "hello" -s -v --trace-config read,write -d hello \
+  "http://127.0.0.1:$http/echo-body"
+stderr_order "  the body that goes and the response" "[READ] client_read(len=" \
+  "[WRITE] client_write(type=c, len=17) -> 0" "[WRITE] client_write(type=4, len=2) -> 0" \
+  "[WRITE] client_write(type=1, len=5) -> 0"
+stderr_has "  all of the body in one read" ", nread=5, eos=1"
+
 # The TCP options of libcurl, in its order: TCP_NODELAY, then keepalive after 60 seconds, every
 # 60 seconds, 9 times.
 sockopts "TCP_NODELAY and keepalive by default" \

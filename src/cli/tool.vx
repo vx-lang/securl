@@ -217,7 +217,10 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
       cfg.netrc = load_netrc(&root.files, &root.env, cfg);
     }
   }
-  return run(&root.network, &root.files, &mut stdin, &mut console, &groups);
+  let code = run(&root.network, &root.files, &mut stdin, &mut console, &groups);
+  // The lines of curl's trace parts that came after the last line of `-v`.
+  console.flush_trace();
+  return code;
 }
 
 /// The trace of `-v`, `--trace` or `--trace-ascii` starts, before the first transfer. curl
@@ -225,7 +228,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
 /// trace on standard error, as in curl.
 fn start_trace(console : &mut Console, files : &Files, cfg : &Config) -> void {
   let to_stdout = eq_lit(&cfg.trace, "-");
-  console.start_trace(cfg.trace_type, to_stdout, cfg.trace_time);
+  console.start_trace(cfg.trace_type, to_stdout, cfg.trace_time, cfg.trace_parts);
   if cfg.has_trace && !to_stdout && !eq_lit(&cfg.trace, "%") {
     match create_file(files, &cfg.trace) {
       Result<File, Failure>::Ok(f) => {

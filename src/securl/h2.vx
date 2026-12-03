@@ -20,6 +20,7 @@ import std::sync::wait;
 import std::time;
 import std::vec;
 import sys::text;
+import sys::tls;
 import securl::bytes;
 import securl::conn;
 import securl::failure;
@@ -92,6 +93,10 @@ struct H2 {
   too_many_continuations : bool,
   // The bytes of the request body that went, when the response came before all of them.
   body_sent : i64,
+  // The SETTINGS of the server that curl's trace names, as nghttp2 keeps them: no limit of
+  // streams and push allowed until the server says otherwise.
+  peer_max_streams : i64,
+  peer_push : bool,
 }
 
 pub fn new_h2() -> H2 {
@@ -121,7 +126,9 @@ pub fn new_h2() -> H2 {
     },
     notes : Vec<Vec<u8>>::new(),
     too_many_continuations : false,
-    body_sent : 0i64
+    body_sent : 0i64,
+    peer_max_streams : 4294967295i64,
+    peer_push : true
   };
 }
 
@@ -181,6 +188,7 @@ fn read_u32(s : &Vec<u8>, at : i32) -> i64 {
 /// Send one frame.
 fn write_frame(c : &mut Conn, kind : i32, flags : i32, stream : i32, payload : &Vec<u8>)
 -> Result<i32, Failure> {
+  trace_frame(c, " -> ", kind, flags, stream, payload);
   let mut out = Vec<u8>::new();
   let n = payload.len();
   out.push(((n / 65536) % 256) as u8);
@@ -216,6 +224,7 @@ fn read_frame(c : &mut Conn, stream : i32) -> Result<Frame, Failure> {
   }
   let id = (read_u32(&head, 5) % 2147483648i64) as i32;
   let payload = read_exact(c, length, stream)?;
+  trace_frame(c, " <- ", head.get(3) as i32, head.get(4) as i32, id, &payload);
   return Result<Frame, Failure>::Ok(Frame {
     kind : head.get(3) as i32,
     flags : head.get(4) as i32,
@@ -224,10 +233,137 @@ fn read_frame(c : &mut Conn, stream : i32) -> Result<Frame, Failure> {
   });
 }
 
+/// curl's line of its HTTP/2 trace for a frame that went (` -> `) or came (` <- `), as
+/// `[1] -> FRAME[HEADERS, len=70, hend=1, eos=0]`. nghttp2 reports a header block with its
+/// CONTINUATION frames as one frame, so those have no line.
+fn trace_frame(c : &Conn, way : *const i8, kind : i32, flags : i32, stream : i32,
+payload : &Vec<u8>) -> void {
+  if kind == FRAME_CONTINUATION || !c.traces(TRC_HTTP2) {
+    return;
+  }
+  let mut m = lit("[");
+  push_i64(&mut m, stream as i64);
+  push_lit(&mut m, "]");
+  push_lit(&mut m, way);
+  let len = payload.len() as i64;
+  if kind == FRAME_DATA {
+    // nghttp2's padlen counts the byte that holds the length of the padding.
+    let mut padlen = 0i64;
+    if (flags & FLAG_PADDED) != 0 && payload.len() > 0 {
+      padlen = (payload.get(0) as i64) + 1i64;
+    }
+    push_lit(&mut m, "FRAME[DATA, len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", eos=");
+    push_i64(&mut m, (flags & FLAG_END_STREAM) as i64);
+    push_lit(&mut m, ", padlen=");
+    push_i64(&mut m, padlen);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_HEADERS {
+    push_lit(&mut m, "FRAME[HEADERS, len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", hend=");
+    push_i64(&mut m, ((flags & FLAG_END_HEADERS) / FLAG_END_HEADERS) as i64);
+    push_lit(&mut m, ", eos=");
+    push_i64(&mut m, (flags & FLAG_END_STREAM) as i64);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_PRIORITY {
+    push_lit(&mut m, "FRAME[PRIORITY, len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", flags=");
+    push_i64(&mut m, flags as i64);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_RST_STREAM {
+    let mut error = 0i64;
+    if payload.len() >= 4 {
+      error = read_u32(payload, 0);
+    }
+    push_lit(&mut m, "FRAME[RST_STREAM, len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", flags=");
+    push_i64(&mut m, flags as i64);
+    push_lit(&mut m, ", error=");
+    push_i64(&mut m, error);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_SETTINGS {
+    if (flags & FLAG_ACK) != 0 {
+      push_lit(&mut m, "FRAME[SETTINGS, ack=1]");
+    } else {
+      push_lit(&mut m, "FRAME[SETTINGS, len=");
+      push_i64(&mut m, len);
+      push_lit(&mut m, "]");
+    }
+  } else if kind == FRAME_PUSH_PROMISE {
+    push_lit(&mut m, "FRAME[PUSH_PROMISE, len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", hend=");
+    push_i64(&mut m, ((flags & FLAG_END_HEADERS) / FLAG_END_HEADERS) as i64);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_PING {
+    push_lit(&mut m, "FRAME[PING, len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", ack=");
+    push_i64(&mut m, (flags & FLAG_ACK) as i64);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_GOAWAY {
+    let mut last = 0i64;
+    let mut error = 0i64;
+    if payload.len() >= 8 {
+      last = read_u32(payload, 0) % 2147483648i64;
+      error = read_u32(payload, 4);
+    }
+    // curl shows up to 127 bytes of the debug data.
+    let mut reason = Vec<u8>::new();
+    if payload.len() > 8 {
+      let mut end = payload.len();
+      if end > 135 {
+        end = 135;
+      }
+      reason = range_of(payload, 8, end);
+    }
+    push_lit(&mut m, "FRAME[GOAWAY, error=");
+    push_i64(&mut m, error);
+    push_lit(&mut m, ", reason='");
+    append(&mut m, &reason);
+    push_lit(&mut m, "', last_stream=");
+    push_i64(&mut m, last);
+    push_lit(&mut m, "]");
+  } else if kind == FRAME_WINDOW_UPDATE {
+    let mut incr = 0i64;
+    if payload.len() >= 4 {
+      incr = read_u32(payload, 0) % 2147483648i64;
+    }
+    push_lit(&mut m, "FRAME[WINDOW_UPDATE, incr=");
+    push_i64(&mut m, incr);
+    push_lit(&mut m, "]");
+  } else {
+    push_lit(&mut m, "FRAME[");
+    push_i64(&mut m, kind as i64);
+    push_lit(&mut m, ", len=");
+    push_i64(&mut m, len);
+    push_lit(&mut m, ", flags=");
+    push_i64(&mut m, flags as i64);
+    push_lit(&mut m, "]");
+  }
+  c.trc(TRC_HTTP2, &m);
+}
+
+/// The stream of the request ended: curl's trace says that it closed, once.
+fn stream_ended(h : &mut H2, c : &Conn) -> void {
+  if !h.end_stream {
+    let mut m = lit("[");
+    push_i64(&mut m, h.stream as i64);
+    push_lit(&mut m, "] CLOSED");
+    c.trc(TRC_HTTP2, &m);
+  }
+  h.end_stream = true;
+}
+
 /// Open the stream of the next request. On a new connection, send the client preface, the
 /// SETTINGS of securl and a larger window on the connection first.
 pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
   if !h.started {
+    c.trc(TRC_HTTP2, &lit("[0] created h2 session"));
     let _s = send_preface(c)?;
     h.started = true;
   }
@@ -402,7 +538,23 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
         }
         h.peer_max_frame = value as i32;
       }
+      if id == 2 {
+        h.peer_push = value != 0i64;
+      }
+      if id == 3 {
+        h.peer_max_streams = value;
+      }
       i = i + 6;
+    }
+    if c.traces(TRC_HTTP2) {
+      let mut streams = lit("[0] MAX_CONCURRENT_STREAMS: ");
+      push_i64(&mut streams, h.peer_max_streams);
+      c.trc(TRC_HTTP2, &streams);
+      if h.peer_push {
+        c.trc(TRC_HTTP2, &lit("[0] ENABLE_PUSH: TRUE"));
+      } else {
+        c.trc(TRC_HTTP2, &lit("[0] ENABLE_PUSH: false"));
+      }
     }
     let _a = write_frame(c, FRAME_SETTINGS, FLAG_ACK, 0, &Vec<u8>::new())?;
     return Result<i32, Failure>::Ok(0);
@@ -458,7 +610,7 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
       h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
     }
     // The stream is over, and the connection stays for the next request.
-    h.end_stream = true;
+    stream_ended(h, c);
     h.sent_end = true;
     let mut m = stream_text(h.stream, " reset by server (error 0x");
     append(&mut m, &hex_of(code));
@@ -734,9 +886,31 @@ pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
     if f.kind == FRAME_HEADERS && f.stream == h.stream {
       let fields = read_header_block(h, c, &f)?;
       if (f.flags & FLAG_END_STREAM) != 0 {
-        h.end_stream = true;
+        stream_ended(h, c);
       }
       let mut head = head_of(&fields, h.stream)?;
+      if c.traces(TRC_HTTP2) {
+        let mut m = lit("[");
+        push_i64(&mut m, h.stream as i64);
+        push_lit(&mut m, "] status: HTTP/2 ");
+        if head.status < 100 {
+          push_lit(&mut m, "0");
+        }
+        push_i64(&mut m, head.status as i64);
+        c.trc(TRC_HTTP2, &m);
+        // Then each field that is no pseudo-header, as nghttp2 gives them to curl.
+        for field in fields.iter() {
+          if field.name.len() > 0 && field.name.get(0) != 58u8 {
+            let mut line = lit("[");
+            push_i64(&mut line, h.stream as i64);
+            push_lit(&mut line, "] header: ");
+            append(&mut line, &field.name);
+            push_lit(&mut line, ": ");
+            append(&mut line, &field.value);
+            c.trc(TRC_HTTP2, &line);
+          }
+        }
+      }
       if h.too_many_continuations {
         // nghttp2 stops the connection, and libcurl fails with the first message that came.
         let mut reason = lit("nghttp2 recv error -905: Too many CONTINUATION frames ");
@@ -879,7 +1053,7 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
         start = 1;
       }
       if (f.flags & FLAG_END_STREAM) != 0 {
-        h.end_stream = true;
+        stream_ended(h, c);
       }
       let _u = update_windows(h, c, f.payload.len() as i64)?;
       if end > start {
@@ -899,7 +1073,7 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
       if (f.flags & FLAG_END_STREAM) == 0 {
         return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: trailers without END_STREAM"));
       }
-      h.end_stream = true;
+      stream_ended(h, c);
       continue;
     }
     let _c = handle_control(h, c, &f)?;
@@ -935,14 +1109,14 @@ pub fn h2_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failur
       push_u32(&mut reset, ERR_STREAM_CLOSED);
       let _r = write_frame(c, FRAME_RST_STREAM, 0, h.stream, &reset)?;
       let _w = conn_window(h, c, f.payload.len() as i64)?;
-      h.end_stream = true;
+      stream_ended(h, c);
       h.sent_end = true;
       return Result<Vec<u8>, Failure>::Ok(m);
     }
     if f.kind == FRAME_HEADERS && f.stream == h.stream {
       let _fields = read_header_block(h, c, &f)?;
       if (f.flags & FLAG_END_STREAM) != 0 {
-        h.end_stream = true;
+        stream_ended(h, c);
       }
       continue;
     }

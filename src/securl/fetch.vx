@@ -850,6 +850,7 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
 fn write_body(c : &mut Conn, out : &mut Output, console : &mut Console, part : &Vec<u8>,
 info : &mut TransferInfo) -> Result<i32, Failure> {
   dump_taken(c, console, false);
+  trace_write(console, 1, part.len());
   let before = out.raw_in;
   match out.write(console, part) {
     Result<i32, Failure>::Ok(_n) => {
@@ -863,6 +864,24 @@ info : &mut TransferInfo) -> Result<i32, Failure> {
       return Result<i32, Failure>::Err(f);
     }
   }
+}
+
+/// curl's trace of a write to the output, `client_write(type=T, len=N) -> 0`, with libcurl's
+/// type bits in hex: 1 the body, 4 a header, 8 the status line.
+fn trace_write(console : &mut Console, kind : i32, len : i32) -> void {
+  if !console.traces(TRC_WRITE) {
+    return;
+  }
+  let mut m = lit("client_write(type=");
+  if kind < 10 {
+    m.push(48u8 + (kind as u8));
+  } else {
+    m.push(87u8 + (kind as u8));
+  }
+  push_lit(&mut m, ", len=");
+  push_i64(&mut m, len as i64);
+  push_lit(&mut m, ") -> 0");
+  console.trc(TRC_WRITE, &m);
 }
 
 /// The bytes of the body that the reads of `c` gave out, with their chunks, for the dump of
@@ -1586,6 +1605,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       verbose_info(console, &lit("setting size while ignoring"));
     }
     console.header_in(&head_end);
+    trace_write(console, 4, head_end.len());
   }
   // `-z`: as libcurl's `http_firstwrite`, the body of a final response whose Last-Modified
   // does not meet the condition does not come, and the response counts as a 304. Not when a
@@ -1999,6 +2019,12 @@ fn verbose_head(console : &mut Console, raw : &Vec<u8>, notes : &HeadNotes) -> v
       k = k + 1;
     }
     console.header_in(lines.get_ref(i));
+    // libcurl writes the status line with its type bit, and the other lines as headers.
+    if i == 0 {
+      trace_write(console, 12, lines.get_ref(i).len());
+    } else {
+      trace_write(console, 4, lines.get_ref(i).len());
+    }
     i = i + 1;
   }
   let mut k = 0;
@@ -2197,6 +2223,15 @@ fn connect_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url
 address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline : Instant,
 auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
 looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+  // curl's trace: for HTTPS, its filter that picks the HTTP version starts first.
+  if secure {
+    console.trc(TRC_HTTPS_CONNECT, &lit("connect, init"));
+    if !cfg.no_h2 && !cfg.http10 {
+      console.trc(TRC_HTTPS_CONNECT, &lit("1st attempt uses h2 from wanted versions"));
+    } else {
+      console.trc(TRC_HTTPS_CONNECT, &lit("1st attempt uses h1 from wanted versions"));
+    }
+  }
   let mut c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info,
     console, looked_up, sessions)?;
   if tunnel {
@@ -2209,9 +2244,11 @@ looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions) -> Result<Conn, Fail
     }
   }
   if cfg.haproxy_protocol || cfg.has_haproxy_clientip {
+    console.trc(TRC_SETUP, &lit("added HAPROXY filter"));
     let _sent = c.send(&haproxy_line(cfg, &c))?;
   }
   if secure {
+    console.trc(TRC_SETUP, &lit("added SSL filter for origin"));
     // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no. As libcurl,
     // `--pinnedpubkey` and the client certificate are only for the first origin of the
     // transfer.
@@ -2239,10 +2276,38 @@ looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions) -> Result<Conn, Fail
     }
     info.time_appconnect = info.time_appconnect + request_us(info);
   }
+  trace_protocol(&c, cfg, secure, proxy.used && is_http_proxy(proxy.kind) && !tunnel,
+    proxy.used && proxy.kind == PROXY_HTTPS, console);
   if cfg.verbose {
     verbose_info(console, &established(cfg, u, proxy, &c)?);
   }
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// curl's trace once a new connection is up: the setup asks for the protocol that ALPN chose,
+/// which the TLS connection on top answers, to the server or else to an HTTPS proxy, and picks
+/// HTTP/2 or HTTP/1, as `send_request` does. For HTTPS, the filter that picked the HTTP version
+/// is done.
+fn trace_protocol(c : &Conn, cfg : &Config, secure : bool, via_proxy : bool, https_proxy : bool,
+console : &mut Console) -> void {
+  console.trc(TRC_SETUP, &lit("query ALPN"));
+  if secure {
+    console.trc(TRC_SSL, &alpn_answer(c));
+  } else if https_proxy {
+    console.trc(TRC_SSL_PROXY, &alpn_answer(c));
+  }
+  if c.is_h2() {
+    console.trc(TRC_SETUP, &lit("adding HTTP/2 filter"));
+    console.trc(TRC_SETUP, &lit("using HTTP/2 (via ALPN)"));
+  } else if cfg.h2_prior_knowledge && !secure && !via_proxy {
+    console.trc(TRC_SETUP, &lit("adding HTTP/2 filter"));
+    console.trc(TRC_SETUP, &lit("using HTTP/2 (over clean TCP)"));
+  } else {
+    console.trc(TRC_SETUP, &lit("using HTTP/1.x"));
+  }
+  if secure {
+    console.trc(TRC_HTTPS_CONNECT, &lit("connect -> 0, done=1"));
+  }
 }
 
 /// Start TLS on `c` with `host`, as `config` says. With `-v`, curl's lines around the
@@ -2303,7 +2368,7 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
     console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
   }
   let trace = console.tls_trace();
-  let started = c.start_tls(config, host, host_is_ip, offer_h2, &trace, &resume);
+  let started = c.start_tls(config, host, host_is_ip, offer_h2, &trace, &resume, proxy);
   if verbose {
     console.show_tls();
     console.tls_anchors(Vec<u8>::new(), Vec<Vec<u8>>::new());
@@ -2473,12 +2538,23 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessio
       host : clone_bytes(&proxy.url.host),
       port : proxy.url.port
     };
+    console.trc(TRC_SETUP, &lit_then("added SOCKS filter to ", &host_port(&to_proxy.host,
+      to_proxy.port)));
     let request = socks_request_to(network, cfg, to_proxy, proxy.pre_kind, &proxy.pre_url,
       &proxy.pre_credential, console, looked_up)?;
     let _pre = socks_connect(&mut c, &request)?;
     if cfg.verbose {
       verbose_info(console, &socks_opened(&c, &request));
     }
+  }
+  // curl's trace of the filters that its setup adds for an HTTP proxy, once the socket is up.
+  if tunnel {
+    if proxy.kind == PROXY_HTTPS {
+      console.trc(TRC_SETUP, &lit("added SSL filter for HTTP proxy"));
+    }
+    console.trc(TRC_SETUP, &lit("added HTTP proxy tunnel filter"));
+  } else if proxy.used && proxy.kind == PROXY_HTTPS {
+    console.trc(TRC_SETUP, &lit("added SSL filter for origin"));
   }
   // An HTTPS proxy speaks TLS, with ALPN for HTTP/1.1 only, as curl does without
   // `--proxy-http2`.
@@ -2493,6 +2569,16 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessio
   // A SOCKS proxy connects to the server. HTTPS through an HTTP proxy goes through a CONNECT
   // tunnel, and so does HTTP with `-p` or `--connect-to`.
   if proxy.used && is_socks(proxy.kind) {
+    if console.traces(TRC_SETUP) {
+      let mut to = host_port(&u.host, u.port);
+      match via_target(cfg, u)? {
+        Option<Target>::Some(t) => {
+          to = host_port(&t.host, t.port);
+        },
+        Option<Target>::None() => {}
+      }
+      console.trc(TRC_SETUP, &lit_then("added SOCKS filter to ", &to));
+    }
     let request = socks_request(network, cfg, u, proxy, console, looked_up)?;
     let _socks = socks_connect(&mut c, &request)?;
     if cfg.verbose {
@@ -2535,6 +2621,30 @@ fn socks_opened(c : &Conn, req : &SocksRequest) -> Vec<u8> {
 fn open_peer(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy, address : &Vec<u8>,
 tunnel : bool, deadline : Instant, info : &mut TransferInfo, console : &mut Console,
 looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
+  // curl's trace: the first place that the connect goes to, before its lookup.
+  if console.traces(TRC_SETUP) {
+    let mut m = lit("happy eyeballing to origin ");
+    if tunnel {
+      m = lit("happy eyeballing to proxy ");
+    }
+    let mut path = Vec<u8>::new();
+    if cfg.has_unix_socket {
+      path = clone_bytes(&cfg.unix_socket);
+    } else if proxy.has_pre && proxy.pre_unix_path.len() > 0 {
+      path = clone_bytes(&proxy.pre_unix_path);
+    } else if proxy.unix_path.len() > 0 {
+      path = clone_bytes(&proxy.unix_path);
+    }
+    if path.len() > 0 {
+      append(&mut m, &path);
+      push_lit(&mut m, ":0");
+    } else {
+      append(&mut m, &address_ip(address));
+      push_lit(&mut m, ":");
+      append(&mut m, &address_port(address));
+    }
+    console.trc(TRC_SETUP, &m);
+  }
   if cfg.has_unix_socket {
     let mut label = host_port_text(&u.host, u.port);
     push_lit(&mut label, " over unix://");
@@ -2623,9 +2733,11 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
     }
     match opened {
       Result<Conn, Failure>::Ok(c) => {
-        info.remote_address = clone_bytes(&c.remote_address);
-        info.local_address = clone_bytes(&c.local_address);
-        return Result<Conn, Failure>::Ok(c);
+        let mut conn = c;
+        info.remote_address = clone_bytes(&conn.remote_address);
+        info.local_address = clone_bytes(&conn.local_address);
+        trace_connected(&mut conn, console);
+        return Result<Conn, Failure>::Ok(conn);
       },
       Result<Conn, Failure>::Err(f) => {
         if f.code != COULDNT_CONNECT {
@@ -3078,7 +3190,33 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
   c.remote_address = clone_bytes(&shown);
   info.remote_address = shown;
   info.local_address = Vec<u8>::new();
+  trace_connected(&mut c, console);
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// The connection `c` opened: its lines of curl's trace go with those of the run from now on,
+/// and the part of its socket, TCP or UNIX, says that it opened, as curl's socket filter does.
+fn trace_connected(c : &mut Conn, console : &mut Console) -> void {
+  c.set_trace(console.tls_trace());
+  let part = c.socket_part();
+  if !console.traces(part) {
+    return;
+  }
+  let mut opened = lit("cf_socket_open() -> 0, fd=");
+  push_i64(&mut opened, c.fd() as i64);
+  console.trc(part, &opened);
+  let mut local = lit("local address ");
+  if part == TRC_UNIX {
+    push_lit(&mut local, " port 0");
+  } else {
+    append(&mut local, &address_ip(&c.local_address));
+    push_lit(&mut local, " port ");
+    append(&mut local, &address_port(&c.local_address));
+  }
+  console.trc(part, &local);
+  let mut connected = lit("connected on fd=");
+  push_i64(&mut connected, c.fd() as i64);
+  console.trc(part, &connected);
 }
 
 /// A connection for a request with `key`: an open one from the pool, or else a new one.
@@ -3279,7 +3417,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
         info.size_upload = h2.body_sent;
       }
       console.data_out(first_send(info.size_upload, request.len(), false));
-      dump_sent(console, body, 0, info.size_upload as i32);
+      dump_sent(console, body, 0, info.size_upload as i32, 65536);
     }
     if cfg.verbose && h2.sent_end {
       verbose_info(console, &sent_off(info.size_upload));
@@ -3348,9 +3486,9 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
       }
       info.size_upload = went.sent as i64;
       if chunked_upload {
-        dump_sent(console, &chunks, first, went.sent);
+        dump_sent(console, &chunks, first, went.sent, first_room(request.len()));
       } else {
-        dump_sent(console, body, first, went.sent);
+        dump_sent(console, body, first, went.sent, first_room(request.len()));
       }
       if went.stopped {
         req_info.stopped_body = true;
@@ -3482,11 +3620,12 @@ failed : &mut Option<Failure>) -> Result<i32, Failure> {
   return Result<i32, Failure>::Ok(at);
 }
 
-/// The body bytes of a request that went, `payload` up to `sent`, for the dump of `--trace`:
-/// the first `first` bytes, which went with the head, and then pieces of 64 KiB as `send_rest`
-/// sends them.
-fn dump_sent(console : &mut Console, payload : &Vec<u8>, first : i32, sent : i32) -> void {
-  if !console.dumps() {
+/// The body bytes of a request that went, `payload` up to `sent`, for the dump of `--trace`
+/// and the `read` part of curl's trace: the first `first` bytes, which went with the head from
+/// a buffer with room for `room`, and then pieces of 64 KiB as `send_rest` sends them.
+fn dump_sent(console : &mut Console, payload : &Vec<u8>, first : i32, sent : i32, room : i32)
+-> void {
+  if !console.dumps() && !console.traces(TRC_READ) {
     return;
   }
   let mut at = 0;
@@ -3495,6 +3634,7 @@ fn dump_sent(console : &mut Console, payload : &Vec<u8>, first : i32, sent : i32
     if end > sent {
       end = sent;
     }
+    trace_read(console, room, end, end == payload.len());
     console.dump_out(&range_of(payload, 0, end));
     at = first;
   }
@@ -3503,9 +3643,51 @@ fn dump_sent(console : &mut Console, payload : &Vec<u8>, first : i32, sent : i32
     if end > sent {
       end = sent;
     }
+    trace_read(console, 65536, end - at, end == payload.len());
     console.dump_out(&range_of(payload, at, end));
     at = end;
   }
+}
+
+/// The room for the body in libcurl's first write of a request, after its head of `head`
+/// bytes, as `first_send` takes it.
+fn first_room(head : i32) -> i32 {
+  if head < 65536 {
+    return 65536 - head;
+  }
+  return 65536;
+}
+
+/// curl's trace of a read of the body of the request: `client_read(len=ROOM) -> 0, nread=N,
+/// eos=E`, where `eos` says that the body ends with it.
+fn trace_read(console : &mut Console, room : i32, n : i32, eos : bool) -> void {
+  if !console.traces(TRC_READ) {
+    return;
+  }
+  let mut m = lit("client_read(len=");
+  push_i64(&mut m, room as i64);
+  push_lit(&mut m, ") -> 0, nread=");
+  push_i64(&mut m, n as i64);
+  if eos {
+    push_lit(&mut m, ", eos=1");
+  } else {
+    push_lit(&mut m, ", eos=0");
+  }
+  console.trc(TRC_READ, &m);
+}
+
+/// curl's trace of the answer of its TLS filter to a query of ALPN: the protocol, or `(nil)`,
+/// as C's printf writes a null string.
+fn alpn_answer(c : &Conn) -> Vec<u8> {
+  let mut m = lit("query ALPN: returning '");
+  let alpn = c.alpn();
+  if alpn.len() > 0 {
+    append(&mut m, &alpn);
+  } else {
+    push_lit(&mut m, "(nil)");
+  }
+  push_lit(&mut m, "'");
+  return m;
 }
 
 /// curl's line of `-v` when a response stopped the body after `sent` bytes of it.
@@ -3921,6 +4103,12 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     Option<Target>::None() => {}
   }
   let proxy_allowed = may_send(&proxy.credential, &proxy.url);
+  console.trc(TRC_HTTP_PROXY, &lit("CONNECT"));
+  // curl's proxy filter asks the TLS connection to an HTTPS proxy what ALPN chose.
+  if proxy.kind == PROXY_HTTPS {
+    console.trc(TRC_SSL_PROXY, &lit("query ALPN"));
+    console.trc(TRC_SSL_PROXY, &alpn_answer(c));
+  }
   if cfg.verbose {
     // The protocol for the CONNECT: what ALPN chose with an HTTPS proxy, or HTTP/1.
     let alpn = c.alpn();
@@ -3933,6 +4121,14 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
       verbose_info(console, &lit("CONNECT: no ALPN negotiated"));
     }
   }
+  // curl's trace of its proxy filters: the one for HTTP/1 and the states of its tunnel.
+  if cfg.proxy10 && proxy.kind == PROXY_HTTP {
+    console.trc(TRC_HTTP_PROXY, &lit("installing subfilter for HTTP/1.0"));
+  } else {
+    console.trc(TRC_HTTP_PROXY, &lit("installing subfilter for HTTP/1.1"));
+  }
+  console.trc(TRC_H1_PROXY, &lit("connect"));
+  console.trc(TRC_H1_PROXY, &lit("CONNECT start"));
   loop {
     // Digest signs the method and the target of the CONNECT.
     let header = output_auth(&mut auth.proxy, &mut auth.proxy_digest, &proxy.credential,
@@ -3944,19 +4140,33 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
       show_note(console, &auth_note(&header, true));
       verbose_info(console, &lit_then("Establishing HTTP proxy tunnel to ", &target));
     }
+    console.trc(TRC_H1_PROXY, &lit("new tunnel state 'connect'"));
+    console.trc(TRC_H1_PROXY, &lit("CONNECT send"));
     let _sent = c.send(&request)?;
     if cfg.verbose {
       console.header_out(&request);
     }
+    console.trc(TRC_H1_PROXY, &lit("new tunnel state 'receive'"));
+    console.trc(TRC_H1_PROXY, &lit("CONNECT receive"));
     // A reply that is no HTTP/1 status line is curl's "Invalid response header" (test 750). As
     // libcurl's CONNECT, a Transfer-Encoding only says whether the body is chunked: the head is
     // read as with `--raw`.
     let head = read_head(c, true, false, &mut info.size_header_total, 0i64,
       fail_lit(WEIRD_SERVER_REPLY, "Invalid response header"), false)?;
     if cfg.verbose {
-      console.header_in(&head.raw);
+      // curl's trace names the status after the status line.
+      let mut first_end = find_byte(&head.raw, 10u8, 0) + 1;
+      if first_end <= 0 {
+        first_end = head.raw.len();
+      }
+      console.header_in(&range_of(&head.raw, 0, first_end));
+      let mut status = lit("CONNECT HTTP status ");
+      push_i64(&mut status, head.status as i64);
+      console.trc(TRC_H1_PROXY, &status);
+      console.header_in(&range_of(&head.raw, first_end, head.raw.len()));
     }
     if head.error_code != 0 {
+      console.trc(TRC_H1_PROXY, &lit("new tunnel state 'failed'"));
       return Result<bool, Failure>::Err(fail_with(head.error_code, clone_bytes(&head.error)));
     }
     if cfg.verbose && head.status >= 200 && head.status < 300 {
@@ -3980,6 +4190,8 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
         }
       }
     }
+    console.trc(TRC_H1_PROXY, &lit("new tunnel state 'response'"));
+    console.trc(TRC_H1_PROXY, &lit("CONNECT response"));
     info.size_header = info.size_header + (head.raw.len() as i64);
     info.http_connect = head.status;
     if !cfg.suppress_connect_headers {
@@ -4018,6 +4230,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     }
     if head.status / 100 == 2 {
       // A 2xx reply to CONNECT has no body.
+      console.trc(TRC_H1_PROXY, &lit("new tunnel state 'established'"));
       if cfg.verbose {
         verbose_info(console, &lit("CONNECT phase completed for HTTP proxy"));
         let mut m = lit("CONNECT tunnel established, response ");
@@ -4027,6 +4240,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
       return Result<bool, Failure>::Ok(true);
     }
     if !auth_act(head.status, false, proxy_allowed, auth, false, false) {
+      console.trc(TRC_H1_PROXY, &lit("new tunnel state 'failed'"));
       let mut m = lit("CONNECT tunnel failed, response ");
       push_u64(&mut m, head.status as u64);
       return Result<bool, Failure>::Err(fail_with(COULDNT_CONNECT, m));

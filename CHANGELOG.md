@@ -142,6 +142,9 @@
   and `-v` and `--trace` override each other with a warning.
 - **Fixed:** `-v` showed the trailers of a chunked HTTP/1 body. As in libcurl, only those of
   HTTP/2 show.
+- **Trace parts:** `--trace-config NAME`, `-vv`, `-vvv` and `-vvvv` turn on curl's trace lines
+  of the connection setup, TCP and Unix sockets, TLS, HTTP/2 frames, proxies, SOCKS and the
+  reads and writes of the bodies, as `* [SSL] ossl_connect, step2`, in curl's words.
 - **Missing files:** a file of `--cacert`, `--proxy-cacert`, `--netrc-file`, `--crlfile` or
   `--proxy-crlfile` that does not exist, or an empty name, now fails where the command line
   or a config file names it, as in curl, and without its own line after `-s`.

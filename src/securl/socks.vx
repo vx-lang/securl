@@ -12,6 +12,7 @@ import core::option;
 import core::result;
 import std::vec;
 import sys::text;
+import sys::tls;
 import securl::address;
 import securl::auth;
 import securl::bytes;
@@ -126,7 +127,35 @@ pub fn socks_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure>
   return socks5_connect(c, req);
 }
 
+/// `host:port`, for curl's SOCKS trace.
+fn socks_target(host : &Vec<u8>, port : i32) -> Vec<u8> {
+  let mut m = clone_bytes(host);
+  push_lit(&mut m, ":");
+  push_u64(&mut m, port as u64);
+  return m;
+}
+
+/// The text of the IPv4 address of 4 bytes `a`.
+fn ipv4_text(a : &Vec<u8>) -> Vec<u8> {
+  let mut m = Vec<u8>::new();
+  let mut i = 0;
+  while i < 4 {
+    if i > 0 {
+      push_lit(&mut m, ".");
+    }
+    push_u64(&mut m, a.get(i) as u64);
+    i = i + 1;
+  }
+  return m;
+}
+
 fn socks4_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
+  let mut start = lit("SOCKS4 connecting to ");
+  if req.kind == PROXY_SOCKS4A {
+    start = lit("SOCKS4a connecting to ");
+  }
+  append(&mut start, &socks_target(&req.host, req.port));
+  c.trc(TRC_SOCKS, &start);
   let mut out = Vec<u8>::new();
   out.push(4u8);
   out.push(1u8);
@@ -155,6 +184,10 @@ fn socks4_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
       if !found && a.len() == 4 {
         append(&mut out, a);
         found = true;
+        let mut m = lit("SOCKS4 connect to IPv4 ");
+        append(&mut m, &ipv4_text(a));
+        push_lit(&mut m, " (locally resolved)");
+        c.trc(TRC_SOCKS, &m);
       }
     }
     if !found {
@@ -174,6 +207,11 @@ fn socks4_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
   }
   let code = reply.get(1);
   if code == 90u8 {
+    if req.kind == PROXY_SOCKS4A {
+      c.trc(TRC_SOCKS, &lit("SOCKS4a request granted."));
+    } else {
+      c.trc(TRC_SOCKS, &lit("SOCKS4 request granted."));
+    }
     return Result<i32, Failure>::Ok(0);
   }
   let mut m = lit("[SOCKS] cannot complete SOCKS4 connection to ");
@@ -206,6 +244,7 @@ fn socks4_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
 }
 
 fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
+  c.trc(TRC_SOCKS, &lit_then("SOCKS5: connecting to ", &socks_target(&req.host, req.port)));
   let remote = req.kind == PROXY_SOCKS5H;
   // RFC 1928 gives a host name at most 255 bytes.
   if remote && req.host.len() > 255 {
@@ -275,6 +314,9 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
         }
       }
     }
+    let mut m = lit_then("SOCKS5 connect to ", &socks_target(&req.host, req.port));
+    push_lit(&mut m, " (remotely resolved)");
+    c.trc(TRC_SOCKS, &m);
   } else {
     if req.lookup_failed {
       return Result<i32, Failure>::Err(lookup_failure(req));
@@ -297,11 +339,20 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
       push_lit(&mut m, "\" for SOCKS5 connect.");
       return Result<i32, Failure>::Err(socks_fail(m));
     }
+    let mut m = lit("SOCKS5 connect to ");
     if chosen_address.len() == 4 {
       out.push(1u8);
+      append(&mut m, &ipv4_text(&chosen_address));
     } else {
       out.push(4u8);
+      push_lit(&mut m, "[");
+      append(&mut m, &ipv6_text(&chosen_address));
+      push_lit(&mut m, "]");
     }
+    push_lit(&mut m, ":");
+    push_u64(&mut m, req.port as u64);
+    push_lit(&mut m, " (locally resolved)");
+    c.trc(TRC_SOCKS, &m);
     append(&mut out, &chosen_address);
   }
   push_port(&mut out, req.port);
@@ -336,6 +387,7 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
     }
   }
   let _bound = read_exact(c, rest)?;
+  c.trc(TRC_SOCKS, &lit("SOCKS5 request granted."));
   return Result<i32, Failure>::Ok(0);
 }
 

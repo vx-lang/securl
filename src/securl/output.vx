@@ -180,11 +180,14 @@ impl Console {
   }
 
   /// The trace of the run starts, before its first transfer: `kind` as `Config.trace_type`,
-  /// to standard output with `to_stdout`, and with the times of `--trace-time` with `time`.
-  /// Only `--trace` and `--trace-ascii` dump; `-v` writes its lines.
-  pub fn start_trace(self : &mut Console, kind : i32, to_stdout : bool, time : bool) -> void {
+  /// to standard output with `to_stdout`, with the times of `--trace-time` with `time`, and
+  /// the lines of the parts `parts` of curl's trace, as TRC_ bits. Only `--trace` and
+  /// `--trace-ascii` dump; `-v` writes its lines.
+  pub fn start_trace(self : &mut Console, kind : i32, to_stdout : bool, time : bool, parts : i64)
+  -> void {
     self.trace_started = true;
     self.trace_time = time;
+    self.tls.set_parts(parts);
     if kind == DUMP_ASCII || kind == DUMP_BIN {
       self.dump_type = kind;
       self.trace_stdout = to_stdout;
@@ -312,6 +315,30 @@ impl Console {
     self.info_line(text);
   }
 
+  /// A line of the part `part` of curl's trace, as `* [NAME] text`, when the part is on.
+  pub fn trc(self : &mut Console, part : i64, text : &Vec<u8>) -> void {
+    if self.tls.wants(part) {
+      self.tls.note(part, text);
+      self.show_tls();
+    }
+  }
+
+  /// Whether the part `part` of curl's trace writes its lines.
+  pub fn traces(self : &Console, part : i64) -> bool {
+    return self.tls.wants(part);
+  }
+
+  /// At the end of the run: the lines of curl's trace parts that came after the last line of
+  /// `-v`. TLS messages after it, as of a connection that closes, do not show, as before.
+  pub fn flush_trace(self : &mut Console) -> void {
+    let messages = self.tls.take();
+    for m in messages.iter() {
+      if m.content_type == TRACE_LINE {
+        self.info_line(&m.bytes);
+      }
+    }
+  }
+
   /// The head of a request that went, or of the CONNECT of a tunnel: `> ` before each line of
   /// `-v`, or one dump.
   pub fn header_out(self : &mut Console, bytes : &Vec<u8>) -> void {
@@ -424,6 +451,11 @@ impl Console {
     let messages = self.tls.take();
     let mut due = false;
     for m in messages.iter() {
+      if m.content_type == TRACE_LINE {
+        // A line of a part of curl's trace.
+        self.info_line(&m.bytes);
+        continue;
+      }
       if due && !m.outgoing {
         self.show_anchors();
         due = false;

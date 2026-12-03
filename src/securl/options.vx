@@ -8,6 +8,7 @@ import core::option;
 import core::result;
 import std::vec;
 import sys::text;
+import sys::tls;
 import securl::auth;
 import securl::bytes;
 import securl::date;
@@ -185,9 +186,11 @@ struct Config {
   // libcurl's own. securl has no GSS-API, so its user name and password stay the only way.
   socks5_auth : i32,
   // `--trace-ids`: each line of `-v` starts with the ids of its transfer and its connection.
-  // `--trace-time`: each line starts with the local time. Global options.
+  // `--trace-time`: each line starts with the local time. `trace_parts`: the parts of curl's
+  // trace of `--trace-config`, `-vv` and on, as TRC_ bits. Global options.
   trace_ids : bool,
   trace_time : bool,
+  trace_parts : i64,
   // `--ciphers`, `--tls13-ciphers`, `--curves` and `--sigalgs`: the lists that OpenSSL gets,
   // or empty.
   ciphers : Vec<u8>,
@@ -495,6 +498,7 @@ pub fn default_config() -> Config {
     socks5_auth : 0,
     trace_ids : false,
     trace_time : false,
+    trace_parts : 0i64,
     ciphers : Vec<u8>::new(),
     tls13_ciphers : Vec<u8>::new(),
     curves : Vec<u8>::new(),
@@ -623,6 +627,29 @@ const TRACE_NONE : i32 = 0;
 const TRACE_PLAIN : i32 = 1;
 const TRACE_ASCII : i32 = 2;
 const TRACE_BIN : i32 = 3;
+
+/// The TRC_ bits of the part or the group of libcurl's trace named `name`, in any case, as
+/// `--trace-config` names them, or 0 for a part that securl does not have.
+fn trace_parts_named(name : &Vec<u8>) -> i64 {
+  if eq_lit_nocase(name, "all") { return TRC_ALL; }
+  if eq_lit_nocase(name, "protocol") { return TRC_PROTOCOL; }
+  if eq_lit_nocase(name, "network") { return TRC_NETWORK; }
+  if eq_lit_nocase(name, "proxy") { return TRC_PROXY; }
+  if eq_lit_nocase(name, "setup") { return TRC_SETUP; }
+  if eq_lit_nocase(name, "https-connect") { return TRC_HTTPS_CONNECT; }
+  if eq_lit_nocase(name, "http/2") { return TRC_HTTP2; }
+  if eq_lit_nocase(name, "ssl") { return TRC_SSL; }
+  if eq_lit_nocase(name, "ssl-proxy") { return TRC_SSL_PROXY; }
+  if eq_lit_nocase(name, "tcp") { return TRC_TCP; }
+  if eq_lit_nocase(name, "unix") { return TRC_UNIX; }
+  if eq_lit_nocase(name, "h1-proxy") { return TRC_H1_PROXY; }
+  if eq_lit_nocase(name, "http-proxy") { return TRC_HTTP_PROXY; }
+  if eq_lit_nocase(name, "haproxy") { return TRC_HAPROXY; }
+  if eq_lit_nocase(name, "socks") { return TRC_SOCKS; }
+  if eq_lit_nocase(name, "read") { return TRC_READ; }
+  if eq_lit_nocase(name, "write") { return TRC_WRITE; }
+  return 0i64;
+}
 
 // The options securl knows. An option that is in curl but not here is "unknown".
 const OPT_UNKNOWN : i32 = 0;
@@ -2719,6 +2746,8 @@ struct Globals {
   trace_ids : bool,
   trace_time : bool,
   trace_set : bool,
+  // The parts of curl's trace, as `Config.trace_parts`.
+  trace_parts : i64,
 }
 
 /// What an option asks of the caller besides the change to the configuration.
@@ -2791,7 +2820,8 @@ pub fn new_arg_parser() -> ArgParser {
       libcurl : Vec<u8>::new(),
       trace_ids : false,
       trace_time : false,
-      trace_set : false
+      trace_set : false,
+      trace_parts : 0i64
     },
     still_flags : true,
     show_help : false,
@@ -2871,14 +2901,16 @@ impl ArgParser {
   }
 
   /// `-v`, or `--no-verbose` when `enable` is false, as curl's `parse_verbose`. The first `-v`
-  /// of a word turns off the ids and the times of the trace, unless `--trace-config` set them,
-  /// and each `-v` after it in the word shows more: `-vv` the ids and the times, `-vvv` the
-  /// trace of `--trace-ascii`.
+  /// of a word turns off the ids, the times and the parts of the trace, unless `--trace-config`
+  /// set them, and each `-v` after it in the word shows more: `-vv` the ids, the times and the
+  /// `protocol` parts, `-vvv` the trace of `--trace-ascii` and the parts `ssl`, `read` and
+  /// `write`, and `-vvvv` the `network` parts.
   fn verbose_option(self : &mut ArgParser, enable : bool) -> void {
     if !enable {
       self.globals.verbosity = 0;
       self.globals.trace_ids = false;
       self.globals.trace_time = false;
+      self.globals.trace_parts = 0i64;
       self.globals.trace_type = TRACE_NONE;
       return;
     }
@@ -2887,6 +2919,7 @@ impl ArgParser {
       if !self.globals.trace_set {
         self.globals.trace_ids = false;
         self.globals.trace_time = false;
+        self.globals.trace_parts = 0i64;
       }
     }
     if self.globals.verbosity == 0 {
@@ -2900,12 +2933,16 @@ impl ArgParser {
       self.globals.verbosity = 2;
       self.globals.trace_ids = true;
       self.globals.trace_time = true;
+      self.globals.trace_parts = self.globals.trace_parts | TRC_PROTOCOL;
     } else if self.globals.verbosity == 2 {
       self.globals.verbosity = 3;
       self.globals.trace_type = TRACE_ASCII;
-    } else {
+      self.globals.trace_parts = self.globals.trace_parts | TRC_SSL | TRC_READ | TRC_WRITE;
+    } else if self.globals.verbosity == 3 {
       self.globals.verbosity = 4;
+      self.globals.trace_parts = self.globals.trace_parts | TRC_NETWORK;
     }
+    return;
   }
 
   /// `--trace FILE` (`kind` TRACE_BIN) or `--trace-ascii FILE` (TRACE_ASCII).
@@ -3062,8 +3099,9 @@ impl ArgParser {
     }
     if id == OPT_TRACE_CONFIG {
       // As curl's `set_trace_config`: `ids`, `time` and `all`, or with `-` before them, turn the
-      // ids of `--trace-ids` or the times of `--trace-time` on or off. securl has none of the
-      // other parts of libcurl to trace.
+      // ids of `--trace-ids` or the times of `--trace-time` on or off. The other names, and
+      // `all`, turn parts of libcurl's trace on or off; securl ignores those it does not have,
+      // as libcurl ignores a name it does not know.
       self.globals.trace_set = true;
       let mut at = 0;
       while at <= value.len() {
@@ -3083,6 +3121,14 @@ impl ArgParser {
         }
         if eq_lit_nocase(&part, "time") || eq_lit_nocase(&part, "all") {
           self.globals.trace_time = turned_on;
+        }
+        if !eq_lit_nocase(&part, "ids") && !eq_lit_nocase(&part, "time") {
+          let bits = trace_parts_named(&part);
+          if turned_on {
+            self.globals.trace_parts = self.globals.trace_parts | bits;
+          } else {
+            self.globals.trace_parts = self.globals.trace_parts & (TRC_ALL - bits);
+          }
         }
         at = end + 1;
       }
@@ -3412,6 +3458,7 @@ impl ArgParser {
       g.trace = clone_bytes(&self.globals.trace);
       g.trace_type = self.globals.trace_type;
       g.trace_time = self.globals.trace_time;
+      g.trace_parts = self.globals.trace_parts;
       g.fail_early = self.globals.fail_early;
       g.rate_ms = self.globals.rate_ms;
       g.no_progress_meter = self.globals.no_progress_meter;

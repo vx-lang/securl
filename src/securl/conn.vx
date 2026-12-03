@@ -1326,11 +1326,13 @@ impl Conn {
 
   /// Start TLS for the server `host`, and offer HTTP/2 with ALPN when `offer_h2`. A response
   /// must not be half read. When `trace` records, it gets each message of the connection.
-  /// `session`, the DER form of a session, is resumed when it is not empty.
+  /// `session`, the DER form of a session, is resumed when it is not empty. `of_proxy` says
+  /// that `host` is an HTTPS proxy, for curl's trace.
   pub fn start_tls(self : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>) -> Result<i32, Failure> {
+  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
+  -> Result<i32, Failure> {
     assert(self.start == self.end, "start_tls with bytes in the read buffer");
-    match self.stream.start_tls(config, host, host_is_ip, offer_h2, trace, session) {
+    match self.stream.start_tls(config, host, host_is_ip, offer_h2, trace, session, of_proxy) {
       Result<i32, TlsError>::Ok(_v) => {
         return Result<i32, Failure>::Ok(0);
       },
@@ -1469,6 +1471,31 @@ impl Conn {
     }
     self.start = stop;
     return Result<Vec<u8>, Failure>::Ok(out);
+  }
+
+  /// The lines of curl's trace parts of the connection go to `trace` from now on.
+  pub fn set_trace(self : &mut Conn, trace : TlsTrace) -> void {
+    self.stream.set_trace(trace);
+  }
+
+  /// A line of the part `part` of curl's trace, as `[NAME] text`, unless the part is off.
+  pub fn trc(self : &Conn, part : i64, text : &Vec<u8>) -> void {
+    self.stream.trace_note(part, text);
+  }
+
+  /// Whether the part `part` of curl's trace writes its lines.
+  pub fn traces(self : &Conn, part : i64) -> bool {
+    return self.stream.traces(part);
+  }
+
+  /// The file descriptor of the socket, for curl's trace.
+  pub fn fd(self : &Conn) -> i32 {
+    return self.stream.fd();
+  }
+
+  /// The part of curl's trace of the socket: TCP, or UNIX.
+  pub fn socket_part(self : &Conn) -> i64 {
+    return self.stream.socket_part();
   }
 
   /// Whether the reads from now on keep the bytes that they give out, for `taken`. With `whole`,

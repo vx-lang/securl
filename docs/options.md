@@ -21,7 +21,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--ignore-content-length` `--proto-default` `--proto` `--proto-redir` `-4` `-6` `--out-null`
 `--skip-existing` `--clobber`
 `--no-clobber`
-`--rate` `--trace-config` (`ids` and `time`; securl has no other parts to trace) `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
+`--rate` `--trace-config` `--libcurl` `-1` `--tlsv1.0` `--tlsv1.1`
 `--tlsv1.2` `--tlsv1.3` `--tls-max` `--proxy-tlsv1` `--ciphers` `--tls13-ciphers` `--curves`
 `--sigalgs` `--no-alpn` `--no-sessionid` `-#` `--no-progress-meter` `--styled-output`
 `--preproxy` `-Z` `--parallel-max` `--parallel-immediate` `--parallel-max-host` `-R`
@@ -55,8 +55,11 @@ does not have).
   does not load fails before the handshake, with curl's message; curl sends its client hello
   first. Over HTTP/2, a `[N bytes data]` line can come at another place, as securl sends its
   frames at other times than nghttp2. `--trace-ids` puts curl's ids on each line, and
-  `--trace-time` the local time. `--trace` and `--trace-ascii` write curl's dump. `-vv` and
-  `-vvv` lack libcurl's own trace lines, such as `[SETUP]`.
+  `--trace-time` the local time. `--trace` and `--trace-ascii` write curl's dump.
+- **Trace parts:** `--trace-config`, `-vv` and on add curl's `[NAME]` lines of SETUP,
+  HTTPS-CONNECT, HTTP/2, SSL, SSL-PROXY, TCP, UNIX, H1-PROXY, HTTP-PROXY, HAPROXY, SOCKS, READ
+  and WRITE, at the steps securl shares with curl. securl has no MULTI, TIMER, DNS or
+  HAPPY-EYEBALLS steps to trace, and other names change nothing.
 - **Output to a terminal:** as in curl, no meter or bar, no `[N bytes data]` lines in `-v`,
   bold header names and a linked Location with `-i`, and no binary bytes unless `-o -`. curl
   then treats every later transfer as one to the terminal; securl decides for each transfer.

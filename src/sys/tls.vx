@@ -1171,6 +1171,12 @@ struct NetStream {
   // curl's line of `-v` about the OCSP status of the certificate of the last handshake, or
   // empty.
   status_note : Vec<u8>,
+  // The trace of the run, for the lines of curl's parts: `tls_part` (SSL, or SSL-PROXY for an
+  // HTTPS proxy) names those of the outer TLS connection, `plain_part` (TCP or UNIX) those of
+  // the socket.
+  trace : TlsTrace,
+  tls_part : i64,
+  plain_part : i64,
 
   invariant true,
 }
@@ -1262,15 +1268,15 @@ fn setup_error(what : *const i8) -> TlsError {
 impl NetStream {
   /// A plain TCP connection.
   pub fn plain(tcp : TcpStream) -> NetStream {
-    return NetStream::of(Socket::Tcp(tcp));
+    return NetStream::of(Socket::Tcp(tcp), TRC_TCP);
   }
 
   /// A plain connection over a Unix-domain socket, for `--unix-socket`.
   pub fn unix(stream : UnixStream) -> NetStream {
-    return NetStream::of(Socket::Unix(stream));
+    return NetStream::of(Socket::Unix(stream), TRC_UNIX);
   }
 
-  fn of(sock : Socket) -> NetStream {
+  fn of(sock : Socket, plain_part : i64) -> NetStream {
     return NetStream {
       sock : sock,
       ssl : unsafe { 0 as *mut i8 },
@@ -1279,8 +1285,36 @@ impl NetStream {
       inner_out : unsafe { 0 as *mut i8 },
       deadline : Instant::never(),
       alpn_h2 : false,
-      status_note : Vec<u8>::new()
+      status_note : Vec<u8>::new(),
+      trace : TlsTrace::none(),
+      tls_part : TRC_SSL,
+      plain_part : plain_part
     };
+  }
+
+  /// The lines of curl's trace parts of the stream go to `trace` from now on.
+  pub fn set_trace(self : &mut NetStream, trace : TlsTrace) -> void {
+    self.trace = trace;
+  }
+
+  /// A line of the part `part` of curl's trace, as `TlsTrace::note`.
+  pub fn trace_note(self : &NetStream, part : i64, text : &Vec<u8>) -> void {
+    self.trace.note(part, text);
+  }
+
+  /// Whether the part `part` of curl's trace writes its lines.
+  pub fn traces(self : &NetStream, part : i64) -> bool {
+    return self.trace.wants(part);
+  }
+
+  /// The file descriptor of the socket, for the lines of curl's trace.
+  pub fn fd(self : &NetStream) -> i32 {
+    return socket_fd(&self.sock);
+  }
+
+  /// The part of curl's trace of the socket: TCP, or UNIX for a Unix-domain socket.
+  pub fn socket_part(self : &NetStream) -> i64 {
+    return self.plain_part;
   }
 
   /// Make each wait of the stream from now on give up at `at`.
@@ -1316,8 +1350,39 @@ impl NetStream {
   /// TLS already, to an HTTPS proxy, it starts TLS inside that one. When `trace` records, it
   /// gets each message of the connection.
   pub fn start_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>) -> Result<i32, TlsError> {
+  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
+  -> Result<i32, TlsError> {
     assert(is_null(self.inner as *const i8), "start_tls on a stream with TLS inside TLS already");
+    // curl's trace of its TLS filter: SSL, or SSL-PROXY for the connection to an HTTPS proxy.
+    // TLS inside the tunnel of an HTTPS proxy goes to the server.
+    let mut part = TRC_SSL;
+    if !self.is_tls() {
+      self.trace = trace.share();
+      if of_proxy {
+        part = TRC_SSL_PROXY;
+      }
+      self.tls_part = part;
+    }
+    self.trace.note(part, &lit("cf_connect()"));
+    self.trace.note(part, &lit("ossl_connect, step1"));
+    let result = self.begin_tls(config, host, host_is_ip, offer_h2, trace, session, part);
+    match &result {
+      Result<i32, TlsError>::Ok(_v) => {
+        self.trace.note(part, &lit("cf_connect() -> 0, done=1"));
+      },
+      Result<i32, TlsError>::Err(e) => {
+        let mut m = lit("cf_connect() -> ");
+        push_bytes(&mut m, &u64_text(e.code as u64));
+        push_bytes(&mut m, &lit(", done=0"));
+        self.trace.note(part, &m);
+      }
+    }
+    return result;
+  }
+
+  /// `start_tls`, with `part` the part of curl's trace of the handshake.
+  fn begin_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
+  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, part : i64) -> Result<i32, TlsError> {
     if config.has_cert_error {
       return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
         clone_of(&config.cert_error.message)));
@@ -1327,7 +1392,7 @@ impl NetStream {
         clone_of(&config.ca_error)));
     }
     if self.is_tls() {
-      return self.start_inner_tls(config, host, host_is_ip, offer_h2, trace, session);
+      return self.start_inner_tls(config, host, host_is_ip, offer_h2, trace, session, part);
     }
     let ssl = unsafe { SSL_new(config.ctx) };
     if is_null(ssl as *const i8) {
@@ -1343,7 +1408,7 @@ impl NetStream {
     }
     let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
     use_session(ssl, session);
-    return self.handshake(fd, &identity, config);
+    return self.handshake(fd, &identity, config, part);
   }
 
   /// The session of the TLS connection to the server, or with `of_proxy` of the one to an HTTPS
@@ -1357,10 +1422,11 @@ impl NetStream {
 
   /// Run the TLS handshake of `start_tls`. `identity` says that OpenSSL checks the certificate
   /// against the host, unless `-k` turned the check off.
-  fn handshake(self : &mut NetStream, fd : i32, identity : &PeerIdentity, config : &TlsConfig)
-  -> Result<i32, TlsError> {
+  fn handshake(self : &mut NetStream, fd : i32, identity : &PeerIdentity, config : &TlsConfig,
+  part : i64) -> Result<i32, TlsError> {
     let ssl = self.ssl;
     let mut first = true;
+    self.trace.note(part, &lit("ossl_connect, step2"));
     loop {
       let r = unsafe { SSL_connect(ssl) };
       if first {
@@ -1369,12 +1435,15 @@ impl NetStream {
         let _crl = crl_check(config)?;
       }
       if r == 1 {
+        self.trace.note(part, &lit("ossl_connect, step3"));
         let _named = check_peer_name(ssl, identity)?;
         let _status = self.check_status(ssl, config)?;
         self.alpn_h2 = alpn_is_h2(ssl);
+        self.trace.note(part, &lit("ossl_connect, done"));
         return Result<i32, TlsError>::Ok(0);
       }
       let e = unsafe { SSL_get_error(ssl, r) };
+      self.note_connect_error(part, r, e);
       if e == SSL_ERROR_WANT_READ {
         if !wait_for(fd, POLLIN, self.deadline) {
           return Result<i32, TlsError>::Err(timed_out());
@@ -1394,7 +1463,7 @@ impl NetStream {
   /// Start TLS inside the TLS connection to an HTTPS proxy, through its tunnel. The handshake
   /// goes through the memory BIOs.
   fn start_inner_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
-  host_is_ip : bool, offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>)
+  host_is_ip : bool, offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, part : i64)
   -> Result<i32, TlsError> {
     let ssl = unsafe { SSL_new(config.ctx) };
     if is_null(ssl as *const i8) {
@@ -1423,6 +1492,7 @@ impl NetStream {
     let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
     use_session(ssl, session);
     let mut first = true;
+    self.trace.note(part, &lit("ossl_connect, step2"));
     loop {
       let r = unsafe { SSL_connect(ssl) };
       if first {
@@ -1432,12 +1502,15 @@ impl NetStream {
       }
       if r == 1 {
         let _sent = self.flush_inner()?;
+        self.trace.note(part, &lit("ossl_connect, step3"));
         let _named = check_peer_name(ssl, &identity)?;
         let _status = self.check_status(ssl, config)?;
         self.alpn_h2 = alpn_is_h2(ssl);
+        self.trace.note(part, &lit("ossl_connect, done"));
         return Result<i32, TlsError>::Ok(0);
       }
       let e = unsafe { SSL_get_error(ssl, r) };
+      self.note_connect_error(part, r, e);
       if e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE {
         let _sent = self.flush_inner()?;
         if e == SSL_ERROR_WANT_READ && self.fill_inner()? == 0u64 {
@@ -1447,6 +1520,62 @@ impl NetStream {
       }
       return Result<i32, TlsError>::Err(handshake_error(ssl, &identity));
     }
+  }
+
+  /// curl's lines of the trace for an `SSL_connect` that gave `r`, with the error `e`.
+  fn note_connect_error(self : &NetStream, part : i64, r : i32, e : i32) -> void {
+    if !self.trace.wants(part) {
+      return;
+    }
+    let mut m = lit("SSL_connect() -> err=");
+    if r < 0 {
+      push_bytes(&mut m, &lit("-"));
+      push_bytes(&mut m, &u64_text((0 - r) as u64));
+    } else {
+      push_bytes(&mut m, &u64_text(r as u64));
+    }
+    push_bytes(&mut m, &lit(", detail="));
+    push_bytes(&mut m, &u64_text(e as u64));
+    self.trace.note(part, &m);
+    if e == SSL_ERROR_WANT_READ {
+      self.trace.note(part, &lit("SSL_connect() -> want recv"));
+    } else if e == SSL_ERROR_WANT_WRITE {
+      self.trace.note(part, &lit("SSL_connect() -> want send"));
+    }
+    return;
+  }
+
+  /// curl's line of the trace for a read or a write of `len` bytes: `name(len=N) -> CODE, N`,
+  /// and for TLS whether bytes were read, as curl's `in_pending`.
+  fn note_io(self : &NetStream, part : i64, name : *const i8, len : i32,
+  result : &Result<u64, TlsError>, tls : bool) -> void {
+    if !self.trace.wants(part) {
+      return;
+    }
+    let mut m = lit(name);
+    push_bytes(&mut m, &lit("(len="));
+    push_bytes(&mut m, &u64_text(len as u64));
+    push_bytes(&mut m, &lit(") -> "));
+    let mut got = 0u64;
+    match result {
+      Result<u64, TlsError>::Ok(n) => {
+        got = *n;
+        push_bytes(&mut m, &lit("0, "));
+      },
+      Result<u64, TlsError>::Err(e) => {
+        push_bytes(&mut m, &u64_text(e.code as u64));
+        push_bytes(&mut m, &lit(", "));
+      }
+    }
+    push_bytes(&mut m, &u64_text(got));
+    if tls {
+      if got > 0u64 {
+        push_bytes(&mut m, &lit(" (in_pending=1)"));
+      } else {
+        push_bytes(&mut m, &lit(" (in_pending=0)"));
+      }
+    }
+    self.trace.note(part, &m);
   }
 
   /// Send the records that the inner connection wrote over the outer one.
@@ -1504,6 +1633,14 @@ impl NetStream {
     if is_null(self.inner as *const i8) {
       return self.outer_read(buffer);
     }
+    let len = buffer.len();
+    let result = self.inner_read(buffer);
+    self.note_io(TRC_SSL, "ossl_recv", len, &result, true);
+    return result;
+  }
+
+  /// `read` from the TLS connection inside the tunnel of an HTTPS proxy.
+  fn inner_read(self : &mut NetStream, buffer : &mut Vec<u8>) -> Result<u64, TlsError> {
     let mut ended = false;
     loop {
       let r = unsafe { SSL_read(self.inner, buffer.as_mut_ptr(), buffer.len()) };
@@ -1560,8 +1697,20 @@ impl NetStream {
     return Result<u64, TlsError>::Ok(bytes.len() as u64);
   }
 
-  /// Read from the socket: plain, or through the TLS connection `ssl`.
+  /// Read from the socket: plain, or through the TLS connection `ssl`, with curl's line of the
+  /// trace.
   fn outer_read(self : &mut NetStream, buffer : &mut Vec<u8>) -> Result<u64, TlsError> {
+    let len = buffer.len();
+    let result = self.outer_read_now(buffer);
+    if self.is_tls() {
+      self.note_io(self.tls_part, "ossl_recv", len, &result, true);
+    } else {
+      self.note_io(self.plain_part, "recv", len, &result, false);
+    }
+    return result;
+  }
+
+  fn outer_read_now(self : &mut NetStream, buffer : &mut Vec<u8>) -> Result<u64, TlsError> {
     if !self.is_tls() {
       match read_by(&mut self.sock, buffer, self.deadline) {
         Result<u64, NetError>::Ok(n) => {
@@ -1599,8 +1748,17 @@ impl NetStream {
     }
   }
 
-  /// Write all of `bytes` to the socket: plain, or through the TLS connection `ssl`.
+  /// Write all of `bytes` to the socket: plain, or through the TLS connection `ssl`. A plain
+  /// socket has curl's line of the trace; curl traces the writes of TLS only below OpenSSL.
   fn outer_write_all(self : &mut NetStream, bytes : &Vec<u8>) -> Result<u64, TlsError> {
+    let result = self.outer_write_now(bytes);
+    if !self.is_tls() {
+      self.note_io(self.plain_part, "send", bytes.len(), &result, false);
+    }
+    return result;
+  }
+
+  fn outer_write_now(self : &mut NetStream, bytes : &Vec<u8>) -> Result<u64, TlsError> {
     if !self.is_tls() {
       match write_all_by(&mut self.sock, bytes, self.deadline) {
         Result<u64, NetError>::Ok(n) => {
@@ -1977,6 +2135,49 @@ struct TlsLog {
   cap : u64,
   // Not 0 when each record holds all the bytes of its message, for the dump of `--trace`.
   full : u64,
+  // The parts of curl's trace that write their lines, as TRC_ bits.
+  parts : u64,
+}
+
+// The parts of curl's trace that securl has, which `--trace-config` names, as bits. Each line of
+// a part starts with its name in brackets, as `[TCP] `. The groups `protocol`, `network` and
+// `proxy` hold the parts as in curl, and `all` all of them.
+const TRC_SETUP : i64 = 1;
+const TRC_HTTPS_CONNECT : i64 = 2;
+const TRC_HTTP2 : i64 = 4;
+const TRC_SSL : i64 = 8;
+const TRC_SSL_PROXY : i64 = 16;
+const TRC_TCP : i64 = 32;
+const TRC_UNIX : i64 = 64;
+const TRC_H1_PROXY : i64 = 128;
+const TRC_HTTP_PROXY : i64 = 256;
+const TRC_HAPROXY : i64 = 512;
+const TRC_SOCKS : i64 = 1024;
+const TRC_READ : i64 = 2048;
+const TRC_WRITE : i64 = 4096;
+const TRC_PROTOCOL : i64 = 7;
+const TRC_NETWORK : i64 = 104;
+const TRC_PROXY : i64 = 1936;
+const TRC_ALL : i64 = 8191;
+
+// The content type of a record of the log that holds a line of the trace, not a TLS message.
+const TRACE_LINE : i32 = 65535;
+
+/// The name of the part `part` of the trace, as curl writes it.
+fn trace_part_name(part : i64) -> *const i8 {
+  if part == TRC_SETUP { return "SETUP"; }
+  if part == TRC_HTTPS_CONNECT { return "HTTPS-CONNECT"; }
+  if part == TRC_HTTP2 { return "HTTP/2"; }
+  if part == TRC_SSL { return "SSL"; }
+  if part == TRC_SSL_PROXY { return "SSL-PROXY"; }
+  if part == TRC_TCP { return "TCP"; }
+  if part == TRC_UNIX { return "UNIX"; }
+  if part == TRC_H1_PROXY { return "H1-PROXY"; }
+  if part == TRC_HTTP_PROXY { return "HTTP-PROXY"; }
+  if part == TRC_HAPROXY { return "HAPROXY"; }
+  if part == TRC_SOCKS { return "SOCKS"; }
+  if part == TRC_READ { return "READ"; }
+  return "WRITE";
 }
 
 // The bytes of one record of the log: the direction (1 for out, plus 2 when the bytes of the
@@ -2029,15 +2230,15 @@ _ssl : *mut i8, log : *mut TlsLog) -> void {
   if len > 1u64 {
     second = unsafe { buf[1] };
   }
-  add_record(log, write_p, version, content_type, buf, len, first, second);
+  let full = unsafe { (*log).full } != 0u64;
+  add_record(log, write_p, version, content_type, buf, len, first, second, full);
 }
 
 /// Add a record to `log`, with the `len` bytes at `buf` when the log keeps them. When the
 /// memory runs out, the record is lost.
 fn add_record(log : *mut TlsLog, write_p : i32, version : i32, content_type : i32,
-buf : *const u8, len : u64, first : u8, second : u8) -> void {
+buf : *const u8, len : u64, first : u8, second : u8, full : bool) -> void {
   unsafe {
-    let full = (*log).full != 0u64;
     let mut need = (*log).used + TLS_RECORD;
     if full {
       need = need + len;
@@ -2088,9 +2289,53 @@ impl TlsTrace {
   /// The trace of a run. It records nothing until `record(true)`.
   pub fn new() -> TlsTrace {
     return TlsTrace {
-      log : unsafe { CRYPTO_zalloc(32u64, "", 0) },
+      log : unsafe { CRYPTO_zalloc(40u64, "", 0) },
       recording : false
     };
+  }
+
+  /// A trace with no log, which records nothing, for a connection until it gets the trace of
+  /// its run.
+  pub fn none() -> TlsTrace {
+    return TlsTrace {
+      log : 0u64,
+      recording : false
+    };
+  }
+
+  /// Which parts of curl's trace write their lines from now on, as TRC_ bits.
+  pub fn set_parts(self : &TlsTrace, parts : i64) -> void {
+    if self.log == 0u64 {
+      return;
+    }
+    unsafe {
+      let log = self.log as *mut TlsLog;
+      (*log).parts = parts as u64;
+    }
+  }
+
+  /// Whether the part `part` of curl's trace writes its lines.
+  pub fn wants(self : &TlsTrace, part : i64) -> bool {
+    if self.log == 0u64 {
+      return false;
+    }
+    let parts = unsafe { (*(self.log as *mut TlsLog)).parts } as i64;
+    return (parts & part) != 0i64;
+  }
+
+  /// A line of the part `part` of curl's trace, as `[NAME] text`, after the messages before
+  /// it. Nothing when the part is off.
+  pub fn note(self : &TlsTrace, part : i64, text : &Vec<u8>) -> void {
+    if !self.wants(part) {
+      return;
+    }
+    let mut line = lit("[");
+    push_bytes(&mut line, &lit(trace_part_name(part)));
+    push_bytes(&mut line, &lit("] "));
+    push_bytes(&mut line, text);
+    let log = unsafe { self.log as *mut TlsLog };
+    add_record(log, 2, 0, TRACE_LINE, line.as_mut_ptr() as *const u8, line.len() as u64, 0u8,
+      0u8, true);
   }
 
   /// The same trace, for a connection that starts TLS.
