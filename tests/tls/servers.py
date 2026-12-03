@@ -141,6 +141,35 @@ if _BR:
 FLAKY_SEEN = set()
 
 
+def dns_answer(query):
+    """The DNS answer of /dns-query to `query`: A 127.0.0.1 for each name under .example, and
+    AAAA ::1 too for both.example; NXDOMAIN for nx.example; SERVFAIL for servfail.example. The
+    name and the type of the question go to PROXY_LOG as "DOH TYPE NAME"."""
+    at, labels = 12, []
+    while query[at]:
+        labels.append(query[at + 1:at + 1 + query[at]].decode())
+        at += 1 + query[at]
+    name = ".".join(labels)
+    qtype = struct.unpack(">H", query[at + 1:at + 3])[0]
+    with open(PROXY_LOG, "a") as log:
+        log.write("DOH %d %s\n" % (qtype, name))
+    rcode, records = 0, []
+    if name == "nx.example":
+        rcode = 3
+    elif name == "servfail.example":
+        rcode = 2
+    elif name.endswith(".example"):
+        if qtype == 1:
+            records.append((1, bytes([127, 0, 0, 1])))
+        if qtype == 28 and name == "both.example":
+            records.append((28, bytes(15) + b"\x01"))
+    out = struct.pack(">HHHHHH", 0, 0x8180 | rcode, 1, len(records), 0, 0)
+    out += query[12:at + 5]
+    for rtype, data in records:
+        out += b"\xc0\x0c" + struct.pack(">HHIH", rtype, 1, 60, len(data)) + data
+    return out
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -164,6 +193,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             self.close_connection = True
+            return
+        if self.path == "/dns-query":
+            # DNS over HTTPS, for --doh-url: a POST of application/dns-message.
+            query = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if self.headers.get("Content-Type") != "application/dns-message":
+                self.send_error(415)
+                return
+            self.send_body(dns_answer(query), "application/dns-message")
             return
         if self.path != "/echo-body":
             self.send_error(501, "Unsupported method (%r)" % self.command)

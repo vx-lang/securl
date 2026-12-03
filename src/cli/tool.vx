@@ -139,10 +139,12 @@ fn proxy_env(env : &Environment) -> Vec<EnvVar> {
   return out;
 }
 
-/// As curl's `cacertpaths`: with no `--cacert`, no `--capath` and no `-k`, the certificate
-/// authorities of CURL_CA_BUNDLE, or else those of SSL_CERT_DIR and SSL_CERT_FILE.
+/// As curl's `cacertpaths`: with no `--cacert`, no `--capath` and no `-k` (unless `--doh-url`
+/// needs them without `--doh-insecure`), the certificate authorities of CURL_CA_BUNDLE, or else
+/// those of SSL_CERT_DIR and SSL_CERT_FILE.
 fn ca_from_env(env : &Environment, cfg : &mut Config) -> void {
-  if cfg.cacert.len() > 0 || cfg.capath.len() > 0 || cfg.insecure {
+  let doh_checks = cfg.doh_url.len() > 0 && !cfg.doh_insecure;
+  if cfg.cacert.len() > 0 || cfg.capath.len() > 0 || (cfg.insecure && !doh_checks) {
     return;
   }
   let bundle = env_var(env, "CURL_CA_BUNDLE");
@@ -1206,7 +1208,7 @@ groups : &Vec<Config>) -> i32 {
     last_start : Instant::now(),
     writes_source : first.has_libcurl,
     source : new_source(),
-    looked_up : Vec<Vec<u8>>::new()
+    looked_up : new_lookups()
   };
   // `--parallel`: curl's meter of all the transfers, on standard error.
   if first.parallel && !first.no_progress_meter && !first.silent {
@@ -1379,6 +1381,24 @@ fn server_tls_config(files : &Files, cfg : &Config, with_cert : bool) -> Result<
   }
   if cfg.no_sessionid {
     tls.no_sessions();
+  }
+  return Result<TlsConfig, TlsError>::Ok(tls);
+}
+
+/// The TLS settings of the lookups of `--doh-url`, as libcurl's DoH probes take them: the checks
+/// of `--doh-insecure` and `--doh-cert-status`, and the certificate authorities, the CRL file
+/// and the curves of the transfer. With no `--doh-url`, settings that load nothing.
+fn doh_tls_config(files : &Files, cfg : &Config) -> Result<TlsConfig, TlsError> {
+  if cfg.doh_url.len() == 0 {
+    return TlsConfig::new(files, true, &Vec<u8>::new(), &Vec<u8>::new());
+  }
+  let mut tls = TlsConfig::new(files, cfg.doh_insecure, &cfg.cacert, &cfg.capath)?;
+  tls.set_groups(&cfg.curves, &Vec<u8>::new());
+  if cfg.has_crlfile {
+    tls.use_crl_file(files, &cfg.crlfile);
+  }
+  if cfg.doh_cert_status {
+    tls.request_status();
   }
   return Result<TlsConfig, TlsError>::Ok(tls);
 }
@@ -1599,6 +1619,16 @@ cfg : &Config, session : &mut Session) -> i32 {
             server_pin : server_pin,
             proxy_pin : proxy_pin
           };
+          match doh_tls_config(files, cfg) {
+            Result<TlsConfig, TlsError>::Ok(d) => {
+              session.looked_up.use_doh(&cfg.doh_url, d);
+            },
+            Result<TlsConfig, TlsError>::Err(e) => {
+              let f = fail_with(e.code, e.message);
+              report(console, cfg, &f);
+              return f.code;
+            }
+          }
           let code = run_all(network, files, stdin, console, &settings, cfg, &headers,
             &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);
           save_jar(console, files, cfg, &mut session.jar);

@@ -1967,6 +1967,110 @@ check "-z FILE" 0 "hello over tls" -sS -v -z "$work/made/dated" "http://127.0.0.
 stderr_has "  sends the time of the file" "If-Modified-Since: Tue, 13 Jun 2000 12:10:00 GMT"
 check "-z with no such file" 0 "hello over tls" -z "$work/made/none" "http://127.0.0.1:$http/"
 stderr_has "  warns as curl" "Warning: Failed to get filetime: No such file or directory"
+# --doh-url: the names go to DNS over HTTPS at /dns-query of the HTTPS server, which answers
+# 127.0.0.1 for the names under .example, and writes each question to the proxy log.
+dca="--cacert $certs/ca.pem"
+doh="--doh-url https://localhost:$https/dns-query"
+# doh_asked NAME HOST TYPES: the types that the DoH server was asked for HOST, in order.
+doh_asked() {
+  got=$(grep "^DOH [0-9]* $2\$" "$work/proxy.log" | cut -d' ' -f2 | tr '\n' ' ')
+  if [ "$got" = "$3" ]; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: asked '$got', want '$3'"
+    fail=1
+  fi
+}
+# shellcheck disable=SC2086
+check "--doh-url looks the name up" 0 "hello over tls" -sS $dca $doh "http://doh1.example:$http/"
+doh_asked "  with AAAA and then A" doh1.example "28 1 "
+# shellcheck disable=SC2086
+check "  with -v" 0 "hello over tls" -sSv $dca $doh "http://doh2.example:$http/"
+stderr_order "    as curl says it" "Host doh2.example:$http was resolved." "IPv6: (none)" \
+  "IPv4: 127.0.0.1" "Trying 127.0.0.1:$http..."
+# shellcheck disable=SC2086
+check "  with -4" 0 "hello over tls" -sS -4 $dca $doh "http://doh3.example:$http/"
+doh_asked "    only with A" doh3.example "1 "
+# shellcheck disable=SC2086
+check "  with an IPv6 address too" 0 "hello over tls" -sSv $dca $doh "http://both.example:$http/"
+stderr_has "    which it has" "IPv6: ::1"
+stderr_order "    and tries first" "Trying [::1]:$http..." "Trying 127.0.0.1:$http..."
+# shellcheck disable=SC2086
+check "  twice in a run" 0 "$(printf 'hello over tls\nhello over tls')" -sS $dca $doh \
+  "http://doh4.example:$http/" "http://doh4.example:$http/"
+doh_asked "    asks once" doh4.example "28 1 "
+# shellcheck disable=SC2086
+check "  a name with no address" 6 "" -sS $dca $doh "http://nx.example:$http/"
+stderr_has "    with curl's message" "curl: (6) Could not resolve host: nx.example"
+# shellcheck disable=SC2086
+check "    and -v" 6 "" -sv $dca $doh "http://nx.example:$http/"
+got=$(grep -c "^\* Could not resolve host: nx.example" "$work/stderr")
+if [ "$got" = 1 ]; then
+  echo "ok       says it once"
+else
+  echo "FAIL     says it once: $got times"
+  fail=1
+fi
+stderr_has "      and names the port" "* Could not resolve: nx.example:$http"
+# shellcheck disable=SC2086
+check "  an answer with an error" 6 "" -sS $dca $doh "http://servfail.example:$http/"
+long=$(printf 'a%.0s' $(seq 64))
+# shellcheck disable=SC2086
+check "  a label of 64 bytes" 27 "" -sS $dca $doh "http://$long.example:$http/"
+stderr_has "    with curl's message" "curl: (27) Failed to encode DoH packet [1]"
+# shellcheck disable=SC2086
+check "  a server that TLS does not trust" 6 "" -sS $doh "http://doh5.example:$http/"
+# shellcheck disable=SC2086
+check "    and -k, which is for the server" 6 "" -sSk $doh "http://doh5.example:$http/"
+# shellcheck disable=SC2086
+check "    and --doh-insecure" 0 "hello over tls" -sS --doh-insecure $doh \
+  "http://doh5.example:$http/"
+# shellcheck disable=SC2086
+check "  --doh-cert-status with no stapled OCSP response" 6 "" -sS $dca --doh-cert-status $doh \
+  "http://doh6.example:$http/"
+# shellcheck disable=SC2086
+check "  over http, which curl refuses" 6 "" -sS $dca --doh-url "http://127.0.0.1:$http/dns-query" \
+  "http://doh7.example:$http/"
+check "  not for an address" 0 "hello over tls" -sS --doh-url "https://localhost:1/" \
+  "http://127.0.0.1:$http/"
+check "  nor for localhost" 0 "hello over tls" -sS --doh-url "https://localhost:1/" \
+  "http://localhost:$http/"
+check "  and an empty --doh-url turns it off" 0 "hello over tls" -sS --doh-url "https://localhost:1/" \
+  --doh-url "" "http://localhost:$http/"
+# The server is not the DoH server: curl's DoH request would wait to share its connection.
+# shellcheck disable=SC2086
+check "  the name of a proxy" 0 "hello over tls" -sS $dca $doh -p -x "http://proxy.example:$proxy" \
+  "http://localhost:$http/"
+# shellcheck disable=SC2086
+check "  a proxy with no address" 5 "" -sS $dca $doh -p -x "http://nx.example:$proxy" \
+  "http://localhost:$http/"
+stderr_has "    with curl's message" "curl: (5) Could not resolve proxy: nx.example"
+# shellcheck disable=SC2086
+check "  the server of a SOCKS4 proxy" 0 "hello over tls" -sS $dca $doh -x "socks4://127.0.0.1:$socks" \
+  "http://doh8.example:$http/"
+doh_asked "    only with A, as SOCKS4 has no IPv6" doh8.example "1 "
+# --libcurl: the URL and the OCSP check, and no line for --doh-insecure, whose 0 curl takes for
+# the default.
+# shellcheck disable=SC2086
+src=$(env $curl_env "$curl" -sS $dca $doh --doh-insecure --doh-cert-status --libcurl - \
+  -o /dev/null "http://127.0.0.1:$http/" 2>&1)
+for want in "CURLOPT_DOH_URL, \"https://localhost:$https/dns-query\");" \
+  "CURLOPT_DOH_SSL_VERIFYSTATUS, 1L);"; do
+  if printf '%s\n' "$src" | grep -qF "$want"; then
+    echo "ok   --libcurl writes $want"
+  else
+    echo "FAIL --libcurl writes $want:"
+    printf '%s\n' "$src" | sed 's/^/     /'
+    fail=1
+  fi
+done
+if printf '%s\n' "$src" | grep -q "DOH_SSL_VERIFYPEER"; then
+  echo "FAIL --libcurl has no line for --doh-insecure"
+  fail=1
+else
+  echo "ok   --libcurl has no line for --doh-insecure"
+fi
+
 # --haproxy-protocol: the PROXY line goes first on a new connection, after any proxy and before
 # TLS, with the two ends of the TCP connection. The server shows N for the source port.
 ca="--cacert $certs/ca.pem"

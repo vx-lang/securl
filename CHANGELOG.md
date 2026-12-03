@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **DNS over HTTPS:** `--doh-url`, `--doh-insecure` and `--doh-cert-status`, as in curl, for the
+  server, the proxies and the target of a SOCKS proxy. libFuzzer on the DNS answer parser too.
 - **Conditional requests:** `-z` with a date, `--etag-save` and `--etag-compare`, as in curl. A
   304 never makes an output file.
 - **`.netrc`:** `-n`, `--netrc-optional` and `--netrc-file`, with the entry for each host bound

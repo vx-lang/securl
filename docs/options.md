@@ -28,7 +28,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--create-dirs` `--interface`
 `--local-port` `--haproxy-protocol` `--haproxy-clientip` `--pinnedpubkey` `--crlfile`
 `--cert-status` `--proxy-cert` `--proxy-cert-type` `--proxy-key` `--proxy-key-type` `--proxy-pass`
-`--proxy-ciphers` `--proxy-tls13-ciphers` `--proxy-crlfile` `--proxy-pinnedpubkey`, and
+`--proxy-ciphers` `--proxy-tls13-ciphers` `--proxy-crlfile` `--proxy-pinnedpubkey` `--doh-url`
+`--doh-insecure` `--doh-cert-status`, and
 `--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
 does not have).
 
@@ -40,6 +41,8 @@ does not have).
   Each URL takes the `-o`, `-O` and `-T` of its position, as in curl.
 - **`--url @FILE`, `-H @FILE`:** one URL or header on each line. Each URL goes as with `-O`.
 - **`-4` and `-6`:** securl looks the name up and connects to its first address of that family.
+- **`--doh-url`:** DNS over HTTPS as in curl: AAAA and A over one connection, HTTP/2 when ALPN
+  picks it, cached for the run. The two questions go one after the other, not at once.
 - **`-F`:** text, files, `name=@a,b` for several files as multipart/mixed, `type=`,
   `filename=`, `encoder=` and `headers=`, and nested parts with `(` and `)`.
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.

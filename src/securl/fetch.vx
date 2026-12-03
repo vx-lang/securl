@@ -20,6 +20,7 @@ import securl::bytes;
 import securl::conn;
 import securl::cookie;
 import securl::date;
+import securl::dns;
 import securl::easysrc;
 import securl::failure;
 import securl::h2;
@@ -200,8 +201,9 @@ struct Session {
   // `--libcurl`: the C source of the transfers so far.
   writes_source : bool,
   source : Source,
-  // The names, with their ports, that the run looked up, for curl's line about its DNS cache.
-  looked_up : Vec<Vec<u8>>,
+  // The names, with their ports, that the run looked up, for curl's line about its DNS cache,
+  // and how `--doh-url` looks them up.
+  looked_up : Lookups,
 }
 
 /// Where the bytes of one transfer go.
@@ -434,25 +436,30 @@ fn port_matches(field : &Vec<u8>, port : i32) -> bool {
 
 /// The address to connect to for `u`, after `--connect-to` and `--resolve`. A rule with a
 /// port that is not a number is an error, as in curl.
-fn connect_address(network : &Network, cfg : &Config, u : &Url) -> Result<Vec<u8>, Failure> {
+fn connect_address(network : &Network, cfg : &Config, u : &Url, lookups : &mut Lookups,
+deadline : Instant) -> Result<Vec<u8>, Failure> {
   let target = connect_target(cfg, u)?;
   let host = resolve_rule(cfg, &target.host, target.port)?;
-  return Result<Vec<u8>, Failure>::Ok(address_of(&family_host(network, cfg, &host, false)?,
-    target.port));
+  return Result<Vec<u8>, Failure>::Ok(address_of(&family_host(network, cfg, &host, target.port,
+    false, lookups, deadline)?, target.port));
 }
 
 /// The host to connect to with `-4` or `-6`: the first address of that family that the name
 /// `host` has, as libcurl's resolver gives it with CURLOPT_IPRESOLVE. An address stays as it
 /// is, and a `localhost` name is 127.0.0.1 or ::1 with no lookup, as in libcurl. Without `-4`
-/// and `-6`, the name stays for the connect of std::net to look up.
-fn family_host(network : &Network, cfg : &Config, host : &Vec<u8>, is_proxy : bool)
--> Result<Vec<u8>, Failure> {
+/// and `-6`, the name stays for the connect of std::net to look up. With `--doh-url`, DNS over
+/// HTTPS looks the name up, for its `port`.
+fn family_host(network : &Network, cfg : &Config, host : &Vec<u8>, port : i32, is_proxy : bool,
+lookups : &mut Lookups, deadline : Instant) -> Result<Vec<u8>, Failure> {
   if cfg.ip_version == 0 || parse_ipv4(host).is_some() || parse_ipv6(host).is_some() {
     return Result<Vec<u8>, Failure>::Ok(clone_bytes(host));
   }
   let mut found = Vec<Vec<u8>>::new();
   if is_localhost_name(host) {
     found = localhost_addresses();
+  } else if lookups.uses_doh() {
+    found = doh_addresses(network, cfg, lookups, host, &host_port_text(host, port),
+      cfg.ip_version, deadline)?;
   } else {
     match lookup_addresses(network, host) {
       Option<Vec<Vec<u8>>>::Some(a) => {
@@ -587,11 +594,402 @@ fn lookup_addresses(network : &Network, name : &Vec<u8>) -> Option<Vec<Vec<u8>>>
   }
 }
 
+/// `--doh-url` for the names of a group of the command line: the URL, and the TLS settings of
+/// its connections, as libcurl's DoH probes take them from the transfer.
+struct DohSetup {
+  url : Url,
+  tls : TlsConfig,
+}
+
+/// What the run knows of names: the `host:port` of each one that it looked up, which libcurl
+/// keeps in its DNS cache, and with `--doh-url` how to look one up, and the addresses that each
+/// lookup with DNS over HTTPS gave, as libcurl caches them for the run.
+struct Lookups {
+  keys : Vec<Vec<u8>>,
+  doh : Option<DohSetup>,
+  doh_keys : Vec<Vec<u8>>,
+  doh_found : Vec<Vec<Vec<u8>>>,
+}
+
+/// A run that looked nothing up yet, with no `--doh-url`.
+pub fn new_lookups() -> Lookups {
+  return Lookups {
+    keys : Vec<Vec<u8>>::new(),
+    doh : Option<DohSetup>::None(),
+    doh_keys : Vec<Vec<u8>>::new(),
+    doh_found : Vec<Vec<Vec<u8>>>::new()
+  };
+}
+
+impl Lookups {
+  /// Whether the run looked `address`, a `host:port`, up already: libcurl's DNS cache has it.
+  pub fn seen(self : &Lookups, address : &Vec<u8>) -> bool {
+    for name in self.keys.iter() {
+      if eq_nocase(name, address) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// From now on, look names up with DNS over HTTPS at the URL `url` of `--doh-url` (with
+  /// https when it has no scheme), with the TLS settings `tls`, or with the resolver of the
+  /// system when `url` is empty. A URL that does not parse makes each lookup fail, as in curl.
+  pub fn use_doh(self : &mut Lookups, url : &Vec<u8>, tls : TlsConfig) -> void {
+    self.doh = Option<DohSetup>::None();
+    if url.len() == 0 {
+      return;
+    }
+    let mut text = clone_bytes(url);
+    if scheme_length(&text) == 0 {
+      text = lit_then("https://", url);
+    }
+    let mut parsed = Option<Url>::None();
+    match parse_url(&text, false) {
+      Result<Url, Failure>::Ok(u) => {
+        parsed = Option<Url>::Some(u);
+      },
+      Result<Url, Failure>::Err(_f) => {}
+    }
+    // An unusable URL still means DoH: the lookups fail.
+    let mut target = empty_doh_url();
+    match parsed {
+      Option<Url>::Some(u) => {
+        target = u;
+      },
+      Option<Url>::None() => {}
+    }
+    self.doh = Option<DohSetup>::Some(DohSetup {
+      url : target,
+      tls : tls
+    });
+  }
+
+  /// Whether names go to DNS over HTTPS.
+  pub fn uses_doh(self : &Lookups) -> bool {
+    return self.doh.is_some();
+  }
+}
+
+/// The URL of a `--doh-url` that does not parse: its lookups fail.
+fn empty_doh_url() -> Url {
+  return Url {
+    scheme : Vec<u8>::new(),
+    has_user : false,
+    user : Vec<u8>::new(),
+    has_password : false,
+    password : Vec<u8>::new(),
+    host : Vec<u8>::new(),
+    ipv6 : false,
+    zone : Vec<u8>::new(),
+    port : 0,
+    port_given : false,
+    path : Vec<u8>::new()
+  };
+}
+
+// libcurl's DYN_DOH_RESPONSE: the largest answer that a DoH probe takes.
+const DOH_MAX_RESPONSE : i32 = 3000;
+
+/// The addresses of `name` from DNS over HTTPS, as libcurl's DoH probes give them: those of
+/// AAAA first, unless `ip_version` is 4 (`-4`), then those of A, unless it is 6. `key` is the
+/// `host:port` of the
+/// lookup: as in libcurl's DNS cache, a name that the run looked up before, even with no
+/// address, gives the same answer with no new lookup. A name that libcurl cannot put in a
+/// query fails with its error 27.
+fn doh_addresses(network : &Network, cfg : &Config, lookups : &mut Lookups, name : &Vec<u8>,
+key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Failure> {
+  let mut i = 0;
+  while i < lookups.doh_keys.len() {
+    if eq_nocase(lookups.doh_keys.get_ref(i), key) {
+      return Result<Vec<Vec<u8>>, Failure>::Ok(clone_addresses(lookups.doh_found.get_ref(i)));
+    }
+    i = i + 1;
+  }
+  let mut types = Vec<i32>::new();
+  if ip_version != 4 {
+    types.push(DNS_TYPE_AAAA);
+  }
+  if ip_version != 6 {
+    types.push(DNS_TYPE_A);
+  }
+  let mut queries = Vec<Vec<u8>>::new();
+  for t in types.iter() {
+    let mut query = Vec<u8>::new();
+    let rc = dns_query(name, *t, &mut query);
+    if rc != DNS_OK {
+      let mut m = lit("Failed to encode DoH packet [");
+      push_i64(&mut m, rc as i64);
+      push_lit(&mut m, "]");
+      let mut f = fail_with(OUT_OF_MEMORY, clone_bytes(&m));
+      f.notes.push(m);
+      let mut err = lit("Error 27 resolving ");
+      append(&mut err, key);
+      f.notes.push(err);
+      f.notes.push(lit_then("Could not resolve: ", name));
+      return Result<Vec<Vec<u8>>, Failure>::Err(f);
+    }
+    queries.push(query);
+  }
+  let mut found = Vec<Vec<u8>>::new();
+  match &lookups.doh {
+    Option<DohSetup>::Some(setup) => {
+      found = doh_probes(network, cfg, setup, &types, &queries, deadline);
+    },
+    Option<DohSetup>::None() => {}
+  }
+  lookups.doh_keys.push(clone_bytes(key));
+  lookups.doh_found.push(clone_addresses(&found));
+  return Result<Vec<Vec<u8>>, Failure>::Ok(found);
+}
+
+fn clone_addresses(list : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+  let mut out = Vec<Vec<u8>>::new();
+  for a in list.iter() {
+    out.push(clone_bytes(a));
+  }
+  return out;
+}
+
+/// Send each query of `queries` (for the record type of the same place in `types`) to the
+/// server of `setup`, over one connection, or a new one when the server closes it, and give
+/// the addresses of the answers. As libcurl's probes, the requests are POSTs of
+/// application/dns-message over HTTPS only, with HTTP/2 when ALPN chooses it, and no proxy. A
+/// probe that fails gives no address.
+fn doh_probes(network : &Network, cfg : &Config, setup : &DohSetup, types : &Vec<i32>,
+queries : &Vec<Vec<u8>>, deadline : Instant) -> Vec<Vec<u8>> {
+  let mut found = Vec<Vec<u8>>::new();
+  if !eq_lit(&setup.url.scheme, "https") || setup.url.host.len() == 0 {
+    return found;
+  }
+  let mut open = Option<Conn>::None();
+  let mut h2 = new_h2();
+  let mut i = 0;
+  while i < queries.len() {
+    if open.is_none() {
+      match doh_connect(network, cfg, setup, deadline) {
+        Result<Conn, Failure>::Ok(c) => {
+          open = Option<Conn>::Some(c);
+          h2 = new_h2();
+        },
+        Result<Conn, Failure>::Err(_f) => {
+          return found;
+        }
+      }
+    }
+    let mut keep = false;
+    match &mut open {
+      Option<Conn>::Some(c) => {
+        match doh_exchange(c, &mut h2, setup, queries.get_ref(i)) {
+          Result<Vec<u8>, Failure>::Ok(answer) => {
+            let mut addresses = Vec<Vec<u8>>::new();
+            if dns_answer(&answer, *types.get_ref(i), &mut addresses) == DNS_OK {
+              for a in addresses.iter() {
+                found.push(clone_bytes(a));
+              }
+            }
+            keep = c.is_open() && (c.is_h2() || c.is_idle());
+          },
+          Result<Vec<u8>, Failure>::Err(_f) => {}
+        }
+      },
+      Option<Conn>::None() => {}
+    }
+    if !keep {
+      open = Option<Conn>::None();
+    }
+    i = i + 1;
+  }
+  return found;
+}
+
+/// A connection to the DoH server of `setup`, with TLS, offering HTTP/2. Its name is looked up
+/// with the resolver of the system, after `--resolve`.
+fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : Instant)
+-> Result<Conn, Failure> {
+  let u = &setup.url;
+  let host = resolve_rule(cfg, &u.host, u.port)?;
+  let names = ConnNames {
+    host : clone_bytes(&u.host),
+    is_proxy : false,
+    label : host_port_text(&u.host, u.port)
+  };
+  let mut port = Vec<u8>::new();
+  push_i64(&mut port, u.port as i64);
+  let mut candidates = Vec<Vec<u8>>::new();
+  if parse_ipv4(&host).is_some() || parse_ipv6(&host).is_some() {
+    candidates.push(address_of(&host, u.port));
+  } else {
+    let mut found = Vec<Vec<u8>>::new();
+    if is_localhost_name(&host) {
+      found = localhost_addresses();
+    } else {
+      match lookup_addresses(network, &host) {
+        Option<Vec<Vec<u8>>>::Some(a) => {
+          found = a;
+        },
+        Option<Vec<Vec<u8>>>::None() => {}
+      }
+    }
+    if found.len() == 0 {
+      return Result<Conn, Failure>::Err(resolve_failure(&names, &address_of(&host, u.port)));
+    }
+    candidates = in_family_order(&found, &port);
+  }
+  let options = SocketOptions {
+    nodelay : true,
+    keepalive : false,
+    idle : 60,
+    interval : 60,
+    count : 9,
+    bind : no_bind(),
+    scope_id : 0u32,
+    zone_scope : 0u32
+  };
+  let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
+  for candidate in candidates.iter() {
+    let mut notes = Vec<Vec<u8>>::new();
+    match open_conn(network, candidate, &names, deadline, &options, &mut notes) {
+      Result<Conn, Failure>::Ok(c) => {
+        let mut conn = c;
+        let _t = conn.start_tls(&setup.tls, &u.host, u.ipv6 || parse_ipv4(&u.host).is_some(),
+          true, &TlsTrace::none(), &Vec<u8>::new(), false)?;
+        return Result<Conn, Failure>::Ok(conn);
+      },
+      Result<Conn, Failure>::Err(f) => {
+        last = f;
+      }
+    }
+  }
+  return Result<Conn, Failure>::Err(last);
+}
+
+/// One DoH request on `c`, as libcurl's probe sends it, and the body of a 2xx answer.
+fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>)
+-> Result<Vec<u8>, Failure> {
+  let u = &setup.url;
+  let mut request = lit("POST ");
+  append(&mut request, &request_path(&u.path));
+  push_lit(&mut request, " HTTP/1.1\r\nHost: ");
+  append(&mut request, &host_header_value(u));
+  push_lit(&mut request, "\r\nAccept: */*\r\nContent-Type: application/dns-message\r\n");
+  push_lit(&mut request, "Content-Length: ");
+  push_i64(&mut request, query.len() as i64);
+  push_lit(&mut request, "\r\n\r\n");
+  let failed = doh_failure();
+  let mut body = Vec<u8>::new();
+  if c.is_h2() {
+    let _s = h2_start(h2, c)?;
+    let _r = h2_send_request(h2, c, &request, &u.scheme, query, true)?;
+    let mut head = h2_read_head(h2, c)?;
+    while head.status < 200 {
+      head = h2_read_head(h2, c)?;
+    }
+    if head.status >= 300 {
+      return Result<Vec<u8>, Failure>::Err(failed);
+    }
+    loop {
+      let part = h2_next_data(h2, c)?;
+      if part.len() == 0 {
+        break;
+      }
+      append(&mut body, &part);
+      if body.len() > DOH_MAX_RESPONSE {
+        return Result<Vec<u8>, Failure>::Err(failed);
+      }
+    }
+    return Result<Vec<u8>, Failure>::Ok(body);
+  }
+  append(&mut request, query);
+  let _sent = c.send(&request)?;
+  let mut total = 0i64;
+  let mut head = read_head(c, false, false, &mut total, 0i64, doh_failure(), false)?;
+  while head.error_code == 0 && head.status >= 100 && head.status < 200 {
+    head = read_head(c, false, false, &mut total, 0i64, doh_failure(), false)?;
+  }
+  if head.error_code != 0 || head.status < 200 || head.status >= 300 {
+    return Result<Vec<u8>, Failure>::Err(failed);
+  }
+  if head.chunked {
+    loop {
+      let mut line = Vec<u8>::new();
+      let n = c.read_line(&mut line, MAX_HEADER_LINE, RECV_ERROR, "DoH answer")?;
+      let mut digits = 0;
+      while digits < line.len() && digits < 8 && hex_value(line.get(digits)) >= 0 {
+        digits = digits + 1;
+      }
+      if n == 0 || digits == 0 {
+        return Result<Vec<u8>, Failure>::Err(failed);
+      }
+      let mut size = 0;
+      let mut d = 0;
+      while d < digits {
+        size = size * 16 + hex_value(line.get(d));
+        d = d + 1;
+      }
+      if size == 0 {
+        // The trailers, up to the empty line.
+        loop {
+          let mut t = Vec<u8>::new();
+          let m = c.read_line(&mut t, MAX_HEADER_LINE, RECV_ERROR, "DoH answer")?;
+          if m == 0 || t.get(0) == 13u8 || t.get(0) == 10u8 {
+            break;
+          }
+        }
+        return Result<Vec<u8>, Failure>::Ok(body);
+      }
+      if body.len() + size > DOH_MAX_RESPONSE {
+        return Result<Vec<u8>, Failure>::Err(failed);
+      }
+      let _r = doh_read_exactly(c, size, &mut body)?;
+      let mut end = Vec<u8>::new();
+      let _e = c.read_line(&mut end, 2, RECV_ERROR, "DoH answer")?;
+    }
+  }
+  if head.content_length >= 0i64 {
+    if head.content_length > (DOH_MAX_RESPONSE as i64) {
+      return Result<Vec<u8>, Failure>::Err(failed);
+    }
+    let _r = doh_read_exactly(c, head.content_length as i32, &mut body)?;
+    return Result<Vec<u8>, Failure>::Ok(body);
+  }
+  loop {
+    let part = c.read_some(4096i64)?;
+    if part.len() == 0 {
+      return Result<Vec<u8>, Failure>::Ok(body);
+    }
+    append(&mut body, &part);
+    if body.len() > DOH_MAX_RESPONSE {
+      return Result<Vec<u8>, Failure>::Err(failed);
+    }
+  }
+}
+
+/// A DoH probe that failed, which only makes its name fail to resolve.
+fn doh_failure() -> Failure {
+  return fail_lit(COULDNT_RESOLVE_HOST, "DoH request failed");
+}
+
+/// Read `n` more bytes of `c` into `body`. A connection that closes first fails.
+fn doh_read_exactly(c : &mut Conn, n : i32, body : &mut Vec<u8>) -> Result<i32, Failure> {
+  let mut left = n;
+  while left > 0 {
+    let part = c.read_some(left as i64)?;
+    if part.len() == 0 {
+      return Result<i32, Failure>::Err(fail_lit(COULDNT_RESOLVE_HOST, "DoH answer cut short"));
+    }
+    left = left - part.len();
+    append(body, &part);
+  }
+  return Result<i32, Failure>::Ok(0);
+}
+
 /// What the SOCKS proxy `proxy` needs to connect to the server of `u`.
 fn socks_request(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy,
-console : &mut Console, looked_up : &mut Vec<Vec<u8>>) -> Result<SocksRequest, Failure> {
+console : &mut Console, looked_up : &mut Lookups, deadline : Instant)
+-> Result<SocksRequest, Failure> {
   return socks_request_to(network, cfg, connect_target(cfg, u)?, proxy.kind, &proxy.url,
-    &proxy.credential, console, looked_up);
+    &proxy.credential, console, looked_up, deadline);
 }
 
 /// What a SOCKS proxy of `kind` at `proxy` needs to connect to `target`. SOCKS4 and SOCKS5 send
@@ -599,7 +997,7 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>) -> Result<SocksRequest, F
 /// with the network right.
 /// With `-v`, curl's lines for the lookup of the target, as for a connect (`peer_addresses`).
 fn socks_request_to(network : &Network, cfg : &Config, target : Target, kind : i32, proxy : &Url,
-credential : &Credential, console : &mut Console, looked_up : &mut Vec<Vec<u8>>)
+credential : &Credential, console : &mut Console, looked_up : &mut Lookups, deadline : Instant)
 -> Result<SocksRequest, Failure> {
   let mut addresses = Vec<Vec<u8>>::new();
   let mut lookup_failed = false;
@@ -608,7 +1006,7 @@ credential : &Credential, console : &mut Console, looked_up : &mut Vec<Vec<u8>>)
     let mut port_text = Vec<u8>::new();
     push_i64(&mut port_text, target.port as i64);
     let entry = resolve_entry(cfg, &target.host, &port_text);
-    let cached = entry.len() > 0 || was_looked_up(looked_up, &key);
+    let cached = entry.len() > 0 || looked_up.seen(&key);
     let mut literal = false;
     let name = resolve_rule(cfg, &target.host, target.port)?;
     match parse_ipv4(&name) {
@@ -625,6 +1023,15 @@ credential : &Credential, console : &mut Console, looked_up : &mut Vec<Vec<u8>>)
           Option<Vec<u8>>::None() => {
             if is_localhost_name(&name) {
               addresses = localhost_addresses();
+            } else if looked_up.uses_doh() {
+              // libcurl asks for no IPv6 address for SOCKS4, which has none.
+              let mut ip_version = cfg.ip_version;
+              if kind == PROXY_SOCKS4 {
+                ip_version = 4;
+              }
+              addresses = doh_addresses(network, cfg, looked_up, &name, &key, ip_version,
+                deadline)?;
+              lookup_failed = addresses.len() == 0;
             } else {
               match lookup_addresses(network, &name) {
                 Option<Vec<Vec<u8>>>::Some(found) => {
@@ -658,7 +1065,7 @@ credential : &Credential, console : &mut Console, looked_up : &mut Vec<Vec<u8>>)
           verbose_info(console, &family_line("IPv4: ", &shown, 4));
         }
       }
-      looked_up.push(key);
+      looked_up.keys.push(key);
     }
   }
   return Result<SocksRequest, Failure>::Ok(SocksRequest {
@@ -1293,13 +1700,15 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if proxy.used && proxy.has_pre {
     // `--preproxy`: the connection goes to the SOCKS proxy, which connects to the proxy.
     let pre_host = resolve_rule(cfg, &proxy.pre_url.host, proxy.pre_url.port)?;
-    address = address_of(&family_host(network, cfg, &pre_host, true)?, proxy.pre_url.port);
+    address = address_of(&family_host(network, cfg, &pre_host, proxy.pre_url.port, true,
+      &mut session.looked_up, deadline)?, proxy.pre_url.port);
   } else if proxy.used {
     // `--connect-to` is for the server, not for the proxy, as in curl.
     let proxy_host = resolve_rule(cfg, &proxy.url.host, proxy.url.port)?;
-    address = address_of(&family_host(network, cfg, &proxy_host, true)?, proxy.url.port);
+    address = address_of(&family_host(network, cfg, &proxy_host, proxy.url.port, true,
+      &mut session.looked_up, deadline)?, proxy.url.port);
   } else if !cfg.has_unix_socket {
-    address = connect_address(network, cfg, u)?;
+    address = connect_address(network, cfg, u, &mut session.looked_up, deadline)?;
   }
   let via = via_target(cfg, u)?;
   let key = conn_key(cfg, u, &proxy, tunnel, &via, same_host);
@@ -2223,7 +2632,7 @@ fn conn_names(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool) -> Result<
 fn connect_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
 address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline : Instant,
 auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
-looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
   // curl's trace: for HTTPS, its filter that picks the HTTP version starts first.
   if secure {
     console.trc(TRC_HTTPS_CONNECT, &lit("connect, init"));
@@ -2525,7 +2934,7 @@ fn haproxy_line(cfg : &Config, c : &Conn) -> Vec<u8> {
 /// the server.
 fn proxy_leg(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
 address : &Vec<u8>, secure : bool, tunnel : bool, deadline : Instant, info : &mut TransferInfo,
-console : &mut Console, looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessions)
+console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
 -> Result<Conn, Failure> {
   // The time before the name lookup. `open_peer` adds the lookup itself.
   info.time_namelookup = info.time_namelookup + request_us(info);
@@ -2542,7 +2951,7 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessio
     console.trc(TRC_SETUP, &lit_then("added SOCKS filter to ", &host_port(&to_proxy.host,
       to_proxy.port)));
     let request = socks_request_to(network, cfg, to_proxy, proxy.pre_kind, &proxy.pre_url,
-      &proxy.pre_credential, console, looked_up)?;
+      &proxy.pre_credential, console, looked_up, deadline)?;
     let _pre = socks_connect(&mut c, &request)?;
     if cfg.verbose {
       verbose_info(console, &socks_opened(&c, &request));
@@ -2580,7 +2989,7 @@ console : &mut Console, looked_up : &mut Vec<Vec<u8>>, sessions : &mut TlsSessio
       }
       console.trc(TRC_SETUP, &lit_then("added SOCKS filter to ", &to));
     }
-    let request = socks_request(network, cfg, u, proxy, console, looked_up)?;
+    let request = socks_request(network, cfg, u, proxy, console, looked_up, deadline)?;
     let _socks = socks_connect(&mut c, &request)?;
     if cfg.verbose {
       verbose_info(console, &socks_opened(&c, &request));
@@ -2621,7 +3030,7 @@ fn socks_opened(c : &Conn, req : &SocksRequest) -> Vec<u8> {
 /// curl's line before the connect.
 fn open_peer(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy, address : &Vec<u8>,
 tunnel : bool, deadline : Instant, info : &mut TransferInfo, console : &mut Console,
-looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
+looked_up : &mut Lookups) -> Result<Conn, Failure> {
   // curl's trace: the first place that the connect goes to, before its lookup.
   if console.traces(TRC_SETUP) {
     let mut m = lit("happy eyeballing to origin ");
@@ -2670,7 +3079,8 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
   options.bind = local_bind(network, cfg)?;
   let looking = Instant::now();
   let name = peer_name(cfg, u, proxy)?;
-  let candidates = peer_addresses(network, cfg, &name, address, &names, looked_up, console)?;
+  let candidates = peer_addresses(network, cfg, &name, address, &names, looked_up, console,
+    deadline)?;
   info.time_namelookup = info.time_namelookup + (looking.elapsed().as_micros() as i64);
   // The scope id of the zone of an IPv6 address in the URL, as in `[fe80::1%25eth0]`.
   options.zone_scope = zone_scope(&peer_zone(cfg, u, proxy)?);
@@ -2717,12 +3127,12 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
       } else {
         push_lit(&mut key, ":80 A");
       }
-      if cfg.verbose && was_looked_up(looked_up, &key) {
+      if cfg.verbose && looked_up.seen(&key) {
         let mut cached = lit_then("Hostname ", &options.bind.name);
         push_lit(&mut cached, " was found in DNS cache");
         verbose_info(console, &cached);
       }
-      looked_up.push(key);
+      looked_up.keys.push(key);
     }
     // curl's lines about the bind and a connect that failed, after its try.
     let mut notes = Vec<Vec<u8>>::new();
@@ -2756,7 +3166,7 @@ looked_up : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
 /// one first, as libcurl's happy eyeballs start. With `verbose`, curl's lines about the lookup.
 /// `looked_up` holds the names that the run looked up before, which curl finds in its cache.
 fn peer_addresses(network : &Network, cfg : &Config, name : &Vec<u8>, address : &Vec<u8>,
-names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
+names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline : Instant)
 -> Result<Vec<Vec<u8>>, Failure> {
   let verbose = cfg.verbose;
   let host = address_ip(address);
@@ -2768,12 +3178,12 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
     let entry = resolve_entry(cfg, name, &port);
     if entry.len() == 0 {
       // libcurl keeps an address in its DNS cache too, and says so when it finds it there.
-      if verbose && was_looked_up(looked_up, address) {
+      if verbose && looked_up.seen(address) {
         let mut cached = lit_then("Hostname ", &host);
         push_lit(&mut cached, " was found in DNS cache");
         verbose_info(console, &cached);
       }
-      looked_up.push(clone_bytes(address));
+      looked_up.keys.push(clone_bytes(address));
       out.push(clone_bytes(address));
       return Result<Vec<Vec<u8>>, Failure>::Ok(out);
     }
@@ -2792,8 +3202,11 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
     return Result<Vec<Vec<u8>>, Failure>::Ok(in_family_order(&entry, &port));
   }
   let mut found = Vec<Vec<u8>>::new();
+  let doh = looked_up.uses_doh() && !is_localhost_name(&host);
   if is_localhost_name(&host) {
     found = localhost_addresses();
+  } else if doh {
+    found = doh_addresses(network, cfg, looked_up, &host, address, cfg.ip_version, deadline)?;
   } else {
     match lookup_addresses(network, &host) {
       Option<Vec<Vec<u8>>>::Some(a) => {
@@ -2803,10 +3216,21 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
     }
   }
   if found.len() == 0 {
-    return Result<Vec<Vec<u8>>, Failure>::Err(resolve_failure(names, address));
+    let mut f = resolve_failure(names, address);
+    if doh {
+      // libcurl's DoH says it once, for both families.
+      let mut notes = Vec<Vec<u8>>::new();
+      let mut k = 1;
+      while k < f.notes.len() {
+        notes.push(clone_bytes(f.notes.get_ref(k)));
+        k = k + 1;
+      }
+      f.notes = notes;
+    }
+    return Result<Vec<Vec<u8>>, Failure>::Err(f);
   }
   if verbose {
-    if was_looked_up(looked_up, address) {
+    if looked_up.seen(address) {
       let mut cached = lit_then("Hostname ", &host);
       push_lit(&mut cached, " was found in DNS cache");
       verbose_info(console, &cached);
@@ -2818,19 +3242,11 @@ names : &ConnNames, looked_up : &mut Vec<Vec<u8>>, console : &mut Console)
     verbose_info(console, &family_line("IPv6: ", &found, 16));
     verbose_info(console, &family_line("IPv4: ", &found, 4));
   }
-  looked_up.push(clone_bytes(address));
+  looked_up.keys.push(clone_bytes(address));
   return Result<Vec<Vec<u8>>, Failure>::Ok(in_family_order(&found, &port));
 }
 
-/// Whether the run looked `address`, a `host:port`, up already: libcurl's DNS cache has it.
-fn was_looked_up(looked_up : &Vec<Vec<u8>>, address : &Vec<u8>) -> bool {
-  for name in looked_up.iter() {
-    if eq_nocase(name, address) {
-      return true;
-    }
-  }
-  return false;
-}
+
 
 /// The addresses `found` (of 4 or 16 bytes) with `port`, those of the family of the first one
 /// first, as libcurl's happy eyeballs start.

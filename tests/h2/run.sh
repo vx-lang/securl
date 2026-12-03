@@ -181,4 +181,9 @@ check "a refused stream goes again on a new connection" 0 "stream 1
 stream 1" -sS $ca "$base/refuse" "$base/refuse"
 # The server then sends its SETTINGS to an HTTP/1.1 request, which curl takes for HTTP/0.9.
 check "--http1.1 takes no HTTP/2 connection" 1 "stream 1" -sS $ca "$base/stream" --next $ca --http1.1 "$base/stream"
+# --doh-url over HTTP/2: both questions of a lookup go on one connection, AAAA first.
+check "--doh-url over HTTP/2" 0 "hello over h2" -sS $ca --doh-url "$base/dns-query" \
+  --http2-prior-knowledge "http://h2doh.example:$plain/"
+check "  asks on one connection" 0 "1 28 h2doh.example
+3 1 h2doh.example" -sS $ca "$base/dns-log"
 exit $fail

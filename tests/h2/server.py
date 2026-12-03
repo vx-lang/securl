@@ -23,6 +23,9 @@ of 127.0.0.1, and writes them to PORT_FILE as "tls plain". The paths:
   /stream         "stream N", the number of the stream, to tell a reused connection
   /refuse         RST_STREAM with REFUSED_STREAM on each stream but the first of a connection,
                   else as /stream
+  /dns-query      DNS over HTTPS: a POST of a DNS query answers A 127.0.0.1 for a name under
+                  .example. Each question is kept as "STREAM TYPE NAME".
+  /dns-log        the questions that /dns-query kept, one per line, which it then forgets
   /endless-continuation  a header block whose CONTINUATION frames never end: 4 MiB of them,
                   and then the server waits
   /window-zero-conn, /window-zero-stream, /window-overflow-conn, /window-overflow-stream
@@ -30,6 +33,7 @@ of 127.0.0.1, and writes them to PORT_FILE as "tls plain". The paths:
                   2^31 - 1) on the connection or on the stream, and then the response
 """
 import hashlib
+import struct
 import os
 import socket
 import ssl
@@ -131,9 +135,34 @@ def handle(sock):
         sock.close()
 
 
+DNS_LOG = []
+
+
+def dns_answer(stream, query):
+    at, labels = 12, []
+    while query[at]:
+        labels.append(query[at + 1:at + 1 + query[at]].decode())
+        at += 1 + query[at]
+    name = ".".join(labels)
+    qtype = struct.unpack(">H", query[at + 1:at + 3])[0]
+    DNS_LOG.append("%d %d %s" % (stream, qtype, name))
+    records = []
+    if name.endswith(".example") and qtype == 1:
+        records.append(b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([127, 0, 0, 1]))
+    out = struct.pack(">HHHHHH", 0, 0x8180, 1, len(records), 0, 0) + query[12:at + 5]
+    return out + b"".join(records)
+
+
 def serve(conn, sock, stream, head, body):
     path = head[":path"]
-    if path == "/":
+    if path == "/dns-query":
+        respond(conn, sock, stream, 200, [("content-type", "application/dns-message")],
+                dns_answer(stream, body))
+    elif path == "/dns-log":
+        text = "".join(line + "\n" for line in DNS_LOG)
+        DNS_LOG.clear()
+        respond(conn, sock, stream, 200, [], text.encode())
+    elif path == "/":
         respond(conn, sock, stream, 200, [("content-type", "text/plain")], b"hello over h2\n")
     elif path == "/big":
         chunk = bytes(range(256)) * 64

@@ -1,0 +1,231 @@
+// The DNS messages of DNS over HTTPS (RFC 8484), as libcurl's doh.c writes and reads them: the
+// query for the addresses of a name, and the addresses in the answer. tests/fuzz/fuzz_dns.vx
+// gives `dns_answer` random bytes.
+import std::vec;
+import securl::bytes;
+
+// The types of the records that a query asks for, and those that an answer may hold.
+const DNS_TYPE_A : i32 = 1;
+const DNS_TYPE_AAAA : i32 = 28;
+const DNS_TYPE_CNAME : i32 = 5;
+const DNS_TYPE_DNAME : i32 = 39;
+const DNS_CLASS_IN : i32 = 1;
+
+// libcurl's DOH_MAX_DNSREQ_SIZE: the largest query, and DOH_MAX_ADDR: the most addresses that
+// an answer gives.
+const DNS_MAX_QUERY : i32 = 272;
+const DNS_MAX_ADDRESSES : i32 = 24;
+
+// libcurl's DOHcode: what is wrong with a name or an answer.
+const DNS_OK : i32 = 0;
+const DNS_BAD_LABEL : i32 = 1;
+const DNS_OUT_OF_RANGE : i32 = 2;
+const DNS_RDATA_LEN : i32 = 6;
+const DNS_MALFORMAT : i32 = 7;
+const DNS_BAD_RCODE : i32 = 8;
+const DNS_UNEXPECTED_TYPE : i32 = 9;
+const DNS_UNEXPECTED_CLASS : i32 = 10;
+const DNS_BAD_ID : i32 = 12;
+const DNS_NAME_TOO_LONG : i32 = 13;
+const DNS_NXDOMAIN : i32 = 14;
+const DNS_TOO_SMALL : i32 = 4;
+
+/// The query for the records of `qtype` of the host name `name`, as libcurl's `doh_req_encode`:
+/// id 0, recursion desired, one question of class IN. A name with an empty label or one longer
+/// than 63 bytes gives DNS_BAD_LABEL, and a query longer than 272 bytes DNS_NAME_TOO_LONG.
+pub fn dns_query(name : &Vec<u8>, qtype : i32, query : &mut Vec<u8>) -> i32 {
+  let mut expected = 12 + 1 + name.len() + 4;
+  if name.len() == 0 || name.get(name.len() - 1) != 46u8 {
+    expected = expected + 1;
+  }
+  if expected > DNS_MAX_QUERY {
+    return DNS_NAME_TOO_LONG;
+  }
+  let mut out = Vec<u8>::new();
+  // The id, the flags with RD, and the counts: one question.
+  let mut i = 0;
+  while i < 12 {
+    if i == 2 || i == 5 {
+      out.push(1u8);
+    } else {
+      out.push(0u8);
+    }
+    i = i + 1;
+  }
+  let mut at = 0;
+  while at < name.len() {
+    let mut end = at;
+    while end < name.len() && name.get(end) != 46u8 {
+      end = end + 1;
+    }
+    let length = end - at;
+    if length > 63 || length == 0 {
+      return DNS_BAD_LABEL;
+    }
+    out.push(length as u8);
+    append(&mut out, &range_of(name, at, end));
+    at = end;
+    if at < name.len() {
+      at = at + 1;
+    }
+  }
+  out.push(0u8);
+  out.push(((qtype >> 8) & 255) as u8);
+  out.push((qtype & 255) as u8);
+  out.push(0u8);
+  out.push(DNS_CLASS_IN as u8);
+  *query = out;
+  return DNS_OK;
+}
+
+fn get16(msg : &Vec<u8>, at : i32) -> i32 {
+  return ((msg.get(at) as i32) << 8) | (msg.get(at + 1) as i32);
+}
+
+/// Step over the name at `*at`, as libcurl's `doh_skipqname`: labels up to the root, or a
+/// pointer, which ends the name.
+fn skip_name(msg : &Vec<u8>, at : &mut i32) -> i32 {
+  loop {
+    if msg.len() < *at + 1 {
+      return DNS_OUT_OF_RANGE;
+    }
+    let length = msg.get(*at) as i32;
+    if (length & 192) == 192 {
+      if msg.len() < *at + 2 {
+        return DNS_OUT_OF_RANGE;
+      }
+      *at = *at + 2;
+      return DNS_OK;
+    }
+    if (length & 192) != 0 {
+      return DNS_BAD_LABEL;
+    }
+    if msg.len() < *at + 1 + length {
+      return DNS_OUT_OF_RANGE;
+    }
+    *at = *at + 1 + length;
+    if length == 0 {
+      return DNS_OK;
+    }
+  }
+}
+
+/// Step over the records of a section other than the answers, as libcurl does with those of
+/// the authority and additional sections.
+fn skip_records(msg : &Vec<u8>, at : &mut i32, count : i32) -> i32 {
+  let mut left = count;
+  while left > 0 {
+    let rc = skip_name(msg, at);
+    if rc != DNS_OK {
+      return rc;
+    }
+    if msg.len() < *at + 8 {
+      return DNS_OUT_OF_RANGE;
+    }
+    *at = *at + 8;
+    if msg.len() < *at + 2 {
+      return DNS_OUT_OF_RANGE;
+    }
+    let rdlength = get16(msg, *at);
+    *at = *at + 2;
+    if msg.len() < *at + rdlength {
+      return DNS_OUT_OF_RANGE;
+    }
+    *at = *at + rdlength;
+    left = left - 1;
+  }
+  return DNS_OK;
+}
+
+/// The addresses in the answer `msg` to a query for `qtype`, as libcurl's `doh_resp_decode`,
+/// added to `found`: 4 bytes for A and 16 for AAAA, at most 24. CNAME and DNAME records count
+/// for nothing. Gives DNS_OK, or what is wrong with the answer.
+pub fn dns_answer(msg : &Vec<u8>, qtype : i32, found : &mut Vec<Vec<u8>>) -> i32 {
+  if msg.len() < 12 {
+    return DNS_TOO_SMALL;
+  }
+  if msg.get(0) != 0u8 || msg.get(1) != 0u8 {
+    return DNS_BAD_ID;
+  }
+  let rcode = (msg.get(3) as i32) & 15;
+  if rcode == 3 {
+    return DNS_NXDOMAIN;
+  }
+  if rcode != 0 {
+    return DNS_BAD_RCODE;
+  }
+  let mut at = 12;
+  let mut questions = get16(msg, 4);
+  while questions > 0 {
+    let rc = skip_name(msg, &mut at);
+    if rc != DNS_OK {
+      return rc;
+    }
+    if msg.len() < at + 4 {
+      return DNS_OUT_OF_RANGE;
+    }
+    at = at + 4;
+    questions = questions - 1;
+  }
+  let mut answers = get16(msg, 6);
+  while answers > 0 {
+    let rc = skip_name(msg, &mut at);
+    if rc != DNS_OK {
+      return rc;
+    }
+    if msg.len() < at + 2 {
+      return DNS_OUT_OF_RANGE;
+    }
+    let rtype = get16(msg, at);
+    if rtype != DNS_TYPE_CNAME && rtype != DNS_TYPE_DNAME && rtype != qtype {
+      return DNS_UNEXPECTED_TYPE;
+    }
+    at = at + 2;
+    if msg.len() < at + 2 {
+      return DNS_OUT_OF_RANGE;
+    }
+    if get16(msg, at) != DNS_CLASS_IN {
+      return DNS_UNEXPECTED_CLASS;
+    }
+    at = at + 2;
+    // The time to live, which securl does not keep: it caches an answer for the whole run.
+    if msg.len() < at + 4 {
+      return DNS_OUT_OF_RANGE;
+    }
+    at = at + 4;
+    if msg.len() < at + 2 {
+      return DNS_OUT_OF_RANGE;
+    }
+    let rdlength = get16(msg, at);
+    at = at + 2;
+    if msg.len() < at + rdlength {
+      return DNS_OUT_OF_RANGE;
+    }
+    if rtype == DNS_TYPE_A || rtype == DNS_TYPE_AAAA {
+      let mut size = 4;
+      if rtype == DNS_TYPE_AAAA {
+        size = 16;
+      }
+      if rdlength != size {
+        return DNS_RDATA_LEN;
+      }
+      if found.len() < DNS_MAX_ADDRESSES {
+        found.push(range_of(msg, at, at + size));
+      }
+    }
+    at = at + rdlength;
+    answers = answers - 1;
+  }
+  let rc = skip_records(msg, &mut at, get16(msg, 8));
+  if rc != DNS_OK {
+    return rc;
+  }
+  let rc2 = skip_records(msg, &mut at, get16(msg, 10));
+  if rc2 != DNS_OK {
+    return rc2;
+  }
+  if at != msg.len() {
+    return DNS_MALFORMAT;
+  }
+  return DNS_OK;
+}

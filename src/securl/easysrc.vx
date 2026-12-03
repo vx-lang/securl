@@ -760,6 +760,8 @@ forms : &Vec<FormPart>) -> bool {
     set_long_default(src, "CURLOPT_PROXY_SSL_VERIFYHOST", 0i64, 1i64);
   }
   set_flag(src, "CURLOPT_SSL_VERIFYSTATUS", cfg.cert_status);
+  // `--doh-insecure` sets the DoH checks to 0, libcurl's value in curl's table, so no line.
+  set_flag(src, "CURLOPT_DOH_SSL_VERIFYSTATUS", cfg.doh_cert_status);
   set_tls_version(src, cfg.tls_min, cfg.tls_max);
   if has_proxy && cfg.proxy_tlsv1 {
     set_enum(src, "CURLOPT_PROXY_SSLVERSION", "CURL_SSLVERSION_TLSv1");
@@ -787,6 +789,9 @@ forms : &Vec<FormPart>) -> bool {
     set_str(src, "CURLOPT_INTERFACE", &cfg.bind_interface);
   }
   set_long(src, "CURLOPT_CONNECTTIMEOUT_MS", cfg.connect_timeout_ms);
+  if cfg.doh_url.len() > 0 {
+    set_str(src, "CURLOPT_DOH_URL", &cfg.doh_url);
+  }
   set_offt(src, "CURLOPT_MAXFILESIZE_LARGE", cfg.max_filesize);
   if cfg.ip_version == 4 {
     set_long(src, "CURLOPT_IPRESOLVE", 1i64);

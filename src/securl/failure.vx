@@ -104,6 +104,7 @@ const PEER_FAILED_VERIFICATION : i32 = 60;
 const SSL_CRL_BADFILE : i32 = 82;
 const SSL_PINNEDPUBKEYNOTMATCH : i32 = 90;
 const SSL_INVALIDCERTSTATUS : i32 = 91;
+const OUT_OF_MEMORY : i32 = 27;
 const SETOPT_OPTION_SYNTAX : i32 = 49;
 // An error of the HTTP/2 framing layer, and an error of one HTTP/2 stream.
 const HTTP2_ERROR : i32 = 16;
