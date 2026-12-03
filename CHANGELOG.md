@@ -97,7 +97,7 @@
 - **`--no-clobber`:** a file that is there stays, and the output goes to the first free
   numbered name, such as `a-1.txt` or `a.1`, as in curl. `-J` writes over a file only with
   `--clobber`.
-- **Build:** Vx at commit 748e3c9, built by `tools/build-vx.sh`, as no Vx release has its new
+- **Build:** Vx at commit 6c2d5b1, built by `tools/build-vx.sh`, as no Vx release has its new
   `std::fs` and `std::net` yet. CI builds it once for each commit and keeps it in its cache.
 - **`--speed-limit` and `--speed-time`:** a transfer slower than the limit for the whole time
   stops, with curl's message and exit 28.
