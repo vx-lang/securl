@@ -172,7 +172,12 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     anchors_loaded : Vec<Vec<u8>>::new(),
     trace_ids : false,
     transfer_id : -1i64,
-    conn_id : -1i64
+    conn_id : -1i64,
+    dump_type : 0,
+    trace_stdout : false,
+    trace_file : Option<File>::None(),
+    trace_started : false,
+    trace_time : false
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -213,6 +218,22 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     }
   }
   return run(&root.network, &root.files, &mut stdin, &mut console, &groups);
+}
+
+/// The trace of `-v`, `--trace` or `--trace-ascii` starts, before the first transfer. curl
+/// opens the file of the trace then, and makes it empty. A file that does not open leaves the
+/// trace on standard error, as in curl.
+fn start_trace(console : &mut Console, files : &Files, cfg : &Config) -> void {
+  let to_stdout = eq_lit(&cfg.trace, "-");
+  console.start_trace(cfg.trace_type, to_stdout, cfg.trace_time);
+  if cfg.has_trace && !to_stdout && !eq_lit(&cfg.trace, "%") {
+    match create_file(files, &cfg.trace) {
+      Result<File, Failure>::Ok(f) => {
+        console.trace_to_file(f);
+      },
+      Result<File, Failure>::Err(_f) => {}
+    }
+  }
 }
 
 /// `-z` with a value that is no date: curl takes the time of the file of that name, and drops
@@ -1661,10 +1682,7 @@ fn save_jar(console : &mut Console, files : &Files, cfg : &Config, jar : &mut Co
     Result<i32, Failure>::Ok(_n) => {},
     Result<i32, Failure>::Err(_f) => {
       if cfg.verbose {
-        let mut m = lit("* WARNING: failed to save cookies in ");
-        append(&mut m, &cfg.cookie_jar);
-        push_lit(&mut m, "\n");
-        console.to_stderr(&m);
+        console.info(&lit_then("WARNING: failed to save cookies in ", &cfg.cookie_jar));
       }
       return;
     }
@@ -2099,6 +2117,9 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   // draws neither when the output goes to a terminal.
   let first_resume = source_resume(files, cfg, &plan, uploads);
   let to_terminal = plan.to_stdout && stdout_is_terminal();
+  if cfg.verbose && !console.trace_started() {
+    start_trace(console, files, cfg);
+  }
   // `-v` notes data only when the data does not show on the terminal.
   console.note_data(cfg.verbose && !to_terminal);
   console.trace_tls(cfg.verbose);

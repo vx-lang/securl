@@ -283,6 +283,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for _ in range(64):
                 self.wfile.write(b"%x\r\n" % len(chunk) + chunk + b"\r\n")
             self.wfile.write(b"0\r\n\r\n")
+        elif self.path == "/two-chunks":
+            # Two chunks and a trailer, in one write, for the dump of --trace.
+            self.send_response(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"6\r\nhello \r\n7\r\nchunks\n\r\n0\r\nX-Sum: 13\r\n\r\n")
         elif self.path == "/huge-chunk":
             # A chunk size of 2^63, which does not fit in a signed 64-bit number. Read as a
             # wrapped negative length, it would skip to the "0" line and end the body there.

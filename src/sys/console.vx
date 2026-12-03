@@ -1,13 +1,17 @@
-// The handling of SIGPIPE, and whether standard output is a terminal.
+// The handling of SIGPIPE, whether standard output is a terminal, and the local time of day.
 //
-// TRUSTED CODE. `std` cannot ignore a signal or tell a terminal yet, so this file calls `signal`
-// and `isatty` of the C library. Writes to standard output and standard error, and reads of
+// TRUSTED CODE. `std` cannot ignore a signal, tell a terminal or give the local time yet, so this
+// file calls `signal`, `isatty` and `localtime_r` of the C library. Writes to standard output and standard error, and reads of
 // standard input, need the rights of `std::io` that `main` gets in its `Root`, and are in
 // `securl::output` and `disk::files`.
+
+import core::ptr;
+import std::vec;
 
 extern "C" {
   fn signal(signum : i32, handler : u64) -> u64;
   fn isatty(fd : i32) -> i32;
+  fn localtime_r(time : *const i64, out : *mut i32) -> *mut i32;
 }
 
 /// Ignore SIGPIPE, as curl does, so that a write to a closed socket or pipe gives an error and
@@ -20,4 +24,24 @@ pub fn ignore_sigpipe() -> void {
 /// Whether standard output goes to a terminal. curl then draws no progress meter.
 pub fn stdout_is_terminal() -> bool {
   return unsafe { isatty(1) } == 1;
+}
+
+/// The seconds since midnight in the local time zone at `seconds` since the Unix epoch, for
+/// curl's `--trace-time`, or 0 when the C library cannot tell, as curl shows `00:00:00` then.
+pub fn local_time_of_day(seconds : i64) -> i32 {
+  let mut time = Vec<i64>::new();
+  time.push(seconds);
+  // A `struct tm`: its first three ints are the second, the minute and the hour, and it is
+  // less than 16 longs on Linux and on macOS.
+  let mut tm = Vec<i32>::new();
+  let mut i = 0;
+  while i < 32 {
+    tm.push(0);
+    i = i + 1;
+  }
+  let done = unsafe { localtime_r(time.as_mut_ptr() as *const i64, tm.as_mut_ptr()) };
+  if is_null_mut(done) {
+    return 0;
+  }
+  return tm.get(2) * 3600 + tm.get(1) * 60 + tm.get(0);
 }

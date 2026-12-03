@@ -118,8 +118,13 @@ struct Config {
   unix_socket : Vec<u8>,
   max_time_ms : i64,
   connect_timeout_ms : i64,
+  // `--trace` or `--trace-ascii`, and where the trace goes: a file, `-` for standard output or
+  // `%` for standard error, which is where `-v` sends it.
   has_trace : bool,
   trace : Vec<u8>,
+  // How the trace shows, as curl's `tracetype`: 0 none, 1 the lines of `-v`, 2 the text of
+  // `--trace-ascii` or 3 the hex dump of `--trace`. A global option.
+  trace_type : i32,
   path_as_is : bool,
   raw : bool,
   show_help : bool,
@@ -179,9 +184,10 @@ struct Config {
   // `--socks5-basic`: the SOCKS5 auth methods that curl names, as CURLAUTH bits, or 0 for
   // libcurl's own. securl has no GSS-API, so its user name and password stay the only way.
   socks5_auth : i32,
-  // `--trace-ids`: each line of `-v` starts with the ids of its transfer and its connection. A
-  // global option.
+  // `--trace-ids`: each line of `-v` starts with the ids of its transfer and its connection.
+  // `--trace-time`: each line starts with the local time. Global options.
   trace_ids : bool,
+  trace_time : bool,
   // `--ciphers`, `--tls13-ciphers`, `--curves` and `--sigalgs`: the lists that OpenSSL gets,
   // or empty.
   ciphers : Vec<u8>,
@@ -450,6 +456,7 @@ pub fn default_config() -> Config {
     connect_timeout_ms : 0i64,
     has_trace : false,
     trace : Vec<u8>::new(),
+    trace_type : 0,
     path_as_is : false,
     raw : false,
     show_help : false,
@@ -487,6 +494,7 @@ pub fn default_config() -> Config {
     crlf : false,
     socks5_auth : 0,
     trace_ids : false,
+    trace_time : false,
     ciphers : Vec<u8>::new(),
     tls13_ciphers : Vec<u8>::new(),
     curves : Vec<u8>::new(),
@@ -609,6 +617,12 @@ pub fn default_config() -> Config {
     proxy_tls13_ciphers : Vec<u8>::new()
   };
 }
+
+// The types of a trace, as `Config.trace_type`.
+const TRACE_NONE : i32 = 0;
+const TRACE_PLAIN : i32 = 1;
+const TRACE_ASCII : i32 = 2;
+const TRACE_BIN : i32 = 3;
 
 // The options securl knows. An option that is in curl but not here is "unknown".
 const OPT_UNKNOWN : i32 = 0;
@@ -2685,9 +2699,11 @@ fn toggle_bit(bits : i32, bit : i32, enable : bool) -> i32 {
 struct Globals {
   silent : bool,
   show_error : bool,
-  verbose : bool,
-  has_trace : bool,
+  // The trace: its type as `Config.trace_type`, and where it goes. `verbosity` counts the `-v`
+  // of one word, as `-vv`, as curl's `verbosity`.
+  trace_type : i32,
   trace : Vec<u8>,
+  verbosity : i32,
   fail_early : bool,
   // `--rate`: the least time between the starts of two transfers, or 0.
   rate_ms : i64,
@@ -2698,8 +2714,11 @@ struct Globals {
   parallel : bool,
   has_libcurl : bool,
   libcurl : Vec<u8>,
-  // `--trace-ids`, or `ids` or `all` in `--trace-config`.
+  // `--trace-ids` and `--trace-time`, or `ids`, `time` or `all` in `--trace-config`, which
+  // sets `trace_set`: `-v` then keeps them.
   trace_ids : bool,
+  trace_time : bool,
+  trace_set : bool,
 }
 
 /// What an option asks of the caller besides the change to the configuration.
@@ -2747,6 +2766,8 @@ struct ArgParser {
   warnings : Vec<Vec<u8>>,
   // The variables of `--variable`, for all the groups.
   variables : Vec<Variable>,
+  // How many options of the word now came before the one now, as `-v` in `-vv`.
+  opts_in_word : i32,
 }
 
 /// A parser with one group of the defaults of curl.
@@ -2757,9 +2778,9 @@ pub fn new_arg_parser() -> ArgParser {
     globals : Globals {
       silent : false,
       show_error : false,
-      verbose : false,
-      has_trace : false,
+      trace_type : 0,
       trace : Vec<u8>::new(),
+      verbosity : 0,
       fail_early : false,
       rate_ms : 0i64,
       no_progress_meter : false,
@@ -2768,14 +2789,17 @@ pub fn new_arg_parser() -> ArgParser {
       parallel : false,
       has_libcurl : false,
       libcurl : Vec<u8>::new(),
-      trace_ids : false
+      trace_ids : false,
+      trace_time : false,
+      trace_set : false
     },
     still_flags : true,
     show_help : false,
     show_version : false,
     show_manual : false,
     warnings : Vec<Vec<u8>>::new(),
-    variables : Vec<Variable>::new()
+    variables : Vec<Variable>::new(),
+    opts_in_word : 0
   };
 }
 
@@ -2843,7 +2867,58 @@ impl ArgParser {
 
   /// Whether `-v` or `--trace` came so far, which shows curl's notes.
   pub fn tracing(self : &ArgParser) -> bool {
-    return self.globals.verbose || self.globals.has_trace;
+    return self.globals.trace_type != TRACE_NONE;
+  }
+
+  /// `-v`, or `--no-verbose` when `enable` is false, as curl's `parse_verbose`. The first `-v`
+  /// of a word turns off the ids and the times of the trace, unless `--trace-config` set them,
+  /// and each `-v` after it in the word shows more: `-vv` the ids and the times, `-vvv` the
+  /// trace of `--trace-ascii`.
+  fn verbose_option(self : &mut ArgParser, enable : bool) -> void {
+    if !enable {
+      self.globals.verbosity = 0;
+      self.globals.trace_ids = false;
+      self.globals.trace_time = false;
+      self.globals.trace_type = TRACE_NONE;
+      return;
+    }
+    if self.opts_in_word == 0 {
+      self.globals.verbosity = 0;
+      if !self.globals.trace_set {
+        self.globals.trace_ids = false;
+        self.globals.trace_time = false;
+      }
+    }
+    if self.globals.verbosity == 0 {
+      self.globals.verbosity = 1;
+      self.globals.trace = lit("%");
+      if self.globals.trace_type != TRACE_NONE && self.globals.trace_type != TRACE_PLAIN {
+        self.warn(lit("-v, --verbose overrides an earlier trace option"));
+      }
+      self.globals.trace_type = TRACE_PLAIN;
+    } else if self.globals.verbosity == 1 {
+      self.globals.verbosity = 2;
+      self.globals.trace_ids = true;
+      self.globals.trace_time = true;
+    } else if self.globals.verbosity == 2 {
+      self.globals.verbosity = 3;
+      self.globals.trace_type = TRACE_ASCII;
+    } else {
+      self.globals.verbosity = 4;
+    }
+  }
+
+  /// `--trace FILE` (`kind` TRACE_BIN) or `--trace-ascii FILE` (TRACE_ASCII).
+  fn trace_option(self : &mut ArgParser, kind : i32, file : &Vec<u8>) -> void {
+    self.globals.trace = clone_bytes(file);
+    if self.globals.trace_type != TRACE_NONE && self.globals.trace_type != kind {
+      if kind == TRACE_BIN {
+        self.warn(lit("--trace overrides an earlier trace/verbose option"));
+      } else {
+        self.warn(lit("--trace-ascii overrides an earlier trace/verbose option"));
+      }
+    }
+    self.globals.trace_type = kind;
   }
 
   /// Add a warning, which the caller prints with the others. `-s` hides it, as curl's `warnf`.
@@ -2981,9 +3056,15 @@ impl ArgParser {
       self.globals.trace_ids = enable;
       return done();
     }
+    if id == OPT_TRACE_TIME {
+      self.globals.trace_time = enable;
+      return done();
+    }
     if id == OPT_TRACE_CONFIG {
-      // As curl's `set_trace_config`: `ids` and `all`, or with `-` before them, turn the ids of
-      // `--trace-ids` on or off. securl has none of the other parts of libcurl to trace.
+      // As curl's `set_trace_config`: `ids`, `time` and `all`, or with `-` before them, turn the
+      // ids of `--trace-ids` or the times of `--trace-time` on or off. securl has none of the
+      // other parts of libcurl to trace.
+      self.globals.trace_set = true;
       let mut at = 0;
       while at <= value.len() {
         let mut end = find_byte(value, 44u8, at);
@@ -2999,6 +3080,9 @@ impl ArgParser {
         let part = range_of(value, name_at, end);
         if eq_lit_nocase(&part, "ids") || eq_lit_nocase(&part, "all") {
           self.globals.trace_ids = turned_on;
+        }
+        if eq_lit_nocase(&part, "time") || eq_lit_nocase(&part, "all") {
+          self.globals.trace_time = turned_on;
         }
         at = end + 1;
       }
@@ -3020,11 +3104,13 @@ impl ArgParser {
       self.globals.show_error = enable;
     }
     if id == OPT_VERBOSE {
-      self.globals.verbose = enable;
+      self.verbose_option(enable);
     }
-    if id == OPT_TRACE_ASCII || id == OPT_TRACE {
-      self.globals.has_trace = true;
-      self.globals.trace = clone_bytes(value);
+    if id == OPT_TRACE_ASCII {
+      self.trace_option(TRACE_ASCII, value);
+    }
+    if id == OPT_TRACE {
+      self.trace_option(TRACE_BIN, value);
     }
     if id == OPT_HELP {
       self.show_help = true;
@@ -3043,6 +3129,7 @@ impl ArgParser {
   fn option(self : &mut ArgParser, flag : &Vec<u8>, next : &Vec<u8>, has_next : bool,
   shown : &Vec<u8>) -> Result<Step, Failure> {
     let mut step = no_step();
+    self.opts_in_word = 0;
     let long = flag.len() == 0 || flag.get(0) != 45u8 || (flag.len() > 1 && flag.get(1) == 45u8);
     if long {
       // A long option, such as `--header` or `--no-location`. As in curl, `--name=value` gives
@@ -3157,6 +3244,7 @@ impl ArgParser {
         let _applied = self.apply_option(id, &none, true, &letter_shown, &mut step)?;
         j = j + 1;
       }
+      self.opts_in_word = self.opts_in_word + 1;
     }
     return Result<Step, Failure>::Ok(step);
   }
@@ -3319,9 +3407,11 @@ impl ArgParser {
       }
       g.silent = self.globals.silent;
       g.show_error = self.globals.show_error;
-      g.verbose = self.globals.verbose;
-      g.has_trace = self.globals.has_trace;
+      g.verbose = self.globals.trace_type != TRACE_NONE;
+      g.has_trace = self.globals.trace_type == TRACE_ASCII || self.globals.trace_type == TRACE_BIN;
       g.trace = clone_bytes(&self.globals.trace);
+      g.trace_type = self.globals.trace_type;
+      g.trace_time = self.globals.trace_time;
       g.fail_early = self.globals.fail_early;
       g.rate_ms = self.globals.rate_ms;
       g.no_progress_meter = self.globals.no_progress_meter;

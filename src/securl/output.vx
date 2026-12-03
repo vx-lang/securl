@@ -15,10 +15,16 @@ import securl::failure;
 import securl::decoder;
 import securl::progress;
 import securl::tlsinfo;
+import sys::console;
 import sys::tls;
+import std::time;
 
 // libcurl's limit of content encodings on one response.
 const MAX_ENCODE_STACK : i32 = 5;
+
+// The types of a trace with a dump, as `Config.trace_type`.
+const DUMP_ASCII : i32 = 2;
+const DUMP_BIN : i32 = 3;
 
 /// The rights to write to standard output and to standard error. Only `main` can make one,
 /// because only `main` has the rights of the program. So code that gets no `&mut Console`
@@ -56,6 +62,15 @@ struct Console {
   trace_ids : bool,
   transfer_id : i64,
   conn_id : i64,
+  // `--trace` (DUMP_BIN) or `--trace-ascii` (DUMP_ASCII): a dump of each part of the
+  // transfers, as curl's `tool_debug_cb`, in the place of the lines of `-v` (0). It goes to
+  // `trace_file`, or to standard output with `trace_stdout`, or else where standard error goes.
+  dump_type : i32,
+  trace_stdout : bool,
+  trace_file : Option<File>,
+  trace_started : bool,
+  // `--trace-time`: each line of the trace starts with the local time.
+  trace_time : bool,
 }
 
 impl Console {
@@ -93,13 +108,6 @@ impl Console {
     self.err_to_stdout = true;
   }
 
-  /// A line of `-v`, such as `* text` or `< header`. The next data gets a note again.
-  pub fn verbose_text(self : &mut Console, text : &Vec<u8>) -> void {
-    self.show_tls();
-    self.noted_data = false;
-    self.open_text(text);
-  }
-
   /// `text`, which starts with the prefix of a line of `-v` such as `* ` or `< `. On a line that
   /// is open, it goes on that line without its prefix. With `--trace-ids`, each line that
   /// starts gets the ids first.
@@ -111,7 +119,8 @@ impl Console {
     if self.line_open && text.len() >= 2 {
       from = 2;
     }
-    let ids = self.ids_text();
+    let mut ids = self.time_text();
+    append(&mut ids, &self.ids_text());
     if ids.len() == 0 {
       if from > 0 {
         self.to_stderr(&rest_from(text, from));
@@ -163,6 +172,211 @@ impl Console {
   /// Whether the lines of `-v` start with the ids of `--trace-ids`.
   pub fn show_ids(self : &mut Console, wanted : bool) -> void {
     self.trace_ids = wanted;
+  }
+
+  /// Whether `start_trace` ran.
+  pub fn trace_started(self : &Console) -> bool {
+    return self.trace_started;
+  }
+
+  /// The trace of the run starts, before its first transfer: `kind` as `Config.trace_type`,
+  /// to standard output with `to_stdout`, and with the times of `--trace-time` with `time`.
+  /// Only `--trace` and `--trace-ascii` dump; `-v` writes its lines.
+  pub fn start_trace(self : &mut Console, kind : i32, to_stdout : bool, time : bool) -> void {
+    self.trace_started = true;
+    self.trace_time = time;
+    if kind == DUMP_ASCII || kind == DUMP_BIN {
+      self.dump_type = kind;
+      self.trace_stdout = to_stdout;
+      self.tls.record_bytes(true);
+    }
+  }
+
+  /// The dump goes to `file` from now on.
+  pub fn trace_to_file(self : &mut Console, file : File) -> void {
+    self.trace_file = Option<File>::Some(file);
+  }
+
+  /// Whether the trace dumps the bytes of the transfers, as `--trace` and `--trace-ascii`.
+  pub fn dumps(self : &Console) -> bool {
+    return self.dump_type != 0;
+  }
+
+  /// curl's `HH:MM:SS.uuuuuu ` of `--trace-time` in the local time, or nothing without it.
+  fn time_text(self : &Console) -> Vec<u8> {
+    let mut out = Vec<u8>::new();
+    if !self.trace_time {
+      return out;
+    }
+    let now = unix_timestamp();
+    let seconds = now as i64;
+    let mut micros = ((now - (seconds as f64)) * 1000000.0) as i64;
+    if micros < 0i64 {
+      micros = 0i64;
+    }
+    let day = local_time_of_day(seconds);
+    push_padded(&mut out, (day / 3600) as i64, 2);
+    push_lit(&mut out, ":");
+    push_padded(&mut out, ((day / 60) % 60) as i64, 2);
+    push_lit(&mut out, ":");
+    push_padded(&mut out, (day % 60) as i64, 2);
+    push_lit(&mut out, ".");
+    push_padded(&mut out, micros, 6);
+    push_lit(&mut out, " ");
+    return out;
+  }
+
+  /// Write `bytes` where the dump goes.
+  fn trace_write(self : &mut Console, bytes : &Vec<u8>) -> void {
+    if self.trace_stdout {
+      let _o = self.out.write_all(bytes);
+      return;
+    }
+    if self.trace_file.is_none() {
+      self.to_stderr(bytes);
+      return;
+    }
+    match &mut self.trace_file {
+      Option<File>::Some(f) => {
+        let _w = write_all_to_file(f, bytes);
+      },
+      Option<File>::None() => {}
+    }
+  }
+
+  /// curl's dump of `bytes`: a line that names them, as `=> Send header, 5 bytes (0x5)`, and
+  /// then lines of 16 bytes in hex and as text, or with `--trace-ascii` of up to 64 bytes as
+  /// text, where a CR LF ends the line. A byte that is not printable shows as `.`.
+  fn dump(self : &mut Console, name : *const i8, bytes : &Vec<u8>) -> void {
+    let mut out = self.time_text();
+    append(&mut out, &self.ids_text());
+    push_lit(&mut out, name);
+    push_lit(&mut out, ", ");
+    push_i64(&mut out, bytes.len() as i64);
+    push_lit(&mut out, " bytes (0x");
+    push_hex(&mut out, bytes.len() as i64, 1);
+    push_lit(&mut out, ")\n");
+    let ascii = self.dump_type == DUMP_ASCII;
+    let mut width = 16;
+    if ascii {
+      width = 64;
+    }
+    let size = bytes.len();
+    let mut i = 0;
+    while i < size {
+      push_hex(&mut out, i as i64, 4);
+      push_lit(&mut out, ": ");
+      if !ascii {
+        let mut c = 0;
+        while c < width {
+          if i + c < size {
+            push_hex(&mut out, bytes.get(i + c) as i64, 2);
+            push_lit(&mut out, " ");
+          } else {
+            push_lit(&mut out, "   ");
+          }
+          c = c + 1;
+        }
+      }
+      let mut next = i + width;
+      let mut c = 0;
+      let mut more = true;
+      while more && c < width && i + c < size {
+        if ascii && i + c + 1 < size && bytes.get(i + c) == 13u8 && bytes.get(i + c + 1) == 10u8 {
+          next = i + c + 2;
+          more = false;
+        } else {
+          let b = bytes.get(i + c);
+          if b >= 32u8 && b < 127u8 {
+            out.push(b);
+          } else {
+            out.push(46u8);
+          }
+          if ascii && i + c + 2 < size && bytes.get(i + c + 1) == 13u8
+             && bytes.get(i + c + 2) == 10u8 {
+            next = i + c + 3;
+            more = false;
+          }
+          c = c + 1;
+        }
+      }
+      out.push(10u8);
+      i = next;
+    }
+    self.trace_write(&out);
+  }
+
+  /// A text of the trace, as `* text` of `-v`: `text` has no `* ` and no end of line.
+  pub fn info(self : &mut Console, text : &Vec<u8>) -> void {
+    self.show_tls();
+    self.info_line(text);
+  }
+
+  /// The head of a request that went, or of the CONNECT of a tunnel: `> ` before each line of
+  /// `-v`, or one dump.
+  pub fn header_out(self : &mut Console, bytes : &Vec<u8>) -> void {
+    self.show_tls();
+    if self.dump_type != 0 {
+      self.dump("=> Send header", bytes);
+      return;
+    }
+    self.plain_lines("> ", bytes);
+  }
+
+  /// Lines of the head of a response, or trailers: `< ` before each line of `-v`, or a dump
+  /// for each line, as libcurl gives each line to the trace.
+  pub fn header_in(self : &mut Console, bytes : &Vec<u8>) -> void {
+    self.show_tls();
+    if self.dump_type != 0 {
+      let mut start = 0;
+      while start < bytes.len() {
+        let mut end = find_byte(bytes, 10u8, start);
+        if end < 0 {
+          end = bytes.len() - 1;
+        }
+        self.dump("<= Recv header", &range_of(bytes, start, end + 1));
+        start = end + 1;
+      }
+      return;
+    }
+    self.plain_lines("< ", bytes);
+  }
+
+  /// `bytes` with `prefix` before each line, as lines of `-v`. The next data gets a note again.
+  fn plain_lines(self : &mut Console, prefix : *const i8, bytes : &Vec<u8>) -> void {
+    let mut out = Vec<u8>::new();
+    let mut start = 0;
+    while start < bytes.len() {
+      let mut end = find_byte(bytes, 10u8, start);
+      if end < 0 {
+        end = bytes.len() - 1;
+      }
+      push_lit(&mut out, prefix);
+      append_range(&mut out, bytes, start, end + 1);
+      start = end + 1;
+    }
+    self.noted_data = false;
+    self.open_text(&out);
+  }
+
+  /// Bytes of a body that came, as libcurl reads them before any decoding: a dump of the
+  /// trace. `data_in` notes them for `-v`.
+  pub fn dump_in(self : &mut Console, bytes : &Vec<u8>) -> void {
+    if self.dump_type == 0 || bytes.len() == 0 {
+      return;
+    }
+    self.show_tls();
+    self.dump("<= Recv data", bytes);
+  }
+
+  /// Bytes of the body of a request that went: a dump of the trace. `data_out` notes them for
+  /// `-v`.
+  pub fn dump_out(self : &mut Console, bytes : &Vec<u8>) -> void {
+    if self.dump_type == 0 || bytes.len() == 0 {
+      return;
+    }
+    self.show_tls();
+    self.dump("=> Send data", bytes);
   }
 
   /// A try of a transfer starts: it has the next number, and no connection yet.
@@ -218,7 +432,13 @@ impl Console {
       if line.len() > 0 {
         self.info_line(&line);
       }
-      if m.outgoing {
+      if self.dump_type != 0 {
+        if m.outgoing {
+          self.dump("=> Send SSL data", &m.bytes);
+        } else {
+          self.dump("<= Recv SSL data", &m.bytes);
+        }
+      } else if m.outgoing {
         self.note_now("} [", m.length);
       } else {
         self.note_now("{ [", m.length);
@@ -240,8 +460,17 @@ impl Console {
     }
   }
 
-  /// `* text` of `-v`.
+  /// `* text` of `-v`, or of the dump.
   fn info_line(self : &mut Console, text : &Vec<u8>) -> void {
+    if self.dump_type != 0 {
+      let mut out = self.time_text();
+      append(&mut out, &self.ids_text());
+      push_lit(&mut out, "* ");
+      append(&mut out, text);
+      push_lit(&mut out, "\n");
+      self.trace_write(&out);
+      return;
+    }
     let mut out = lit("* ");
     append(&mut out, text);
     push_lit(&mut out, "\n");
@@ -275,7 +504,7 @@ impl Console {
   }
 
   fn note_now(self : &mut Console, start : *const i8, n : i64) -> void {
-    if !self.data_notes || self.noted_data || n <= 0i64 {
+    if self.dump_type != 0 || !self.data_notes || self.noted_data || n <= 0i64 {
       return;
     }
     self.noted_data = true;
@@ -850,4 +1079,35 @@ pub fn clobber_name(name : &Vec<u8>, n : i32) -> Vec<u8> {
     push_i64(&mut out, n as i64);
   }
   return out;
+}
+
+/// The digits of `v` in lower-case hexadecimal, with zeros before them up to `width` digits.
+fn push_hex(dst : &mut Vec<u8>, v : i64, width : i32) -> void {
+  let mut digits = Vec<u8>::new();
+  let mut n = v;
+  while n > 0i64 || digits.len() < width {
+    let d = (n % 16i64) as u8;
+    if d < 10u8 {
+      digits.push(48u8 + d);
+    } else {
+      digits.push(87u8 + d);
+    }
+    n = n / 16i64;
+  }
+  let mut i = digits.len() - 1;
+  while i >= 0 {
+    dst.push(digits.get(i));
+    i = i - 1;
+  }
+}
+
+/// The decimal digits of `v`, with zeros before them up to `width` digits.
+fn push_padded(dst : &mut Vec<u8>, v : i64, width : i32) -> void {
+  let digits = u64_text(v as u64);
+  let mut i = digits.len();
+  while i < width {
+    dst.push(48u8);
+    i = i + 1;
+  }
+  append(dst, &digits);
 }

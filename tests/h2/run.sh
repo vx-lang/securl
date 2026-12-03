@@ -75,6 +75,12 @@ head -c 3000000 /dev/urandom > "$work/upload"
 sum=$(sha256sum "$work/upload" | cut -c1-16)
 check "3 MB upload with flow control" 0 "3000000 $sum" -sS $ca -T "$work/upload" "$base/echo"
 check "POST body" 0 "7 $(printf 'a=1&b=2' | sha256sum | cut -c1-16)" -sS $ca -d 'a=1&b=2' "$base/echo"
+check "  with --trace-ascii" 0 "7 $(printf 'a=1&b=2' | sha256sum | cut -c1-16)" -sS $ca \
+  --trace-ascii "$work/trace" -d 'a=1&b=2' "$base/echo"
+has "  dumps the request" "0000: POST /echo HTTP/2" "$work/trace"
+has "  and its body" "=> Send data, 7 bytes (0x7)" "$work/trace"
+has "  and the response" "0000: HTTP/2 200 " "$work/trace"
+has "  and its body" "<= Recv data, 19 bytes (0x13)" "$work/trace"
 check "an answer before the upload ends" 0 "too much
 413" -sS $ca -T "$work/upload" -w '%{http_code}' "$base/early"
 check "padding" 0 "padded data" -sS $ca "$base/padded"

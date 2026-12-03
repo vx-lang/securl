@@ -17,7 +17,8 @@ second : i32) -> TlsMessage {
     content_type : content_type,
     length : length,
     first : first,
-    second : second
+    second : second,
+    bytes : Vec<u8>::new()
   };
 }
 

@@ -71,23 +71,51 @@ stderr_has() {
 }
 
 # stderr_order NAME TEXT...: the standard error of the last check has lines that hold these
-# texts, in this order.
+# texts, in this order. file_order NAME FILE TEXT...: so has FILE.
 stderr_order() {
   name=$1
   shift
+  file_order "$name" "$work/stderr" "$@"
+}
+
+file_order() {
+  name=$1
+  file=$2
+  shift 2
   at=0
   for text in "$@"; do
     found=$(T="$text" awk -v from="$at" 'NR > from && index($0, ENVIRON["T"]) { print NR; exit }' \
-      "$work/stderr")
+      "$file")
     if [ -z "$found" ]; then
-      echo "FAIL $name: no '$text' after line $at of the standard error:"
-      sed 's/^/     /' "$work/stderr"
+      echo "FAIL $name: no '$text' after line $at of $file:"
+      sed 's/^/     /' "$file"
       fail=1
       return
     fi
     at=$found
   done
   echo "ok   $name"
+}
+
+# file_match NAME FILE REGEX: a line of FILE matches the extended regular expression REGEX.
+# file_lacks NAME FILE TEXT: no line of FILE holds TEXT.
+file_match() {
+  if grep -qE "$3" "$2"; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: no line of $2 matches '$3':"
+    sed 's/^/     /' "$2"
+    fail=1
+  fi
+}
+
+file_lacks() {
+  if grep -qF "$3" "$2"; then
+    echo "FAIL $1: '$3' in $2"
+    fail=1
+  else
+    echo "ok   $1"
+  fi
 }
 
 # sockopts NAME EXPECTED CURL_ARGUMENTS...: the TCP options that securl sets on its connection,
@@ -945,6 +973,110 @@ check "  and --trace-config ids" 0 "" -sv --trace-config ids -o /dev/null \
 stderr_has "  the same" "[0-0] > GET / HTTP/1.1"
 check "  and with no connection yet" 6 "" -sv --trace-ids "http://nonexistent.invalid/"
 stderr_has "  has the transfer" "[0-0] * Could not resolve host: nonexistent.invalid"
+check "  and not after it with -v" 0 "" -s --trace-ids -v -o /dev/null "http://127.0.0.1:$http/"
+stderr_lacks "  which turns it off" "[0-0]"
+
+# --trace and --trace-ascii: curl's dump of each part of the transfers, to a file, to standard
+# output with `-`, or to standard error with `%`.
+trace=$work/trace
+rm -f "$trace"
+check "--trace-ascii" 0 "hello over tls" -sS --trace-ascii "$trace" "http://127.0.0.1:$http/"
+file_order "  dumps the request and the response" "$trace" "*   Trying 127.0.0.1:$http..." \
+  "=> Send header, " "0000: GET / HTTP/1.1" "0010: Host: 127.0.0.1:$http" \
+  "* Request completely sent off" "<= Recv header, 17 bytes (0x11)" "0000: HTTP/1.1 200 OK" \
+  "<= Recv header, 2 bytes (0x2)" "<= Recv data, 15 bytes (0xf)" "0000: hello over tls." \
+  "* Connection #0 to host 127.0.0.1:$http left intact"
+file_lacks "  and no line of -v" "$trace" "> GET"
+if [ -s "$work/stderr" ]; then
+  echo "FAIL   and nothing on the standard error"
+  sed 's/^/     /' "$work/stderr"
+  fail=1
+else
+  echo "ok     and nothing on the standard error"
+fi
+check "  of a chunked body" 0 "hello chunks" -sS --trace-ascii "$trace" \
+  "http://127.0.0.1:$http/two-chunks"
+file_order "  has the chunks as they came" "$trace" "<= Recv data, 39 bytes (0x27)" "0000: 6" \
+  "0003: hello " "000b: 7" "000e: chunks." "0017: 0" "001a: X-Sum: 13" "0025: "
+file_lacks "  and no header for the trailer" "$trace" "<= Recv header, 11 bytes"
+check "  and -v" 0 "hello chunks" -sv "http://127.0.0.1:$http/two-chunks"
+stderr_lacks "  shows no line for the trailer of HTTP/1, as libcurl" "< X-Sum"
+check "  of a body that goes" 0 "hello" -sS --trace-ascii "$trace" -d hello \
+  "http://127.0.0.1:$http/echo-body"
+file_order "  dumps it after the head" "$trace" "=> Send header, " "=> Send data, 5 bytes (0x5)" \
+  "0000: hello" "* upload completely sent off: 5 bytes" "<= Recv data, 5 bytes (0x5)"
+check "  over TLS" 0 "hello over tls" -sS --cacert "$certs/ca.pem" --trace-ascii "$trace" \
+  "https://localhost:$https/"
+file_order "  dumps the TLS messages" "$trace" "=> Send SSL data, 5 bytes (0x5)" \
+  "* TLSv1.3 (OUT), TLS handshake, Client hello (1):" "=> Send SSL data, " \
+  "<= Recv SSL data, 5 bytes (0x5)" "* TLSv1.3 (IN), TLS handshake, Server hello (2):" \
+  "* SSL connection using TLSv1.3" "=> Send header, " \
+  "<= Recv header, 17 bytes (0x11)" "<= Recv SSL data, 1 bytes (0x1)" \
+  "<= Recv data, 15 bytes (0xf)"
+check "--trace" 0 "hello over tls" -sS --trace "$trace" "http://127.0.0.1:$http/"
+file_order "  dumps in hex" "$trace" "=> Send header, " \
+  "0000: 47 45 54 20 2f 20 48 54 54 50 2f 31 2e 31 0d 0a GET / HTTP/1.1.." \
+  "<= Recv data, 15 bytes (0xf)" \
+  "0000: 68 65 6c 6c 6f 20 6f 76 65 72 20 74 6c 73 0a    hello over tls."
+"$curl" -s --trace-ascii - "http://127.0.0.1:$http/" > "$work/trace-out" 2> "$work/stderr"
+file_order "--trace-ascii - writes to standard output" "$work/trace-out" "=> Send header, " \
+  "<= Recv data, 15 bytes (0xf)" "hello over tls"
+"$curl" -s --trace-ascii - "http://127.0.0.1:$http/two-chunks" > "$work/trace-out" \
+  2> "$work/stderr"
+file_order "  a read of chunks before the body it holds" "$work/trace-out" \
+  "<= Recv data, 39 bytes (0x27)" "0025: " "hello chunks"
+check "--trace-ascii % writes to standard error" 0 "hello over tls" -s --trace-ascii % \
+  "http://127.0.0.1:$http/"
+stderr_order "  the dump" "=> Send header, " "<= Recv data, 15 bytes (0xf)"
+check "--trace-ascii with --trace-ids" 0 "hello over tls" -s --trace-ids --trace-ascii % \
+  "http://127.0.0.1:$http/"
+stderr_order "  has the ids before each part" "[0-0] *   Trying 127.0.0.1:$http..." \
+  "[0-0] => Send header, " "0000: GET / HTTP/1.1"
+check "--trace-ascii with --trace-time" 0 "hello over tls" -s --trace-time --trace-ascii "$trace" \
+  "http://127.0.0.1:$http/"
+file_match "  has the time before each part" "$trace" \
+  '^[0-2][0-9]:[0-5][0-9]:[0-6][0-9]\.[0-9]{6} => Send header, [0-9]+ bytes \(0x[0-9a-f]+\)$'
+check "-v with --trace-time" 0 "hello over tls" -s -v --trace-time "http://127.0.0.1:$http/"
+file_match "  has the time before each line" "$work/stderr" \
+  '^[0-2][0-9]:[0-5][0-9]:[0-6][0-9]\.[0-9]{6} > GET / HTTP/1\.1'
+check "  but not before it, which turns it off" 0 "hello over tls" -s --trace-time -v \
+  "http://127.0.0.1:$http/"
+file_match "  the same" "$work/stderr" '^> GET / HTTP/1\.1'
+check "  unless --trace-config turned it on" 0 "hello over tls" -s --trace-config time -v \
+  "http://127.0.0.1:$http/"
+file_match "  the same" "$work/stderr" '^[0-2][0-9]:[0-5][0-9]:[0-6][0-9]\.[0-9]{6} > GET / '
+check "-vv shows the times and the ids" 0 "hello over tls" -s -vv "http://127.0.0.1:$http/"
+file_match "  the same" "$work/stderr" \
+  '^[0-2][0-9]:[0-5][0-9]:[0-6][0-9]\.[0-9]{6} \[0-0\] > GET / HTTP/1\.1'
+check "  and -vvv the dump" 0 "hello over tls" -s -vvv "http://127.0.0.1:$http/"
+file_match "  the same" "$work/stderr" \
+  '^[0-2][0-9]:[0-5][0-9]:[0-6][0-9]\.[0-9]{6} \[0-0\] => Send header, '
+rm -f "$trace"
+check "-v after --trace-ascii" 0 "hello over tls" --trace-ascii "$trace" -v \
+  "http://127.0.0.1:$http/"
+stderr_order "  takes its place, with curl's warning" \
+  "Warning: -v, --verbose overrides an earlier trace option" "> GET / HTTP/1.1"
+if [ -e "$trace" ]; then
+  echo "FAIL   and makes no file"
+  fail=1
+else
+  echo "ok     and makes no file"
+fi
+check "--trace after -v" 0 "hello over tls" -v --trace "$trace" "http://127.0.0.1:$http/"
+stderr_has "  warns" "Warning: --trace overrides an earlier trace/verbose option"
+stderr_lacks "  and shows no line of -v" "> GET"
+check "--trace-ascii after --trace" 0 "hello over tls" --trace "$trace" --trace-ascii "$trace" \
+  "http://127.0.0.1:$http/"
+stderr_has "  warns" "Warning: --trace-ascii overrides an earlier trace/verbose option"
+rm -f "$trace"
+check "--no-verbose after --trace-ascii" 0 "hello over tls" -s --trace-ascii "$trace" \
+  --no-verbose "http://127.0.0.1:$http/"
+if [ -e "$trace" ]; then
+  echo "FAIL   turns it off"
+  fail=1
+else
+  echo "ok     turns it off"
+fi
 
 # The TCP options of libcurl, in its order: TCP_NODELAY, then keepalive after 60 seconds, every
 # 60 seconds, 9 times.

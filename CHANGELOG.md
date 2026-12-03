@@ -136,6 +136,12 @@
   connection, failed with exit 55 (`Send failure: Connection reset by peer`) once the body
   was more than the socket buffers hold. As curl, securl reads the answer: one of 300 or
   more stops the body, with curl's lines of `-v`.
+- **`--trace` and `--trace-ascii`:** curl's dump of each part of the transfers, to a file,
+  `-` or `%`. `--trace-time` puts the local time before each line. As in curl, `-vv` adds the
+  ids and the times, `-vvv` the dump, the first `-v` of a word turns the ids and the times off,
+  and `-v` and `--trace` override each other with a warning.
+- **Fixed:** `-v` showed the trailers of a chunked HTTP/1 body. As in libcurl, only those of
+  HTTP/2 show.
 - **Missing files:** a file of `--cacert`, `--proxy-cacert`, `--netrc-file`, `--crlfile` or
   `--proxy-crlfile` that does not exist, or an empty name, now fails where the command line
   or a config file names it, as in curl, and without its own line after `-s`.

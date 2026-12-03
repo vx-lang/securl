@@ -1,5 +1,6 @@
 // A connection with a read buffer, for reading a response line by line and then its body. The
 // connection is plain TCP or a Unix-domain socket, or TLS over one after `start_tls`.
+import core::mem;
 import core::option;
 import core::result;
 import core::time;
@@ -54,6 +55,13 @@ struct Conn {
   // The HTTP version of the last response on the connection (10 or 11), or 0. After HTTP/1.0,
   // the next request on it goes as HTTP/1.0, as in libcurl (curl's test 1074).
   version_seen : i32,
+  // `tap`: the bytes that the reads give out are kept for the dump of `--trace`, in `taps` one
+  // piece for each read from the peer, and in `tapped` the piece of the read now. With
+  // `tap_whole`, each read from the peer is a piece as it comes, all of it.
+  tapping : bool,
+  tap_whole : bool,
+  taps : Vec<Vec<u8>>,
+  tapped : Vec<u8>,
 }
 
 /// A limit of bytes per second for one direction of a connection.
@@ -1093,7 +1101,11 @@ fn conn_of(net : NetStream, deadline : Instant) -> Conn {
     local_address : Vec<u8>::new(),
     unix : false,
     reused : false,
-    version_seen : 0
+    version_seen : 0,
+    tapping : false,
+    tap_whole : false,
+    taps : Vec<Vec<u8>>::new(),
+    tapped : Vec<u8>::new()
   };
 }
 
@@ -1370,6 +1382,11 @@ impl Conn {
           }
           self.start = 0;
           self.end = n as i32;
+          if self.tapping && self.tap_whole {
+            self.taps.push(range_of(&self.buffer, 0, self.end));
+          } else if self.tapping && self.tapped.len() > 0 {
+            self.taps.push(replace(&mut self.tapped, Vec<u8>::new()));
+          }
           pace(&mut self.recv_limit, n as i64, self.deadline);
           let _checked = self.speed_check()?;
           return Result<bool, Failure>::Ok(true);
@@ -1407,6 +1424,9 @@ impl Conn {
         stop = stop + 1;
       }
       append_range(line, &self.buffer, self.start, stop);
+      if self.tapping && !self.tap_whole {
+        append_range(&mut self.tapped, &self.buffer, self.start, stop);
+      }
       count = count + (stop - self.start);
       self.start = stop;
       if count > max {
@@ -1444,8 +1464,33 @@ impl Conn {
       stop = self.start + (max as i32);
     }
     let out = range_of(&self.buffer, self.start, stop);
+    if self.tapping && !self.tap_whole {
+      append(&mut self.tapped, &out);
+    }
     self.start = stop;
     return Result<Vec<u8>, Failure>::Ok(out);
+  }
+
+  /// Whether the reads from now on keep the bytes that they give out, for `taken`. With `whole`,
+  /// each read from the peer is kept all as it comes, and the bytes that wait now with it.
+  pub fn tap(self : &mut Conn, wanted : bool, whole : bool) -> void {
+    self.tapping = wanted;
+    self.tap_whole = whole;
+    self.taps = Vec<Vec<u8>>::new();
+    self.tapped = Vec<u8>::new();
+    if wanted && whole && self.start < self.end {
+      self.taps.push(range_of(&self.buffer, self.start, self.end));
+    }
+  }
+
+  /// The bytes that the reads gave out since the last time, one piece for each read from the
+  /// peer. The piece of the read now comes once all of it is given out, or with `all`.
+  pub fn taken(self : &mut Conn, all : bool) -> Vec<Vec<u8>> {
+    let mut out = replace(&mut self.taps, Vec<Vec<u8>>::new());
+    if self.tapped.len() > 0 && (all || self.start == self.end) {
+      out.push(replace(&mut self.tapped, Vec<u8>::new()));
+    }
+    return out;
   }
 }
 

@@ -354,22 +354,6 @@ fn file_time_of(headers : &Vec<Vec<u8>>) -> Option<i64> {
   return found;
 }
 
-/// Write `bytes` to standard error with `prefix` before each line, for `-v`.
-fn verbose_lines(console : &mut Console, prefix : *const i8, bytes : &Vec<u8>) -> void {
-  let mut out = Vec<u8>::new();
-  let mut start = 0;
-  while start < bytes.len() {
-    let mut end = find_byte(bytes, 10u8, start);
-    if end < 0 {
-      end = bytes.len() - 1;
-    }
-    push_lit(&mut out, prefix);
-    append_range(&mut out, bytes, start, end + 1);
-    start = end + 1;
-  }
-  console.verbose_text(&out);
-}
-
 /// The request as `-v` shows it. Over HTTP/2, curl ends the request line with `HTTP/2`, so
 /// the HTTP/1.1 text that `build_request` makes gets that version for the display.
 fn shown_request(request : &Vec<u8>, h2 : bool) -> Vec<u8> {
@@ -392,10 +376,7 @@ fn show_note(console : &mut Console, text : &Vec<u8>) -> void {
 }
 
 fn verbose_info(console : &mut Console, text : &Vec<u8>) -> void {
-  let mut out = lit("* ");
-  append(&mut out, text);
-  push_lit(&mut out, "\n");
-  console.verbose_text(&out);
+  console.info(text);
 }
 
 /// `host:port` with brackets around an IPv6 address.
@@ -868,6 +849,7 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
 /// count too.
 fn write_body(c : &mut Conn, out : &mut Output, console : &mut Console, part : &Vec<u8>,
 info : &mut TransferInfo) -> Result<i32, Failure> {
+  dump_taken(c, console, false);
   let before = out.raw_in;
   match out.write(console, part) {
     Result<i32, Failure>::Ok(_n) => {
@@ -880,6 +862,16 @@ info : &mut TransferInfo) -> Result<i32, Failure> {
       info.size_download = info.size_download + (out.raw_in - before);
       return Result<i32, Failure>::Err(f);
     }
+  }
+}
+
+/// The bytes of the body that the reads of `c` gave out, with their chunks, for the dump of
+/// `--trace`: one dump for each read from the peer, as libcurl's raw writer has them. The read
+/// now waits until all of it is taken, unless `all`.
+fn dump_taken(c : &mut Conn, console : &mut Console, all : bool) -> void {
+  let pieces = c.taken(all);
+  for p in pieces.iter() {
+    console.dump_in(p);
   }
 }
 
@@ -1593,7 +1585,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     if ignored && head.content_length >= 0i64 && !head.chunked && !head.has_transfer_encoding {
       verbose_info(console, &lit("setting size while ignoring"));
     }
-    verbose_lines(console, "< ", &head_end);
+    console.header_in(&head_end);
   }
   // `-z`: as libcurl's `http_firstwrite`, the body of a final response whose Last-Modified
   // does not meet the condition does not come, and the response counts as a 304. Not when a
@@ -1706,9 +1698,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
   }
   if trailers.len() > 0 {
-    // libcurl gives the trailers to the headers of the transfer, and so to `-v`.
-    if cfg.verbose {
-      verbose_lines(console, "< ", &trailers);
+    // libcurl gives the trailers to the headers of the transfer. Only those of HTTP/2 go to
+    // `-v` too: the ones of HTTP/1 chunks show only in the dump of the body.
+    if cfg.verbose && use_h2 {
+      console.header_in(&trailers);
     }
     let _w = write_head(console, sinks, cfg.include, &trailers, false, u)?;
   }
@@ -2005,7 +1998,7 @@ fn verbose_head(console : &mut Console, raw : &Vec<u8>, notes : &HeadNotes) -> v
       }
       k = k + 1;
     }
-    verbose_lines(console, "< ", lines.get_ref(i));
+    console.header_in(lines.get_ref(i));
     i = i + 1;
   }
   let mut k = 0;
@@ -3171,9 +3164,7 @@ fn show_failure(console : &mut Console, f : &Failure, conn_id : i32) -> void {
   }
   if f.head_tail.len() > 0 {
     // curl's tool writes header data with its prefix only where a line starts.
-    let mut out = lit("< ");
-    append(&mut out, &f.head_tail);
-    console.verbose_text(&out);
+    console.header_in(&f.head_tail);
   }
   if conn_id >= 0 && !f.conn_done {
     let mut m = lit("closing connection #");
@@ -3202,7 +3193,7 @@ fn head_failure(console : &mut Console, verbose : bool, head_end : &Vec<u8>, f :
   let mut out = f;
   if verbose {
     verbose_info(console, &out.message);
-    verbose_lines(console, "< ", head_end);
+    console.header_in(head_end);
     out.shown = true;
   }
   return out;
@@ -3279,7 +3270,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     let _sent = h2_send_request(h2, c, &request, &u.scheme, body, sends_body_now)?;
     info.time_pretransfer = info.time_pretransfer + request_us(info);
     if cfg.verbose {
-      verbose_lines(console, "> ", &shown_request(&request, true));
+      console.header_out(&shown_request(&request, true));
     }
     if sends_body_now {
       info.size_upload = body.len() as i64;
@@ -3288,6 +3279,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
         info.size_upload = h2.body_sent;
       }
       console.data_out(first_send(info.size_upload, request.len(), false));
+      dump_sent(console, body, 0, info.size_upload as i32);
     }
     if cfg.verbose && h2.sent_end {
       verbose_info(console, &sent_off(info.size_upload));
@@ -3325,7 +3317,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     // libcurl's pretransfer time: the request went, and its body goes next.
     info.time_pretransfer = info.time_pretransfer + request_us(info);
     if cfg.verbose {
-      verbose_lines(console, "> ", &shown_request(&request, false));
+      console.header_out(&shown_request(&request, false));
     }
     let mut send_body = sends_body_now;
     if waits {
@@ -3355,6 +3347,11 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
         went = send_body(c, h2, cfg, info, body, first, watch)?;
       }
       info.size_upload = went.sent as i64;
+      if chunked_upload {
+        dump_sent(console, &chunks, first, went.sent);
+      } else {
+        dump_sent(console, body, first, went.sent);
+      }
       if went.stopped {
         req_info.stopped_body = true;
         req_info.body_sent = went.sent as i64;
@@ -3483,6 +3480,32 @@ failed : &mut Option<Failure>) -> Result<i32, Failure> {
     at = end;
   }
   return Result<i32, Failure>::Ok(at);
+}
+
+/// The body bytes of a request that went, `payload` up to `sent`, for the dump of `--trace`:
+/// the first `first` bytes, which went with the head, and then pieces of 64 KiB as `send_rest`
+/// sends them.
+fn dump_sent(console : &mut Console, payload : &Vec<u8>, first : i32, sent : i32) -> void {
+  if !console.dumps() {
+    return;
+  }
+  let mut at = 0;
+  if first > 0 {
+    let mut end = first;
+    if end > sent {
+      end = sent;
+    }
+    console.dump_out(&range_of(payload, 0, end));
+    at = first;
+  }
+  while at < sent {
+    let mut end = at + 65536;
+    if end > sent {
+      end = sent;
+    }
+    console.dump_out(&range_of(payload, at, end));
+    at = end;
+  }
 }
 
 /// curl's line of `-v` when a response stopped the body after `sent` bytes of it.
@@ -3923,7 +3946,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     }
     let _sent = c.send(&request)?;
     if cfg.verbose {
-      verbose_lines(console, "> ", &request);
+      console.header_out(&request);
     }
     // A reply that is no HTTP/1 status line is curl's "Invalid response header" (test 750). As
     // libcurl's CONNECT, a Transfer-Encoding only says whether the body is chunked: the head is
@@ -3931,7 +3954,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     let head = read_head(c, true, false, &mut info.size_header_total, 0i64,
       fail_lit(WEIRD_SERVER_REPLY, "Invalid response header"), false)?;
     if cfg.verbose {
-      verbose_lines(console, "< ", &head.raw);
+      console.header_in(&head.raw);
     }
     if head.error_code != 0 {
       return Result<bool, Failure>::Err(fail_with(head.error_code, clone_bytes(&head.error)));
@@ -4300,7 +4323,14 @@ note : bool) -> Result<i32, Failure> {
       }
       console.data_in(waiting);
     }
-    let _r = read_body(c, head, raw, out, console, info, trailers)?;
+    // A chunked body dumps each read as it came, with any bytes after the last chunk, as
+    // libcurl's raw writer has them. Any other body dumps the bytes that it took.
+    let dumped = note && console.dumps();
+    c.tap(dumped, head.chunked);
+    let read = read_body(c, head, raw, out, console, info, trailers);
+    dump_taken(c, console, true);
+    c.tap(false, false);
+    let _r = read?;
     // libcurl calls the progress callback once more when the transfer is done.
     console.progress_download(info.expected_size, info.size_download);
     return Result<i32, Failure>::Ok(0);
@@ -4314,6 +4344,7 @@ note : bool) -> Result<i32, Failure> {
     }
     if note {
       console.data_in(part.len() as i64);
+      console.dump_in(&part);
     }
     let _w = write_body(c, out, console, &part, info)?;
   }
