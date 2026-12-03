@@ -15,6 +15,8 @@ import std::io;
 import std::net;
 import std::root;
 import std::string;
+import std::sync::arc;
+import std::sync::mutex;
 import std::time;
 import std::vec;
 import sys::console;
@@ -37,6 +39,7 @@ import securl::output;
 import securl::pin;
 import securl::pool;
 import securl::progress;
+import securl::screen;
 import securl::fetch;
 import securl::url;
 import securl::variables;
@@ -157,13 +160,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
   ignore_sigpipe();
   // The rights to the terminal. Only the code that gets them can use them.
   let mut console = Console {
-    out : root.stdout,
-    err : root.stderr,
-    err_file : Option<File>::None(),
-    err_to_stdout : false,
-    progress : hidden_meter(),
-    bar : no_bar(),
-    meter : no_meter(),
+    screen : new_screen(root.stdout, root.stderr),
     data_notes : false,
     noted_data : false,
     line_open : false,

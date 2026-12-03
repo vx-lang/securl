@@ -1,0 +1,131 @@
+// Standard output, standard error, and the progress meters that standard error shows. The
+// console and the connection of the transfer share them: while a read from the peer waits, the
+// connection redraws the meters each second, as libcurl does while no bytes move.
+import core::option;
+import core::result;
+import std::fs;
+import std::io;
+import std::sync::arc;
+import std::sync::mutex;
+import std::vec;
+import securl::bytes;
+import securl::failure;
+import securl::progress;
+
+/// The rights to standard output and standard error, where `--stderr` sends standard error, and
+/// the meters of the transfer now.
+struct Screen {
+  out : Stdout,
+  err : Stderr,
+  err_file : Option<File>,
+  err_to_stdout : bool,
+  // The progress meter of the transfer now, or its bar with `-#`, and the meter of
+  // `--parallel`.
+  progress : ProgressMeter,
+  bar : ProgressBar,
+  meter : ParallelMeter,
+}
+
+/// The screen of the program, with no meter yet. Only `main` has the rights to make one.
+pub fn new_screen(out : Stdout, err : Stderr) -> Arc<Mutex<Screen>> {
+  let s = Screen {
+    out : out,
+    err : err,
+    err_file : Option<File>::None(),
+    err_to_stdout : false,
+    progress : hidden_meter(),
+    bar : no_bar(),
+    meter : no_meter()
+  };
+  return Arc<Mutex<Screen>>::new(Mutex<Screen>::new(s));
+}
+
+impl Screen {
+  /// Write all of `bytes` to standard output. False when the output is closed.
+  pub fn to_stdout(self : &mut Screen, bytes : &Vec<u8>) -> bool {
+    return self.out.write_all(bytes).is_ok();
+  }
+
+  /// Write `bytes` where standard error goes.
+  pub fn to_stderr(self : &mut Screen, bytes : &Vec<u8>) -> void {
+    if self.err_to_stdout {
+      let _o = self.out.write_all(bytes);
+      return;
+    }
+    match &mut self.err_file {
+      Option<File>::Some(f) => {
+        let _w = write_all_to_file(f, bytes);
+      },
+      Option<File>::None() => {
+        let _r = self.err.write_all(bytes);
+      }
+    }
+  }
+
+  /// Write `bytes` where standard error goes, unless there are none.
+  pub fn to_stderr_if_any(self : &mut Screen, bytes : &Vec<u8>) -> void {
+    if bytes.len() > 0 {
+      self.to_stderr(bytes);
+    }
+  }
+
+  /// The counts that the bar took, to the meter of `--parallel`.
+  pub fn meter_counts(self : &mut Screen) -> void {
+    let text = self.meter.counts(self.bar.dl_total, self.bar.dl_now, self.bar.ul_total,
+      self.bar.ul_now);
+    self.to_stderr_if_any(&text);
+  }
+
+  /// Redraw the meters with the counts they have, when it is time.
+  fn tick(self : &mut Screen) -> void {
+    let line = self.progress.tick();
+    self.to_stderr_if_any(&line);
+    let text = self.bar.tick();
+    self.to_stderr_if_any(&text);
+    let meter = self.meter.tick();
+    self.to_stderr_if_any(&meter);
+  }
+}
+
+/// The right to redraw the meters, and nothing else, which the connection of a transfer gets.
+struct MeterClock {
+  screen : Arc<Mutex<Screen>>,
+}
+
+/// A clock for the meters of `screen`.
+pub fn clock_of(screen : &Arc<Mutex<Screen>>) -> MeterClock {
+  return MeterClock {
+    screen : screen.clone()
+  };
+}
+
+impl MeterClock {
+  /// Redraw the meters, as libcurl does each second while no bytes move.
+  pub fn tick(self : &MeterClock) -> void {
+    let mut g = self.screen.get().lock();
+    g.get().tick();
+  }
+}
+
+pub fn write_error() -> Failure {
+  return fail_lit(WRITE_ERROR, "Failure writing output to destination");
+}
+
+/// Write all of `bytes` in as many writes as the file takes.
+pub fn write_all_to_file(file : &mut File, bytes : &Vec<u8>) -> Result<i32, Failure> {
+  let mut rest = clone_bytes(bytes);
+  while rest.len() > 0 {
+    match file.write(&rest) {
+      Result<u64, FileError>::Ok(n) => {
+        if n == 0u64 || (n as i32) > rest.len() {
+          return Result<i32, Failure>::Err(write_error());
+        }
+        rest = rest_from(&rest, n as i32);
+      },
+      Result<u64, FileError>::Err(_e) => {
+        return Result<i32, Failure>::Err(write_error());
+      }
+    }
+  }
+  return Result<i32, Failure>::Ok(0);
+}

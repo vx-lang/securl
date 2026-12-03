@@ -183,6 +183,12 @@ impl ProgressBar {
     return self.update();
   }
 
+  /// curl's progress callback with the same counts, which libcurl calls each second while no
+  /// bytes move: the `#` fly on while the size is not known.
+  pub fn tick(self : &mut ProgressBar) -> Vec<u8> {
+    return self.update();
+  }
+
   /// Forget the counts of the last transfer, for one that starts.
   pub fn forget_counts(self : &mut ProgressBar) -> void {
     self.dl_total = 0i64;
@@ -545,6 +551,14 @@ impl ParallelMeter {
       self.ul_total = ul_total;
     }
     self.ul_now = ul_now;
+    return self.line(false);
+  }
+
+  /// The line with the same counts, which curl draws each second while no bytes move.
+  pub fn tick(self : &mut ParallelMeter) -> Vec<u8> {
+    if !self.live {
+      return Vec<u8>::new();
+    }
     return self.line(false);
   }
 
@@ -1008,14 +1022,29 @@ impl ProgressMeter {
     return self.update(false);
   }
 
+  /// The line with the same counts, which libcurl draws each second while no bytes move.
+  pub fn tick(self : &mut ProgressMeter) -> Vec<u8> {
+    return self.update(false);
+  }
+
   /// The request ended, as libcurl's `Curl_pgrsDone`: a last line, and a newline. `complete`
-  /// says that all of the response came. A request that did not connect draws nothing.
-  pub fn request_done(self : &mut ProgressMeter, complete : bool) -> Vec<u8> {
+  /// says that all of the response came, and `follows` that a redirect or the same request
+  /// again follows it. A request that did not connect draws nothing.
+  pub fn request_done(self : &mut ProgressMeter, complete : bool, follows : bool) -> Vec<u8> {
     if !self.shown || !self.connected {
       return Vec<u8>::new();
     }
+    let mut out = Vec<u8>::new();
+    if complete {
+      // libcurl draws a line when the response is complete, and one more at the end of that
+      // step unless it goes on to the next request.
+      append(&mut out, &self.update(true));
+      if !follows {
+        append(&mut out, &self.update(true));
+      }
+    }
     self.lastshow_us = -1i64;
-    let mut out = self.update(complete);
+    append(&mut out, &self.update(complete));
     out.push(10u8);
     self.connected = false;
     return out;

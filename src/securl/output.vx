@@ -14,9 +14,12 @@ import securl::bytes;
 import securl::failure;
 import securl::decoder;
 import securl::progress;
+import securl::screen;
 import securl::tlsinfo;
 import sys::console;
 import sys::tls;
+import std::sync::arc;
+import std::sync::mutex;
 import std::time;
 
 // libcurl's limit of content encodings on one response.
@@ -33,15 +36,9 @@ const DUMP_BIN : i32 = 3;
 /// `--stderr` sends what would go to standard error to a file, which the tool opens, or to
 /// standard output with `-`.
 struct Console {
-  out : Stdout,
-  err : Stderr,
-  err_file : Option<File>,
-  err_to_stdout : bool,
-  // The progress meter of the transfer now, or its bar with `-#`, and the meter of
-  // `--parallel`.
-  progress : ProgressMeter,
-  bar : ProgressBar,
-  meter : ParallelMeter,
+  // Standard output, standard error, and the meters, which the connection of the transfer
+  // shares to redraw the meters while it waits.
+  screen : Arc<Mutex<Screen>>,
   // `-v`: curl's `{ [N bytes data]` notes, which it writes when the output of the transfer does
   // not go to a terminal, for the first data after each other line of `-v`.
   data_notes : bool,
@@ -76,36 +73,31 @@ struct Console {
 impl Console {
   /// Write all of `bytes` to standard output. False when the output is closed.
   pub fn to_stdout(self : &mut Console, bytes : &Vec<u8>) -> bool {
-    return self.out.write_all(bytes).is_ok();
+    let mut g = self.screen.get().lock();
+    return g.get().to_stdout(bytes);
   }
 
   /// Write `bytes` to standard error, or where `--stderr` sends it. A closed standard error is
   /// not an error for curl.
   pub fn to_stderr(self : &mut Console, bytes : &Vec<u8>) -> void {
-    if self.err_to_stdout {
-      let _o = self.out.write_all(bytes);
-      return;
-    }
-    match &mut self.err_file {
-      Option<File>::Some(f) => {
-        let _w = write_all_to_file(f, bytes);
-      },
-      Option<File>::None() => {
-        let _r = self.err.write_all(bytes);
-      }
-    }
+    let mut g = self.screen.get().lock();
+    g.get().to_stderr(bytes);
   }
 
   /// From now on, write what goes to standard error to `file`, as `--stderr FILE` does.
   pub fn stderr_to_file(self : &mut Console, file : File) -> void {
-    self.err_file = Option<File>::Some(file);
-    self.err_to_stdout = false;
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.err_file = Option<File>::Some(file);
+    s.err_to_stdout = false;
   }
 
   /// From now on, write what goes to standard error to standard output, as `--stderr -` does.
   pub fn stderr_to_stdout(self : &mut Console) -> void {
-    self.err_file = Option<File>::None();
-    self.err_to_stdout = true;
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.err_file = Option<File>::None();
+    s.err_to_stdout = true;
   }
 
   /// `text`, which starts with the prefix of a line of `-v` such as `* ` or `< `. On a line that
@@ -232,7 +224,7 @@ impl Console {
   /// Write `bytes` where the dump goes.
   fn trace_write(self : &mut Console, bytes : &Vec<u8>) -> void {
     if self.trace_stdout {
-      let _o = self.out.write_all(bytes);
+      let _o = self.to_stdout(bytes);
       return;
     }
     if self.trace_file.is_none() {
@@ -548,106 +540,118 @@ impl Console {
 
   /// Draw `bar` for the transfer that starts, in the place of the bar before.
   pub fn bar_start(self : &mut Console, bar : ProgressBar) -> void {
-    self.bar = bar;
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.bar = bar;
   }
 
   /// The counts of the download for the progress bar and the meter: the length of the body, or
   /// -1, and the bytes so far.
   pub fn progress_download(self : &mut Console, total : i64, now : i64) -> void {
-    let line = self.progress.download(total, now);
-    self.to_stderr_if_any(&line);
-    let text = self.bar.download(total, now);
-    self.to_stderr_if_any(&text);
-    self.meter_counts();
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    let line = s.progress.download(total, now);
+    s.to_stderr_if_any(&line);
+    let text = s.bar.download(total, now);
+    s.to_stderr_if_any(&text);
+    s.meter_counts();
   }
 
   /// The counts of the upload, as `progress_download`.
   pub fn progress_upload(self : &mut Console, total : i64, now : i64) -> void {
-    let line = self.progress.upload(total, now);
-    self.to_stderr_if_any(&line);
-    let text = self.bar.upload(total, now);
-    self.to_stderr_if_any(&text);
-    self.meter_counts();
-  }
-
-  fn to_stderr_if_any(self : &mut Console, bytes : &Vec<u8>) -> void {
-    if bytes.len() > 0 {
-      self.to_stderr(bytes);
-    }
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    let line = s.progress.upload(total, now);
+    s.to_stderr_if_any(&line);
+    let text = s.bar.upload(total, now);
+    s.to_stderr_if_any(&text);
+    s.meter_counts();
   }
 
   /// Draw the progress meter `m` for the transfer of a URL that starts.
   pub fn progress_start(self : &mut Console, m : ProgressMeter) -> void {
-    self.progress = m;
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.progress = m;
   }
 
   /// The transfer of the URL ended: no meter until the next one starts.
   pub fn progress_end(self : &mut Console) -> void {
-    self.progress = hidden_meter();
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.progress = hidden_meter();
   }
 
   /// A request of the transfer starts: the first, a redirect, or one again with credentials.
   pub fn request_starts(self : &mut Console) -> void {
-    self.progress.start_request();
+    let mut g = self.screen.get().lock();
+    g.get().progress.start_request();
   }
 
   /// The connection of the request is up, and the progress meter draws its first line.
   pub fn request_connected(self : &mut Console) -> void {
-    let line = self.progress.connect_done();
-    self.to_stderr_if_any(&line);
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    let line = s.progress.connect_done();
+    s.to_stderr_if_any(&line);
   }
 
-  /// The request ended. `complete` says that all of the response came.
-  pub fn request_ends(self : &mut Console, complete : bool) -> void {
-    let line = self.progress.request_done(complete);
-    self.to_stderr_if_any(&line);
+  /// The request ended. `complete` says that all of the response came, and `follows` that a
+  /// redirect or the same request again follows it.
+  pub fn request_ends(self : &mut Console, complete : bool, follows : bool) -> void {
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    let line = s.progress.request_done(complete, follows);
+    s.to_stderr_if_any(&line);
   }
 
-  /// The counts that the bar took, to the meter of `--parallel`.
-  fn meter_counts(self : &mut Console) -> void {
-    let text = self.meter.counts(self.bar.dl_total, self.bar.dl_now, self.bar.ul_total,
-      self.bar.ul_now);
-    if text.len() > 0 {
-      self.to_stderr(&text);
-    }
+  /// The right to redraw the meters while the connection waits, for the connection.
+  pub fn meter_clock(self : &Console) -> MeterClock {
+    return clock_of(&self.screen);
   }
 
   /// `--parallel`: draw `meter` for the transfers of the run.
   pub fn meter_start(self : &mut Console, meter : ParallelMeter) -> void {
-    self.meter = meter;
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.meter = meter;
   }
 
   /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
   pub fn meter_try(self : &mut Console, kept : i64) -> void {
-    self.progress.start_try();
-    self.bar.forget_counts();
-    self.meter.start_try(kept);
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    s.progress.start_try();
+    s.bar.forget_counts();
+    s.meter.start_try(kept);
   }
 
   /// The try failed, and the transfer goes again.
   pub fn meter_retry(self : &mut Console) -> void {
-    self.meter.retry();
+    let mut g = self.screen.get().lock();
+    g.get().meter.retry();
   }
 
   /// The transfer ended.
   pub fn meter_done(self : &mut Console) -> void {
-    self.meter.done();
+    let mut g = self.screen.get().lock();
+    g.get().meter.done();
   }
 
   /// The last line of the meter, after all the transfers.
   pub fn meter_end(self : &mut Console) -> void {
-    let text = self.meter.finish();
-    if text.len() > 0 {
-      self.to_stderr(&text);
-    }
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    let text = s.meter.finish();
+    s.to_stderr_if_any(&text);
   }
 
   /// End the progress bar of the transfer.
   pub fn bar_end(self : &mut Console) -> void {
-    let text = self.bar.finish();
-    if text.len() > 0 {
-      self.to_stderr(&text);
-    }
+    let mut g = self.screen.get().lock();
+    let s = g.get();
+    let text = s.bar.finish();
+    s.to_stderr_if_any(&text);
   }
 }
 
@@ -790,29 +794,6 @@ fn coding_names(list : &Vec<u8>) -> Vec<Vec<u8>> {
     }
   }
   return names;
-}
-
-fn write_error() -> Failure {
-  return fail_lit(WRITE_ERROR, "Failure writing output to destination");
-}
-
-/// Write all of `bytes` in as many writes as the file takes.
-fn write_all_to_file(file : &mut File, bytes : &Vec<u8>) -> Result<i32, Failure> {
-  let mut rest = clone_bytes(bytes);
-  while rest.len() > 0 {
-    match file.write(&rest) {
-      Result<u64, FileError>::Ok(n) => {
-        if n == 0u64 || (n as i32) > rest.len() {
-          return Result<i32, Failure>::Err(write_error());
-        }
-        rest = rest_from(&rest, n as i32);
-      },
-      Result<u64, FileError>::Err(_e) => {
-        return Result<i32, Failure>::Err(write_error());
-      }
-    }
-  }
-  return Result<i32, Failure>::Ok(0);
 }
 
 impl Output {

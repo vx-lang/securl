@@ -1308,6 +1308,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     &key, deadline, auth, session, info, console, sinks)?;
   console.request_connected();
   let mut c = link.conn;
+  c.set_clock(console.meter_clock());
   let mut h2 = link.h2;
   if req_info.auth.failed {
     // libcurl signs with `--aws-sigv4` after the connect, so its error comes now, and the
@@ -1760,7 +1761,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   if ended_message.len() > 0 {
     // libcurl ends the meter of the request, and then its decoders find the error.
-    console.request_ends(true);
+    console.request_ends(true, false);
     if cfg.verbose {
       verbose_info(console, &ended_message);
     }
@@ -4382,7 +4383,12 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       &scope, same_host,
       has_referer, &referer, deadline, form_boundary, &mut auth, session, console, sinks,
       info, opener);
-    console.request_ends(done.is_ok());
+    // A response that `-L` follows, or after which the request goes again, is not the end.
+    let follows = match &done {
+      Result<Hop, Failure>::Ok(h) => { h.follow || h.retry || h.expect_failed },
+      Result<Hop, Failure>::Err(_f) => { false }
+    };
+    console.request_ends(done.is_ok(), follows);
     // A time limit gets curl's message now, so that `-v` shows it.
     let hop = match done {
       Result<Hop, Failure>::Ok(h) => { h },

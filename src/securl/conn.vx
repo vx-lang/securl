@@ -17,9 +17,12 @@ import securl::address;
 import securl::bytes;
 import securl::failure;
 import securl::progress;
+import securl::screen;
 
 // A read takes at most this much, as the buffer that curl's tool sets (CURLOPT_BUFFERSIZE).
 const READ_BUFFER_SIZE : i32 = 102400;
+// How often a wait redraws the meters, as libcurl while no bytes move.
+const TICK_MS : u64 = 1000u64;
 // Under `--limit-rate`, a send goes in pieces of at most this much.
 const SEND_PIECE : i32 = 16384;
 
@@ -42,6 +45,8 @@ struct Conn {
   // `--limit-rate`, for the bytes that arrive and for those that go.
   recv_limit : RateLimit,
   send_limit : RateLimit,
+  // Once the connection is up, a wait redraws the meters each second with this.
+  clock : Option<MeterClock>,
   // curl's number of the connection, for `-v`.
   id : i32,
   // The two ends of the connection as `ip:port`, for `%{local_ip}`, `%{remote_ip}` and
@@ -113,8 +118,10 @@ fn no_limit() -> RateLimit {
 }
 
 /// Count `n` more bytes of `limit`, and wait until its rate allows them, but not past
-/// `deadline`. Over the whole transfer, the bytes then go no faster than the rate.
-fn pace(limit : &mut RateLimit, n : i64, deadline : Instant) -> void {
+/// `deadline`. Over the whole transfer, the bytes then go no faster than the rate. A `clock`
+/// redraws the meters each second of the wait.
+fn pace(limit : &mut RateLimit, n : i64, deadline : Instant, clock : &Option<MeterClock>)
+-> void {
   if limit.rate <= 0i64 {
     return;
   }
@@ -126,12 +133,33 @@ fn pace(limit : &mut RateLimit, n : i64, deadline : Instant) -> void {
       if deadline < until {
         until = deadline;
       }
-      if Instant::now() < until {
-        let _slept = sleep_until(until);
+      while Instant::now() < until {
+        let mut wake = until;
+        let tick = deadline_after(Duration::from_millis(TICK_MS));
+        let ticks = clock.is_some() && tick < until;
+        if ticks {
+          wake = tick;
+        }
+        if !sleep_until(wake) {
+          return;
+        }
+        if ticks {
+          tick_of(clock);
+        }
       }
       return;
     },
     Option<Instant>::None() => {}
+  }
+}
+
+/// Redraw the meters with `clock`, if there is one.
+fn tick_of(clock : &Option<MeterClock>) -> void {
+  match clock {
+    Option<MeterClock>::Some(c) => {
+      c.tick();
+    },
+    Option<MeterClock>::None() => {}
   }
 }
 
@@ -1096,6 +1124,7 @@ fn conn_of(net : NetStream, deadline : Instant) -> Conn {
     speed : no_speed_check(),
     recv_limit : no_limit(),
     send_limit : no_limit(),
+    clock : Option<MeterClock>::None(),
     id : 0,
     remote_address : Vec<u8>::new(),
     local_address : Vec<u8>::new(),
@@ -1305,7 +1334,7 @@ impl Conn {
           end = bytes.len();
         }
         let _sent = self.send_all(&range_of(bytes, at, end))?;
-        pace(&mut self.send_limit, (end - at) as i64, self.deadline);
+        pace(&mut self.send_limit, (end - at) as i64, self.deadline, &self.clock);
         at = end;
       }
       return Result<i32, Failure>::Ok(0);
@@ -1366,11 +1395,24 @@ impl Conn {
     if self.closed {
       return Result<bool, Failure>::Ok(false);
     }
+    // Once the connection is up, the wait redraws the meters each second.
+    let mut next_tick = Instant::never();
+    if self.clock.is_some() {
+      next_tick = deadline_after(Duration::from_millis(TICK_MS));
+    }
     loop {
       // Under `--speed-limit`, the wait wakes for the check each second.
-      let wakes = self.speed.limit > 0i64 && self.speed.next_check < self.wait_until;
+      let checks = self.speed.limit > 0i64;
+      let mut wake = self.wait_until;
+      if checks && self.speed.next_check < wake {
+        wake = self.speed.next_check;
+      }
+      if next_tick < wake {
+        wake = next_tick;
+      }
+      let wakes = wake < self.wait_until;
       if wakes {
-        self.stream.set_deadline(self.speed.next_check);
+        self.stream.set_deadline(wake);
       }
       let result = self.stream.read(&mut self.buffer);
       if wakes {
@@ -1389,14 +1431,20 @@ impl Conn {
           } else if self.tapping && self.tapped.len() > 0 {
             self.taps.push(replace(&mut self.tapped, Vec<u8>::new()));
           }
-          pace(&mut self.recv_limit, n as i64, self.deadline);
+          pace(&mut self.recv_limit, n as i64, self.deadline, &self.clock);
           let _checked = self.speed_check()?;
           return Result<bool, Failure>::Ok(true);
         },
         Result<u64, TlsError>::Err(e) => {
           if wakes && e.code == OPERATION_TIMEDOUT && !cancelled()
              && !past_deadline(self.wait_until) {
-            let _checked = self.speed_check()?;
+            if checks && past_deadline(self.speed.next_check) {
+              let _checked = self.speed_check()?;
+            }
+            if past_deadline(next_tick) {
+              tick_of(&self.clock);
+              next_tick = deadline_after(Duration::from_millis(TICK_MS));
+            }
             continue;
           }
           return Result<bool, Failure>::Err(failure_of(e));
@@ -1471,6 +1519,11 @@ impl Conn {
     }
     self.start = stop;
     return Result<Vec<u8>, Failure>::Ok(out);
+  }
+
+  /// From now on, a wait redraws the meters each second with `clock`.
+  pub fn set_clock(self : &mut Conn, clock : MeterClock) -> void {
+    self.clock = Option<MeterClock>::Some(clock);
   }
 
   /// The lines of curl's trace parts of the connection go to `trace` from now on.

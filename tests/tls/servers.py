@@ -32,7 +32,7 @@ tlsproxy unix-http unix-https unix-socks tls12 haproxy mtlsproxy optmtls":
   "hello nobody" when none came.
 
 On both HTTP servers, `/stall` sends 10 of the 100 bytes of its body and then waits, for the
-time limits of reads, and `/huge-chunk` sends a chunk size too large for 64 bits. The paths of
+time limits of reads, `/late-head` answers after 1.5 seconds, and `/huge-chunk` sends a chunk size too large for 64 bits. The paths of
 `ENDLESS` send a status line, a header, a chunk-size line or a trailer that never ends, and
 `/chunk-junk` a chunk with no CRLF after its data. `/endless-1xx` sends `100 Continue` heads
 for ever, and `/cookies-50-bad` 50 Set-Cookie headers for another domain and then `ok=1`. The
@@ -357,6 +357,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"0123456789")
             self.wfile.flush()
             time.sleep(10)
+        elif self.path == "/late-head":
+            # The head of the response comes after 1.5 seconds.
+            time.sleep(1.5)
+            self.send_body(b"late\n")
         elif self.path == "/to-host":
             # A redirect to /host on the same server.
             self.send_response(302)

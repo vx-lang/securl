@@ -898,6 +898,36 @@ printf 'hello world' > "$work/upload.txt"
 check "  of a chunked upload" 0 "21" -s -T "$work/upload.txt" -H 'Transfer-Encoding: chunked' \
   -o /dev/null -w '%{size_upload}' "http://127.0.0.1:$http/"
 
+# The progress meter: as libcurl, a line when the connection is up, one each second while no
+# bytes move, two when the response is complete (one before a redirect), and a last one.
+meter_lines() {
+  got=$(tr -cd '\r' < "$work/stderr" | wc -c)
+  if [ "$got" -eq "$2" ]; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: $got lines, want $2"
+    fail=1
+  fi
+}
+check "the meter of a request" 0 "" -o /dev/null "http://127.0.0.1:$http/"
+meter_lines "  draws 4 lines" 4
+check "  and of a redirect that -L follows" 0 "" -L -o /dev/null "http://127.0.0.1:$http/to-host"
+meter_lines "  draws 7" 7
+# meter_has NAME REGEX: a line of the meter matches REGEX.
+meter_has() {
+  if tr '\r' '\n' < "$work/stderr" | grep -qE "$2"; then
+    echo "ok   $1"
+  else
+    echo "FAIL $1: no line like '$2':"
+    tr '\r' '\n' < "$work/stderr" | sed 's/^/     /'
+    fail=1
+  fi
+}
+check "  goes on while a body stalls" 28 "" -m 2 -o "$work/stalled" "http://127.0.0.1:$http/stall"
+meter_has "  with a line after 1 second" "^ 10 +100 +10 +10 .* 00:01 "
+check "  and while the head waits" 0 "" -o /dev/null "http://127.0.0.1:$http/late-head"
+meter_has "  with a line after 1 second" "^  0 +0 +0 +0 .* 00:01 "
+
 # --crlf: each LF of a body that does not follow a CR goes as CRLF, and the body goes in chunks,
 # as in curl. The 9 bytes become 11, and 21 with the chunks.
 printf 'a\nb\r\nc\rd\n' > "$work/lines.txt"

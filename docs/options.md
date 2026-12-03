@@ -49,8 +49,8 @@ does not have).
   another. So `--parallel-max` changes nothing, and `--fail-early` stops before the next one.
 - **`--speed-limit` and `--speed-time`:** curl's check, while securl reads. An upload that
   stops waits for `-m`.
-- **Progress meter and `-#`:** curl's meter and bar. The meter draws a line when bytes move,
-  not each second while none do.
+- **Progress meter and `-#`:** curl's meter and bar, also each second while no bytes come.
+  A send that waits on the server draws nothing until it ends.
 - **`-v`:** curl's lines, also for TLS, HTTP/2, SOCKS, cookies and the bind. A CA file that
   does not load fails before the handshake, with curl's message; curl sends its client hello
   first. Over HTTP/2, a `[N bytes data]` line can come at another place, as securl sends its
