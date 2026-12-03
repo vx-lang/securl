@@ -28,7 +28,7 @@ rated High) and HTTP/2; each row names the file. One more, a use after free in T
 caching, cannot happen: securl keeps no TLS sessions.
 
 The limits: a stop still fails the transfer, an integer in Vx wraps, and the trusted code has
-no such guarantee: `src/sys` (344 items, 315 of them OpenSSL calls), OpenSSL itself and Vx's
+no such guarantee: `src/sys` (345 items, 316 of them OpenSSL calls), OpenSSL itself and Vx's
 runtime.
 
 ## The other bugs

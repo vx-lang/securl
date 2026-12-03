@@ -1144,6 +1144,11 @@ impl Conn {
     return true;
   }
 
+  /// Whether bytes from the peer, or its end, wait to be read.
+  pub fn has_input(self : &Conn) -> bool {
+    return self.start < self.end || self.stream.input_pending();
+  }
+
   /// Wait at most `ms` milliseconds for bytes from the peer, or for its end. True when some
   /// came or the connection ended; false when the time passed first.
   pub fn wait_readable(self : &mut Conn, ms : i64) -> Result<bool, Failure> {

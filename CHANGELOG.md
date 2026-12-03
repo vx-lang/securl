@@ -132,6 +132,10 @@
 - **Fixed:** the client certificate of `--cert` went to every server of a transfer. As in
   curl, it now goes only to the first origin, and a redirect to another one shows none, even
   with `--location-trusted`.
+- **Fixed:** an upload to a server that answers before it reads the body, and then closes the
+  connection, failed with exit 55 (`Send failure: Connection reset by peer`) once the body
+  was more than the socket buffers hold. As curl, securl reads the answer: one of 300 or
+  more stops the body, with curl's lines of `-v`.
 - **Missing files:** a file of `--cacert`, `--proxy-cacert`, `--netrc-file`, `--crlfile` or
   `--proxy-crlfile` that does not exist, or an empty name, now fails where the command line
   or a config file names it, as in curl, and without its own line after `-s`.

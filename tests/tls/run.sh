@@ -1197,6 +1197,31 @@ timers "timers: HTTP" no "http://127.0.0.1:$http/"
 timers "timers: HTTPS" no -k "https://localhost:$https/"
 timers "timers: a redirect" yes -L "http://127.0.0.1:$http/to-host"
 timers "timers: an upload" no -d @"$here/run.sh" "http://127.0.0.1:$http/"
+# A server that answers before it reads the body, and closes the connection. The body is more
+# than the buffers of the sockets take, so a send waits, and then fails with a reset. The
+# answer came first and stays to be read; curl reads it, as it reads before it writes.
+# -H "Expect:" sends the body at once, which a body of more than 1 MiB would not.
+head -c 8388608 /dev/zero > "$work/big-body"
+check "a body that the server refuses before it reads it" 0 "413" -s -o /dev/null \
+  -w '%{http_code}' -H "Expect:" --data-binary @"$work/big-body" \
+  "http://127.0.0.1:$http/refuse-body"
+check "  and over TLS" 0 "413" -sk -o /dev/null -w '%{http_code}' -H "Expect:" \
+  --data-binary @"$work/big-body" "https://localhost:$https/refuse-body"
+check "  and -v" 0 "" -v -o /dev/null -H "Expect:" --data-binary @"$work/big-body" \
+  "http://127.0.0.1:$http/refuse-body"
+stderr_order "    says that the body stopped" "< HTTP/1.1 413" \
+  "HTTP error before end of send, stop sending" "abort upload after having sent "
+stderr_lacks "    and not that the send failed" "Send failure"
+stderr_lacks "    nor that it all went" "upload completely sent off"
+# An answer with Connection: close, as the 501 of a POST to /: libcurl says so once it read the
+# answer.
+check "  and one that closes the connection" 0 "501" -s -o /dev/null -w '%{http_code}' \
+  -H "Expect:" --data-binary @"$work/big-body" "http://127.0.0.1:$http/"
+check "  with -v" 0 "" -v -o /dev/null -H "Expect:" --data-binary @"$work/big-body" \
+  "http://127.0.0.1:$http/"
+stderr_order "    says so after the answer" "< HTTP/1.1 501" \
+  "we are done reading and this is set to close, stop send" "abort upload after having sent "
+stderr_lacks "    and not before it" "HTTP error before end of send"
 # The versions of TLS: --tlsv1.x sets the lowest, --tls-max the highest.
 check "TLS 1.3 by default" 0 "TLSv1.3" \
   -sS --cacert "$certs/ca.pem" "https://localhost:$https/tls-version"

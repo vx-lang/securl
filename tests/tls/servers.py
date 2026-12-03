@@ -155,8 +155,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        # /echo-body answers with the body of the request; any other POST gets the 501 of
-        # http.server, as before there was a do_POST.
+        # /echo-body answers with the body of the request; /refuse-body answers 413 before it
+        # reads the body, with no Connection: close, and closes the connection, so the body
+        # that came resets it. Any other POST gets the 501 of http.server, as before there was
+        # a do_POST, which says Connection: close.
+        if self.path == "/refuse-body":
+            self.send_response(413)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            self.close_connection = True
+            return
         if self.path != "/echo-body":
             self.send_error(501, "Unsupported method (%r)" % self.command)
             return

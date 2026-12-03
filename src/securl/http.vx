@@ -190,6 +190,10 @@ struct RequestInfo {
   unknown_length : bool,
   // `send_request` sets it: the response came before the body, which did not go.
   held_body : bool,
+  // `send_request` sets it: an error response came while the body went, which stopped it
+  // after `body_sent` bytes.
+  stopped_body : bool,
+  body_sent : i64,
 }
 
 /// The header of the condition `cond` of `-z`.

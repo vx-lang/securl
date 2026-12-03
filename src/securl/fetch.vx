@@ -1272,7 +1272,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     proxy_headers : clone_lines(&cfg.proxy_headers),
     no_expect : no_expect,
     unknown_length : unknown_length && sends_body_now,
-    held_body : false
+    held_body : false,
+    stopped_body : false,
+    body_sent : 0i64
   };
 
   // `--unix-socket` needs no address: `--connect-to` and `--resolve` do not apply to it.
@@ -1492,13 +1494,17 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     stopped_sending = true;
     if cfg.verbose {
       verbose_info(console, &lit("HTTP error before end of send, stop sending"));
-      let mut m = lit("abort upload after having sent ");
-      push_i64(&mut m, h2.body_sent);
-      push_lit(&mut m, " bytes");
-      if h2.body_sent == 0i64 {
-        m = lit("abort upload");
-      }
-      verbose_info(console, &m);
+      verbose_info(console, &abort_upload(h2.body_sent));
+    }
+  }
+  // An HTTP/1 response that stopped the body, the same way. libcurl says so at once unless the
+  // response closes the connection; then it says so once it read the response.
+  let stopped_closing = req_info.stopped_body && closes_after(&head, via_proxy);
+  if req_info.stopped_body {
+    stopped_sending = true;
+    if cfg.verbose && !stopped_closing {
+      verbose_info(console, &lit("HTTP error before end of send, stop sending"));
+      verbose_info(console, &abort_upload(req_info.body_sent));
     }
   }
   if req_info.held_body {
@@ -1716,6 +1722,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   if failed {
     return Result<Hop, Failure>::Err(http_error(head.status));
+  }
+  if cfg.verbose && stopped_closing {
+    verbose_info(console, &lit("we are done reading and this is set to close, stop send"));
+    verbose_info(console, &abort_upload(req_info.body_sent));
   }
   // The connection stays open for the next request when the response ended where its head
   // said, and the server does not close the connection after it. An HTTP/2 connection stays
@@ -3335,19 +3345,32 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
       if first > 0 {
         console.data_out(first as i64);
       }
+      // A response that came while the body went: only when no head came before it, as the
+      // `100 Continue` of a body that waited, which `one_hop` shows before the next head.
+      let watch = early.is_none();
+      let mut went = BodySent { sent : 0, early : Option<ResponseHead>::None(), stopped : false };
       if chunked_upload {
-        let _rest = send_rest(c, &chunks, first)?;
-        info.size_upload = chunks.len() as i64;
+        went = send_body(c, h2, cfg, info, &chunks, first, watch)?;
       } else {
-        let _rest = send_rest(c, body, first)?;
-        info.size_upload = body.len() as i64;
+        went = send_body(c, h2, cfg, info, body, first, watch)?;
+      }
+      info.size_upload = went.sent as i64;
+      if went.stopped {
+        req_info.stopped_body = true;
+        req_info.body_sent = went.sent as i64;
+      }
+      match went.early {
+        Option<ResponseHead>::Some(h) => {
+          early = Option<ResponseHead>::Some(h);
+        },
+        Option<ResponseHead>::None() => {}
       }
       if waits {
         console.data_out(first_send(info.size_upload, 0, true));
       }
     }
     // The upload ended, unless a response stopped it (one_hop says so after that response).
-    if cfg.verbose && !req_info.held_body {
+    if cfg.verbose && !req_info.held_body && !req_info.stopped_body {
       verbose_info(console, &sent_off(info.size_upload));
     }
   }
@@ -3375,18 +3398,102 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   return Result<ResponseHead, Failure>::Ok(head);
 }
 
-/// Send the bytes of `payload` from `start` on, in pieces of 64 KiB as libcurl does.
-fn send_rest(c : &mut Conn, payload : &Vec<u8>, start : i32) -> Result<i32, Failure> {
+/// How the body of an HTTP/1 request went: the bytes of it that went, and the head of a
+/// response that came before its end. `stopped` says that the response stopped the body.
+struct BodySent {
+  sent : i32,
+  early : Option<ResponseHead>,
+  stopped : bool,
+}
+
+/// Send `payload`, the body of a request, from `first` on. With `watch`, as libcurl, which reads
+/// before it writes: a response that comes while the body goes is read, and one of 300 or more
+/// stops the body. A send that fails once the server answered does too: a server that answers
+/// and closes before it reads the body makes the send fail with a reset, and its answer
+/// stays to be read.
+fn send_body(c : &mut Conn, h2 : &mut H2, cfg : &Config, info : &mut TransferInfo,
+payload : &Vec<u8>, first : i32, watch : bool) -> Result<BodySent, Failure> {
+  let mut failed = Option<Failure>::None();
+  let sent = send_rest(c, payload, first, watch, &mut failed)?;
+  if sent >= payload.len() {
+    return Result<BodySent, Failure>::Ok(BodySent { sent : sent,
+      early : Option<ResponseHead>::None(), stopped : false });
+  }
+  let head = match next_head(c, h2, false, cfg.raw, cfg.tr_encoding, &mut info.size_header_total,
+    0i64, false, cfg.http09) {
+    Result<ResponseHead, Failure>::Ok(h) => { h },
+    Result<ResponseHead, Failure>::Err(e) => {
+      // No response after all: the failure of the send, if one failed.
+      return Result<BodySent, Failure>::Err(failure_or(failed, e));
+    }
+  };
+  if head.status >= 300 {
+    return Result<BodySent, Failure>::Ok(BodySent { sent : sent,
+      early : Option<ResponseHead>::Some(head), stopped : true });
+  }
+  match failed {
+    Option<Failure>::Some(f) => {
+      return Result<BodySent, Failure>::Err(f);
+    },
+    Option<Failure>::None() => {}
+  }
+  // A 1xx or 2xx: the body goes on, as in libcurl.
+  let mut none = Option<Failure>::None();
+  let rest = send_rest(c, payload, sent, false, &mut none)?;
+  return Result<BodySent, Failure>::Ok(BodySent { sent : rest,
+    early : Option<ResponseHead>::Some(head), stopped : false });
+}
+
+/// `failed` when it holds a failure, or else `e`.
+fn failure_or(failed : Option<Failure>, e : Failure) -> Failure {
+  match failed {
+    Option<Failure>::Some(f) => {
+      return f;
+    },
+    Option<Failure>::None() => {
+      return e;
+    }
+  }
+}
+
+/// Send the bytes of `payload` from `start` on, in pieces of 64 KiB as libcurl does, and give
+/// where it got to. With `watch`, it stops before a piece when bytes from the server wait, and
+/// when a send fails with bytes from the server waiting, which `failed` then holds.
+fn send_rest(c : &mut Conn, payload : &Vec<u8>, start : i32, watch : bool,
+failed : &mut Option<Failure>) -> Result<i32, Failure> {
   let mut at = start;
   while at < payload.len() {
+    if watch && c.has_input() {
+      return Result<i32, Failure>::Ok(at);
+    }
     let mut end = at + 65536;
     if end > payload.len() {
       end = payload.len();
     }
-    let _sent = c.send(&range_of(payload, at, end))?;
+    match c.send(&range_of(payload, at, end)) {
+      Result<i32, Failure>::Ok(_n) => {},
+      Result<i32, Failure>::Err(f) => {
+        if watch && f.code == SEND_ERROR && c.has_input() {
+          *failed = Option<Failure>::Some(f);
+          return Result<i32, Failure>::Ok(at);
+        }
+        return Result<i32, Failure>::Err(f);
+      }
+    }
     at = end;
   }
-  return Result<i32, Failure>::Ok(0);
+  return Result<i32, Failure>::Ok(at);
+}
+
+/// curl's line of `-v` when a response stopped the body after `sent` bytes of it.
+fn abort_upload(sent : i64) -> Vec<u8> {
+  if sent == 0i64 {
+    return lit("abort upload");
+  }
+  let mut m = lit("abort upload after having sent ");
+  push_i64(&mut m, sent);
+  push_lit(&mut m, " bytes");
+  return m;
 }
 
 /// curl's line of `-v` when the request went with `size` bytes of body.
