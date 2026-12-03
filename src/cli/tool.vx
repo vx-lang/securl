@@ -2369,7 +2369,7 @@ post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
   let mut result = run_transfer(network, tls, cfg, headers, url_text, request_body, kind,
     form_boundary, session, console, &mut sinks, info,
     opener as |&Vec<u8>, bool| -> Result<File, Failure>);
-  // Outside the block below: Vx takes it that `opener` may keep what it is given.
+  // Outside the block below: Vx takes it that `opener` may keep what it is given (Vx #4489).
   let empty = Vec<u8>::new();
   if sinks.body.is_pending() && sinks.body.has_held() && !state.asked {
     // Bytes went to the output, such as the head of `-i`, but the transfer ended before the
