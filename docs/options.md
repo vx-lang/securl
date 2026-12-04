@@ -29,7 +29,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--local-port` `--haproxy-protocol` `--haproxy-clientip` `--pinnedpubkey` `--crlfile`
 `--cert-status` `--proxy-cert` `--proxy-cert-type` `--proxy-key` `--proxy-key-type` `--proxy-pass`
 `--proxy-ciphers` `--proxy-tls13-ciphers` `--proxy-crlfile` `--proxy-pinnedpubkey` `--doh-url`
-`--doh-insecure` `--doh-cert-status` `--alt-svc`, and
+`--doh-insecure` `--doh-cert-status` `--alt-svc` `--happy-eyeballs-timeout-ms`, and
 `--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
 does not have).
 
@@ -85,7 +85,5 @@ does not have).
   protocol name is an error, and a redirect to another scheme cannot be parsed.
 - **`--crlfile` and `--pinnedpubkey`:** securl reads the files once, when the run starts. curl
   reads them again for each connection.
-- **`localhost`:** securl connects to the addresses that the system gives the name. curl
-  always tries `::1` first.
 
 securl accepts all of the top 20 options of the 2025 curl user survey.

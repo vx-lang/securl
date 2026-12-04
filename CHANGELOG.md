@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Happy eyeballs:** a connect tries IPv6 and IPv4 addresses by turns, IPv6 first, and starts
+  the next address after `--happy-eyeballs-timeout-ms` (200 ms) while the one before it still
+  waits, as in curl. The first that connects wins. `--resolve` takes an IPv6 address without
+  brackets first in its list too.
 - **Alt-Svc:** `--alt-svc` reads and writes curl's cache file, and an `Alt-Svc` header of an
   HTTPS response moves later requests to another host, port or HTTP version, as in curl.
   libFuzzer on the header and file parser too.

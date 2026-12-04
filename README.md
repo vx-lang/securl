@@ -35,7 +35,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 852 of 852 |
+| TLS, proxy and limit tests (`make test-tls`) | 874 of 874 |
 | HTTP/2 tests (`make test-h2`) | 71 of 71 |
 | Unit tests (`make unit`) | 22 of 22 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
@@ -49,6 +49,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
   certificates, and HTTPS proxies.
 - **HTTP/2:** over TLS with ALPN, or with `--http2-prior-knowledge`. HPACK is in Vx.
 - **Connection reuse:** as libcurl, for HTTP/1.1 and HTTP/2, with up to 5 idle connections.
+- **Happy eyeballs:** IPv6 and IPv4 connects race, as in curl.
 - **Compression:** gzip, deflate, brotli and zstd, all decoded in Vx.
 - **Authentication:** Basic and Digest, for servers and proxies.
 - **Cookies, HSTS and Alt-Svc:** libcurl's cookie engine, `-b`, `-c`, `--hsts` and

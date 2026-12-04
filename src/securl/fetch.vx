@@ -7,6 +7,7 @@ import core::result;
 import core::time;
 import std::fs;
 import std::net;
+import std::sync::channel;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -586,7 +587,8 @@ fn resolve_rule(cfg : &Config, name : &Vec<u8>, port : i32) -> Result<Vec<u8>, F
     }
     let any_host = eq_lit(f.get_ref(0), "*");
     if (any_host || eq_nocase(f.get_ref(0), &host)) && port_matches(f.get_ref(1), port) {
-      let mut addr = clone_bytes(f.get_ref(2));
+      // The first address, which may be an IPv6 address without brackets, as `::1`.
+      let mut addr = joined_from(&f, 2);
       let comma = find_byte(&addr, 44u8, 0);
       if comma >= 0 {
         addr = range_of(&addr, 0, comma);
@@ -868,7 +870,7 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
     if found.len() == 0 {
       return Result<Conn, Failure>::Err(resolve_failure(&names, &address_of(&host, u.port)));
     }
-    candidates = in_family_order(&found, &port);
+    candidates = eyeballs_order(&found, &port, 0);
   }
   let options = SocketOptions {
     nodelay : true,
@@ -880,22 +882,73 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
     scope_id : 0u32,
     zone_scope : 0u32
   };
+  let mut conn = race_quietly(network, &candidates, &names, &options, cfg.happy_eyeballs_ms,
+    deadline)?;
+  let _t = conn.start_tls(&setup.tls, &u.host, u.ipv6 || parse_ipv4(&u.host).is_some(),
+    OFFER_H2_HTTP1, &TlsTrace::none(), &Vec<u8>::new(), false)?;
+  return Result<Conn, Failure>::Ok(conn);
+}
+
+/// `race_connect` with no lines of `-v`, for the connection of DNS over HTTPS, and the delay
+/// `delay_ms` between connects. Each connect that fails counts, as libcurl's DoH lookups try
+/// each address.
+fn race_quietly(network : &Network, candidates : &Vec<Vec<u8>>, names : &ConnNames,
+options : &SocketOptions, delay_ms : i64, deadline : Instant) -> Result<Conn, Failure> {
+  let started = Instant::now();
+  let (tx, rx) = channel<DialDone>(candidates.len() as i64);
+  let mut race = Eyeballs::new(candidates.len(), delay_ms);
   let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
-  for candidate in candidates.iter() {
-    let mut notes = Vec<Vec<u8>>::new();
-    match open_conn(network, candidate, &names, deadline, &options, &mut notes) {
-      Result<Conn, Failure>::Ok(c) => {
-        let mut conn = c;
-        let _t = conn.start_tls(&setup.tls, &u.host, u.ipv6 || parse_ipv4(&u.host).is_some(),
-          OFFER_H2_HTTP1, &TlsTrace::none(), &Vec<u8>::new(), false)?;
-        return Result<Conn, Failure>::Ok(conn);
-      },
-      Result<Conn, Failure>::Err(f) => {
-        last = f;
+  tasks {
+    while true {
+      if race.due() {
+        let k = race.start();
+        let mut texts = DialTexts {
+          target : String::new(),
+          dial : String::new()
+        };
+        match dial_texts(candidates.get_ref(k), 0u32) {
+          Result<DialTexts, Failure>::Ok(t) => {
+            texts = t;
+          },
+          Result<DialTexts, Failure>::Err(f) => {
+            return Result<Conn, Failure>::Err(f);
+          }
+        }
+        let done = tx.clone();
+        spawn {
+          dial_task(network, k, texts, deadline, &options.bind, 0u32, done)
+        };
+        continue;
+      }
+      if race.over() {
+        return Result<Conn, Failure>::Err(last);
+      }
+      match rx.recv_until(race.wait_until(deadline)) {
+        Result<DialDone, RecvError>::Ok(d) => {
+          if !race.ended(d.index) {
+            continue;
+          }
+          let mut notes = Vec<Vec<u8>>::new();
+          match finish_dial(d.stream, &d.target, candidates.get_ref(d.index), names, deadline,
+            options, &started, &mut notes) {
+            Result<Conn, Failure>::Ok(conn) => {
+              return Result<Conn, Failure>::Ok(conn);
+            },
+            Result<Conn, Failure>::Err(f) => {
+              last = f;
+            }
+          }
+        },
+        Result<DialDone, RecvError>::Err(_e) => {
+          if past_deadline(deadline) {
+            return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+              "Operation timed out"));
+          }
+        }
       }
     }
-  }
-  return Result<Conn, Failure>::Err(last);
+  };
+  return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
 }
 
 /// One DoH request on `c`, as libcurl's probe sends it, and the body of a 2xx answer.
@@ -3236,86 +3289,147 @@ looked_up : &mut Lookups) -> Result<Conn, Failure> {
   info.time_namelookup = info.time_namelookup + (looking.elapsed().as_micros() as i64);
   // The scope id of the zone of an IPv6 address in the URL, as in `[fe80::1%25eth0]`.
   options.zone_scope = zone_scope(&peer_zone(cfg, u, proxy)?);
-  // Each address in turn, until one connects, as libcurl does when the first fails.
+  return race_connect(network, cfg, &candidates, &names, &options, deadline, info, console,
+    looked_up);
+}
+
+/// Connect to one of `candidates` as libcurl's happy eyeballs do: each connect runs in a task
+/// of its own. The first one starts at once, and the next one when the ones before it failed,
+/// or `--happy-eyeballs-timeout-ms` after the start of the one before it. The first connect
+/// that works wins, and the others stop. With `-v`, curl's lines as each connect starts and
+/// fails.
+fn race_connect(network : &Network, cfg : &Config, candidates : &Vec<Vec<u8>>,
+names : &ConnNames, options : &SocketOptions, deadline : Instant, info : &mut TransferInfo,
+console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
+  let started = Instant::now();
+  let (tx, rx) = channel<DialDone>(candidates.len() as i64);
+  let mut race = Eyeballs::new(candidates.len(), cfg.happy_eyeballs_ms);
   let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
-  for candidate in candidates.iter() {
-    let v6_try = candidate.len() > 0 && candidate.get(0) == 91u8;
-    // libcurl connects to each IPv6 address with the scope id of the zone, and finds one for
-    // a link-local address with none.
-    let mut scope = 0u32;
-    if v6_try {
-      scope = options.zone_scope;
-      if scope == 0u32 && is_link_local(&address_ip(candidate)) {
-        scope = link_local_scope();
-        if scope != 0u32 && cfg.verbose {
-          let mut determined = lit("determined scope_id=");
-          push_u64(&mut determined, scope as u64);
-          push_lit(&mut determined, " for link-local address from local interface");
-          verbose_info(console, &determined);
+  // Each way out of the block is a `return`, which stops the connects that still run.
+  tasks {
+    while true {
+      if race.due() {
+        let k = race.start();
+        let candidate = candidates.get_ref(k);
+        let scope = attempt_lines(cfg, candidate, options, console, looked_up);
+        let mut texts = DialTexts {
+          target : String::new(),
+          dial : String::new()
+        };
+        match dial_texts(candidate, scope) {
+          Result<DialTexts, Failure>::Ok(t) => {
+            texts = t;
+          },
+          Result<DialTexts, Failure>::Err(f) => {
+            return Result<Conn, Failure>::Err(f);
+          }
+        }
+        let done = tx.clone();
+        spawn {
+          dial_task(network, k, texts, deadline, &options.bind, options.zone_scope, done)
+        };
+        continue;
+      }
+      if race.over() {
+        return Result<Conn, Failure>::Err(last);
+      }
+      match rx.recv_until(race.wait_until(deadline)) {
+        Result<DialDone, RecvError>::Ok(d) => {
+          if !race.ended(d.index) {
+            continue;
+          }
+          let mut notes = d.notes;
+          let opened = finish_dial(d.stream, &d.target, candidates.get_ref(d.index), names,
+            deadline, options, &started, &mut notes);
+          if cfg.verbose {
+            for note in notes.iter() {
+              verbose_info(console, note);
+            }
+          }
+          match opened {
+            Result<Conn, Failure>::Ok(c) => {
+              let mut conn = c;
+              info.remote_address = clone_bytes(&conn.remote_address);
+              info.local_address = clone_bytes(&conn.local_address);
+              trace_connected(&mut conn, console);
+              return Result<Conn, Failure>::Ok(conn);
+            },
+            Result<Conn, Failure>::Err(f) => {
+              if f.code != COULDNT_CONNECT {
+                return Result<Conn, Failure>::Err(f);
+              }
+              last = f;
+            }
+          }
+        },
+        Result<DialDone, RecvError>::Err(_e) => {
+          if past_deadline(deadline) {
+            // The caller words the message.
+            return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+              "Operation timed out"));
+          }
         }
       }
     }
-    options.scope_id = scope;
-    if cfg.verbose {
-      let mut m = lit("  Trying ");
-      append(&mut m, candidate);
-      if scope != 0u32 {
-        push_lit(&mut m, " scope_id=");
-        push_u64(&mut m, scope as u64);
-      }
-      push_lit(&mut m, "...");
-      verbose_info(console, &m);
-    }
-    // libcurl looks the host of `--interface` up for each try, with port 80 and the family of
-    // the address, through its DNS cache.
-    let mut found_ip = options.bind.for_v4.len() > 0;
-    if v6_try {
-      found_ip = options.bind.for_v6.len() > 0;
-    }
-    if options.bind.interface && found_ip {
-      let mut key = lit_then("interface ", &options.bind.name);
-      if v6_try {
-        push_lit(&mut key, ":80 AAAA");
-      } else {
-        push_lit(&mut key, ":80 A");
-      }
-      if cfg.verbose && looked_up.seen(&key) {
-        let mut cached = lit_then("Hostname ", &options.bind.name);
-        push_lit(&mut cached, " was found in DNS cache");
-        verbose_info(console, &cached);
-      }
-      looked_up.keys.push(key);
-    }
-    // curl's lines about the bind and a connect that failed, after its try.
-    let mut notes = Vec<Vec<u8>>::new();
-    let opened = open_conn(network, candidate, &names, deadline, &options, &mut notes);
-    if cfg.verbose {
-      for note in notes.iter() {
-        verbose_info(console, note);
-      }
-    }
-    match opened {
-      Result<Conn, Failure>::Ok(c) => {
-        let mut conn = c;
-        info.remote_address = clone_bytes(&conn.remote_address);
-        info.local_address = clone_bytes(&conn.local_address);
-        trace_connected(&mut conn, console);
-        return Result<Conn, Failure>::Ok(conn);
-      },
-      Result<Conn, Failure>::Err(f) => {
-        if f.code != COULDNT_CONNECT {
-          return Result<Conn, Failure>::Err(f);
-        }
-        last = f;
+  };
+  return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
+}
+
+/// curl's lines of `-v` as a connect to `candidate` starts, and the scope id that it connects
+/// with: for an IPv6 address the one of the zone, or one that libcurl finds for a link-local
+/// address with none.
+fn attempt_lines(cfg : &Config, candidate : &Vec<u8>, options : &SocketOptions,
+console : &mut Console, looked_up : &mut Lookups) -> u32 {
+  let v6_try = candidate.len() > 0 && candidate.get(0) == 91u8;
+  let mut scope = 0u32;
+  if v6_try {
+    scope = options.zone_scope;
+    if scope == 0u32 && is_link_local(&address_ip(candidate)) {
+      scope = link_local_scope();
+      if scope != 0u32 && cfg.verbose {
+        let mut determined = lit("determined scope_id=");
+        push_u64(&mut determined, scope as u64);
+        push_lit(&mut determined, " for link-local address from local interface");
+        verbose_info(console, &determined);
       }
     }
   }
-  return Result<Conn, Failure>::Err(last);
+  if cfg.verbose {
+    let mut m = lit("  Trying ");
+    append(&mut m, candidate);
+    if scope != 0u32 {
+      push_lit(&mut m, " scope_id=");
+      push_u64(&mut m, scope as u64);
+    }
+    push_lit(&mut m, "...");
+    verbose_info(console, &m);
+  }
+  // libcurl looks the host of `--interface` up for each try, with port 80 and the family of
+  // the address, through its DNS cache.
+  let mut found_ip = options.bind.for_v4.len() > 0;
+  if v6_try {
+    found_ip = options.bind.for_v6.len() > 0;
+  }
+  if options.bind.interface && found_ip {
+    let mut key = lit_then("interface ", &options.bind.name);
+    if v6_try {
+      push_lit(&mut key, ":80 AAAA");
+    } else {
+      push_lit(&mut key, ":80 A");
+    }
+    if cfg.verbose && looked_up.seen(&key) {
+      let mut cached = lit_then("Hostname ", &options.bind.name);
+      push_lit(&mut cached, " was found in DNS cache");
+      verbose_info(console, &cached);
+    }
+    looked_up.keys.push(key);
+  }
+  return scope;
 }
 
 /// The addresses that a connect to `address`, written as `host:port`, tries: the address itself
-/// when the host is one, and else the addresses of the name, those of the family of the first
-/// one first, as libcurl's happy eyeballs start. With `verbose`, curl's lines about the lookup.
+/// when the host is one, and else the addresses of the name, in the order of libcurl's happy
+/// eyeballs. With `verbose`, curl's lines about the lookup.
 /// `looked_up` holds the names that the run looked up before, which curl finds in its cache.
 fn peer_addresses(network : &Network, cfg : &Config, name : &Vec<u8>, address : &Vec<u8>,
 names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline : Instant)
@@ -3351,7 +3465,12 @@ names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline :
       verbose_info(console, &family_line("IPv6: ", &entry, 16));
       verbose_info(console, &family_line("IPv4: ", &entry, 4));
     }
-    return Result<Vec<Vec<u8>>, Failure>::Ok(in_family_order(&entry, &port));
+    let ordered = eyeballs_order(&entry, &port, cfg.ip_version);
+    if ordered.len() == 0 {
+      // `-4` or `-6`, and the entry has no address of that family.
+      return Result<Vec<Vec<u8>>, Failure>::Err(resolve_failure(names, address));
+    }
+    return Result<Vec<Vec<u8>>, Failure>::Ok(ordered);
   }
   let mut found = Vec<Vec<u8>>::new();
   let doh = looked_up.uses_doh() && !is_localhost_name(&host);
@@ -3395,28 +3514,10 @@ names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline :
     verbose_info(console, &family_line("IPv4: ", &found, 4));
   }
   looked_up.keys.push(clone_bytes(address));
-  return Result<Vec<Vec<u8>>, Failure>::Ok(in_family_order(&found, &port));
+  return Result<Vec<Vec<u8>>, Failure>::Ok(eyeballs_order(&found, &port, 0));
 }
 
 
-
-/// The addresses `found` (of 4 or 16 bytes) with `port`, those of the family of the first one
-/// first, as libcurl's happy eyeballs start.
-fn in_family_order(found : &Vec<Vec<u8>>, port : &Vec<u8>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
-  let first_size = found.get_ref(0).len();
-  for a in found.iter() {
-    if a.len() == first_size {
-      out.push(address_with_port(a, port));
-    }
-  }
-  for a in found.iter() {
-    if a.len() != first_size {
-      out.push(address_with_port(a, port));
-    }
-  }
-  return out;
-}
 
 /// The zone of the IPv6 address of the host that `peer_name` gives, or empty. A server that
 /// `--connect-to` replaces has none.
@@ -3594,21 +3695,6 @@ fn family_line(label : *const i8, found : &Vec<Vec<u8>>, size : i32) -> Vec<u8> 
   return m;
 }
 
-/// `ip:port` for the address `a` (4 or 16 bytes), with brackets around an IPv6 address.
-fn address_with_port(a : &Vec<u8>, port : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
-  if a.len() == 16 {
-    push_lit(&mut out, "[");
-    append(&mut out, &address_text(a));
-    push_lit(&mut out, "]");
-  } else {
-    append(&mut out, &address_text(a));
-  }
-  push_lit(&mut out, ":");
-  append(&mut out, port);
-  return out;
-}
-
 /// Where `--interface` and `--local-port` bind a new connection. As libcurl, an interface
 /// name, a host name and an address each stand for the first address that the name has. Then
 /// a server with no address of that family cannot be reached. With only `--local-port`, the
@@ -3719,23 +3805,6 @@ fn interface_host(value : &Vec<u8>) -> Result<Vec<u8>, Failure> {
       "setopt 0x274e got bad argument"));
   }
   return Result<Vec<u8>, Failure>::Ok(host);
-}
-
-/// The text of the address of 4 or 16 bytes `a`.
-fn address_text(a : &Vec<u8>) -> Vec<u8> {
-  if a.len() == 16 {
-    return ipv6_text(a);
-  }
-  let mut text = Vec<u8>::new();
-  let mut i = 0;
-  while i < a.len() {
-    if i > 0 {
-      text.push(46u8);
-    }
-    push_u64(&mut text, a.get(i) as u64);
-    i = i + 1;
-  }
-  return text;
 }
 
 /// Open the connection to the Unix-domain socket at `path`. curl keeps the path where it keeps

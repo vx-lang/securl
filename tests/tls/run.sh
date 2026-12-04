@@ -26,7 +26,7 @@ while [ ! -s "$work/ports" ] && [ $tries -lt 50 ]; do
   tries=$((tries + 1))
 done
 read -r https http proxy mute socks mtls tlsproxy usock usocks usocks5 tls12 haproxy mtlsproxy \
-  optmtls < "$work/ports"
+  optmtls hole holes < "$work/ports"
 
 fail=0
 # check NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...
@@ -817,6 +817,80 @@ if python3 -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1", 0))' 2
   stderr_matches "  without brackets" \
     '^\* connect to ::1 port 1 from ::1 port [0-9]+ failed: Connection refused$'
 fi
+
+# Happy eyeballs. On $hole a connect to ::1 gets no answer and 127.0.0.1 has the plain HTTP
+# server, and on $holes neither answers. --resolve gives the name "two" both addresses, IPv6 or
+# IPv4 first: curl starts with IPv6 either way, and the next address after 200 ms.
+# eyeballs NAME EXIT VARIABLE MIN MAX CURL_ARGUMENTS...: curl exits with EXIT, and the time of
+# -w VARIABLE is from MIN to MAX seconds. Its standard error is for the checks after it.
+eyeballs() {
+  name=$1
+  want_exit=$2
+  variable=$3
+  lo=$4
+  hi=$5
+  shift 5
+  t=$(timeout 20 "$curl" -o /dev/null -w "%{$variable}" "$@" 2> "$work/stderr")
+  got=$?
+  if [ "$got" -ne "$want_exit" ] ||
+     ! awk -v t="$t" -v lo="$lo" -v hi="$hi" 'BEGIN { exit !(t >= lo && t < hi) }'; then
+    echo "FAIL $name: exit $got (want $want_exit), $variable $t (want $lo to $hi)"
+    sed 's/^/     stderr: /' "$work/stderr"
+    fail=1
+  else
+    echo "ok   $name"
+  fi
+}
+if [ "$hole" != 0 ]; then
+  two="two:$hole:::1,127.0.0.1"
+  eyeballs "happy eyeballs: IPv4 after 200 ms" 0 time_connect 0.19 1.5 -sv --resolve "$two" \
+    "http://two:$hole/"
+  stderr_order "  after IPv6" "Trying [::1]:$hole..." "Trying 127.0.0.1:$hole..." \
+    "Established connection to two (127.0.0.1 port $hole)"
+  stderr_lacks "  and says nothing of the IPv6 connect" "connect to ::1"
+  eyeballs "  also with IPv4 first in the list" 0 time_connect 0.19 1.5 -sv \
+    --resolve "two:$hole:127.0.0.1,::1" "http://two:$hole/"
+  stderr_order "  which it tries second" "Trying [::1]:$hole..." "Trying 127.0.0.1:$hole..."
+  eyeballs "--happy-eyeballs-timeout-ms 0 starts both at once" 0 time_connect 0 0.15 -s \
+    --happy-eyeballs-timeout-ms 0 --resolve "$two" "http://two:$hole/"
+  eyeballs "--happy-eyeballs-timeout-ms 1000 waits a second" 0 time_connect 0.99 2.5 -s \
+    --happy-eyeballs-timeout-ms 1000 --resolve "$two" "http://two:$hole/"
+  eyeballs "a refused connect starts the next one at once" 0 time_connect 0.39 1.5 -sv \
+    --resolve "two:$hole:::1,127.0.0.2,127.0.0.1" "http://two:$hole/"
+  stderr_order "  and the families take turns" "Trying [::1]:$hole..." \
+    "Trying 127.0.0.2:$hole..." "connect to 127.0.0.2 port $hole from" \
+    "Trying 127.0.0.1:$hole..."
+  eyeballs "-4 tries IPv4 alone" 0 time_connect 0 0.15 -sv -4 --resolve "$two" \
+    "http://two:$hole/"
+  stderr_lacks "  and not ::1" "Trying [::1]"
+  eyeballs "-6 waits for IPv6 alone" 28 time_total 0.99 2.5 -sv -6 --connect-timeout 1 \
+    --resolve "$two" "http://two:$hole/"
+  stderr_lacks "  and not 127.0.0.1" "Trying 127.0.0.1"
+  check "-6 with only IPv4 addresses" 6 "" -s -6 --resolve "two:$hole:127.0.0.1" \
+    "http://two:$hole/"
+  eyeballs "--connect-timeout ends the connects" 28 time_total 0.99 2.5 -sv --connect-timeout 1 \
+    --resolve "two:$holes:::1,127.0.0.1" "http://two:$holes/"
+  stderr_order "  after both started" "Trying [::1]:$holes..." "Trying 127.0.0.1:$holes..." \
+    "Connection timed out after"
+  eyeballs "  also before the second one is due" 28 time_total 0.99 2.5 -sv --connect-timeout 1 \
+    --happy-eyeballs-timeout-ms 2000 --resolve "two:$holes:::1,127.0.0.1" "http://two:$holes/"
+  stderr_lacks "  so it never starts" "Trying 127.0.0.1"
+  eyeballs "  and so does -m" 28 time_total 0.99 2.5 -s -m 1 \
+    --resolve "two:$holes:::1,127.0.0.1" "http://two:$holes/"
+  src=$("$curl" -s --happy-eyeballs-timeout-ms 500 --resolve "$two" --libcurl - -o /dev/null \
+    "http://two:$hole/" 2>&1)
+  if printf '%s\n' "$src" | grep -qF "CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS, 500L);"; then
+    echo "ok   --libcurl writes CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS"
+  else
+    echo "FAIL --libcurl writes CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS:"
+    printf '%s\n' "$src" | sed 's/^/     /'
+    fail=1
+  fi
+fi
+check "--happy-eyeballs-timeout-ms takes no negative number" 2 "" \
+  -s --happy-eyeballs-timeout-ms -1 "http://127.0.0.1:$http/"
+stderr_has "  and says so" \
+  "option --happy-eyeballs-timeout-ms: expected a positive numerical parameter"
 
 # The output file of a transfer that fails. curl makes the file at the first byte, so a failed
 # connect leaves none. --remove-on-error removes a file that got bytes, but only a regular one.

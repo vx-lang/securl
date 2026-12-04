@@ -287,3 +287,67 @@ pub fn address_port(address : &Vec<u8>) -> Vec<u8> {
   }
   return rest_from(address, colon + 1);
 }
+
+/// The text of the address of 4 or 16 bytes `a`.
+pub fn address_text(a : &Vec<u8>) -> Vec<u8> {
+  if a.len() == 16 {
+    return ipv6_text(a);
+  }
+  let mut text = Vec<u8>::new();
+  let mut i = 0;
+  while i < a.len() {
+    if i > 0 {
+      text.push(46u8);
+    }
+    push_u64(&mut text, a.get(i) as u64);
+    i = i + 1;
+  }
+  return text;
+}
+
+/// `ip:port` for the address `a` (4 or 16 bytes), with brackets around an IPv6 address.
+pub fn address_with_port(a : &Vec<u8>, port : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  if a.len() == 16 {
+    push_lit(&mut out, "[");
+    append(&mut out, &address_text(a));
+    push_lit(&mut out, "]");
+  } else {
+    append(&mut out, &address_text(a));
+  }
+  push_lit(&mut out, ":");
+  append(&mut out, port);
+  return out;
+}
+
+/// The addresses `found` (of 4 or 16 bytes) with `port`, in the order of libcurl's happy
+/// eyeballs: IPv6 and IPv4 by turns, IPv6 first, and each family in the order of `found`. With
+/// `ip_version` 4 or 6 (`-4` or `-6`), only that family.
+pub fn eyeballs_order(found : &Vec<Vec<u8>>, port : &Vec<u8>, ip_version : i32)
+-> Vec<Vec<u8>> {
+  let mut v6 = Vec<Vec<u8>>::new();
+  let mut v4 = Vec<Vec<u8>>::new();
+  for a in found.iter() {
+    if a.len() == 16 && ip_version != 4 {
+      v6.push(address_with_port(a, port));
+    } else if a.len() == 4 && ip_version != 6 {
+      v4.push(address_with_port(a, port));
+    }
+  }
+  let mut out = Vec<Vec<u8>>::new();
+  let mut i6 = 0;
+  let mut i4 = 0;
+  let mut last_v4 = true;
+  while i6 < v6.len() || i4 < v4.len() {
+    if (last_v4 || i4 >= v4.len()) && i6 < v6.len() {
+      out.push(clone_bytes(v6.get_ref(i6)));
+      i6 = i6 + 1;
+      last_v4 = false;
+    } else {
+      out.push(clone_bytes(v4.get_ref(i4)));
+      i4 = i4 + 1;
+      last_v4 = true;
+    }
+  }
+  return out;
+}

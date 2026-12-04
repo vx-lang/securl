@@ -835,6 +835,9 @@ forms : &Vec<FormPart>) -> bool {
   if cfg.has_proto_default {
     set_str(src, "CURLOPT_DEFAULT_PROTOCOL", &cfg.proto_default);
   }
+  if cfg.happy_eyeballs_ms != 200i64 {
+    set_long(src, "CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS", cfg.happy_eyeballs_ms);
+  }
   set_flag(src, "CURLOPT_DISALLOW_USERNAME_IN_URL", cfg.disallow_username);
   return true;
 }

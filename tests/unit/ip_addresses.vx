@@ -1,6 +1,7 @@
 // Checks how securl::address reads IPv4 and IPv6 addresses, as the C library's `inet_pton`
 // does, and how it writes an IPv6 address in its short form, as `inet_ntop` does. Also checks
-// that the URL parser refuses a bad address in brackets, and keeps a zone out of the host.
+// that the URL parser refuses a bad address in brackets, and keeps a zone out of the host, and
+// the order in which happy eyeballs tries the addresses of a name.
 import core::option;
 import core::result;
 import std::vec;
@@ -101,5 +102,50 @@ fn main() -> i32 {
       panic("a URL with a zone should parse");
     }
   }
+
+  // The order of happy eyeballs: IPv6 first, then the families by turns, and the rest of one
+  // family when the other has no more. -4 and -6 keep one family.
+  let mut found = Vec<Vec<u8>>::new();
+  found.push(address_of_text("127.0.0.2"));
+  found.push(address_of_text("::1"));
+  found.push(address_of_text("127.0.0.3"));
+  found.push(address_of_text("127.0.0.4"));
+  found.push(address_of_text("::2"));
+  let port = lit("80");
+  assert(eq_lit(&joined(&eyeballs_order(&found, &port, 0)),
+    "[::1]:80 127.0.0.2:80 [::2]:80 127.0.0.3:80 127.0.0.4:80"), "IPv6 and IPv4 by turns");
+  assert(eq_lit(&joined(&eyeballs_order(&found, &port, 4)),
+    "127.0.0.2:80 127.0.0.3:80 127.0.0.4:80"), "-4");
+  assert(eq_lit(&joined(&eyeballs_order(&found, &port, 6)), "[::1]:80 [::2]:80"), "-6");
   return 0;
+}
+
+/// The bytes of the IPv4 or IPv6 address `s`, which must be valid.
+fn address_of_text(s : *const i8) -> Vec<u8> {
+  match parse_ipv4(&lit(s)) {
+    Option<Vec<u8>>::Some(a) => {
+      return a;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  match parse_ipv6(&lit(s)) {
+    Option<Vec<u8>>::Some(a) => {
+      return a;
+    },
+    Option<Vec<u8>>::None() => {
+      panic("an address that should parse did not");
+    }
+  }
+}
+
+/// The texts of `list`, with a space between them.
+fn joined(list : &Vec<Vec<u8>>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  for item in list.iter() {
+    if out.len() > 0 {
+      push_lit(&mut out, " ");
+    }
+    append(&mut out, item);
+  }
+  return out;
 }

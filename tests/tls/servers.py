@@ -5,7 +5,7 @@
 
 It starts eleven servers on free ports of 127.0.0.1 and three on Unix-domain sockets, and writes
 their ports and the paths of the sockets to PORT_FILE as "https http proxy mute socks mtls
-tlsproxy unix-http unix-https unix-socks tls12 haproxy mtlsproxy optmtls":
+tlsproxy unix-http unix-https unix-socks tls12 haproxy mtlsproxy optmtls hole holes":
 
 - an HTTPS server with the certificate in CERT_DIR. `/` answers "hello over tls", and `/big`
   answers 1 MiB in chunks, so that TLS reads have to wait for more data.
@@ -30,6 +30,8 @@ tlsproxy unix-http unix-https unix-socks tls12 haproxy mtlsproxy optmtls":
   `--proxy-cert`.
 - the mtls server again, where the client certificate is optional: `/whoami` answers
   "hello nobody" when none came.
+- for happy eyeballs, a port where a connect to ::1 gets no answer and 127.0.0.1 has the plain
+  HTTP server, and a port where neither answers. Both are 0 on a machine with no IPv6.
 
 On both HTTP servers, `/stall` sends 10 of the 100 bytes of its body and then waits, for the
 time limits of reads, `/late-head` answers after 1.5 seconds, and `/huge-chunk` sends a chunk size too large for 64 bits. The paths of
@@ -692,6 +694,57 @@ class MuteHandler(socketserver.BaseRequestHandler):
         time.sleep(10)
 
 
+# The sockets of the holes, which must stay open.
+HOLES = []
+
+
+def hole(family, host, port):
+    """A listener at host:port that never answers a connect: its queue of connections is full,
+    so the system drops each SYN, and the client waits until it gives up. Gives the port."""
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind((host, port))
+    sock.listen(0)
+    HOLES.append(sock)
+    port = sock.getsockname()[1]
+    for _ in range(2):
+        filler = socket.socket(family, socket.SOCK_STREAM)
+        filler.setblocking(False)
+        try:
+            filler.connect((host, port))
+        except BlockingIOError:
+            pass
+        HOLES.append(filler)
+    return port
+
+
+def hole_ports(https_port):
+    """The two ports of happy eyeballs, and the plain HTTP server of the first, or 0, 0 and None
+    with no IPv6. A port that 127.0.0.1 already uses is tried again with another one."""
+    for _ in range(50):
+        try:
+            port = hole(socket.AF_INET6, "::1", 0)
+        except OSError:
+            return 0, 0, None
+        try:
+            web = Server(("127.0.0.1", port), Handler)
+        except OSError:
+            continue
+        web.https_port = https_port
+        break
+    else:
+        return 0, 0, None
+    for _ in range(50):
+        both = hole(socket.AF_INET6, "::1", 0)
+        try:
+            hole(socket.AF_INET, "127.0.0.1", both)
+        except OSError:
+            continue
+        time.sleep(0.2)
+        return port, both, web
+    return 0, 0, None
+
+
 def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(os.path.join(CERT_DIR, "server.pem"),
@@ -735,8 +788,12 @@ def main():
     opt_context.load_verify_locations(os.path.join(CERT_DIR, "client-ca.pem"))
     opt_mtls = Server(("127.0.0.1", 0), Handler)
     opt_mtls.socket = opt_context.wrap_socket(opt_mtls.socket, server_side=True)
-    for server in (https, plain, proxy, mute, socks, mtls, tls_proxy, unix_http, unix_https,
-                   unix_socks, tls12, haproxy, mtls_proxy, opt_mtls):
+    hole_port, holes_port, hole_web = hole_ports(https.server_address[1])
+    servers = [https, plain, proxy, mute, socks, mtls, tls_proxy, unix_http, unix_https,
+               unix_socks, tls12, haproxy, mtls_proxy, opt_mtls]
+    if hole_web:
+        servers.append(hole_web)
+    for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     with open(PORT_FILE + ".tmp", "w") as f:
         f.write(f"{https.server_address[1]} {plain.server_address[1]} {proxy.server_address[1]} "
@@ -745,7 +802,7 @@ def main():
                 f"{unix_http.server_address} {unix_https.server_address} "
                 f"{unix_socks.server_address} {tls12.server_address[1]} "
                 f"{haproxy.server_address[1]} {mtls_proxy.server_address[1]} "
-                f"{opt_mtls.server_address[1]}\n")
+                f"{opt_mtls.server_address[1]} {hole_port} {holes_port}\n")
     os.replace(PORT_FILE + ".tmp", PORT_FILE)
     threading.Event().wait()
 

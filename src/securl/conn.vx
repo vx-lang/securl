@@ -6,6 +6,7 @@ import core::result;
 import core::time;
 import std::net;
 import std::string;
+import std::sync::channel;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -909,34 +910,165 @@ struct ConnNames {
   label : Vec<u8>,
 }
 
-/// Connect to `address`, written as `host:port`, and set the socket options `options`. `names`
-/// are for the messages. The connect, and each wait of the connection after it, give up at
-/// `deadline`, which `Instant::never()` turns off. The caller needs the network right.
-pub fn open_conn(network : &Network, address : &Vec<u8>, names : &ConnNames,
-deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
-  let started = Instant::now();
-  let mut target = String::new();
+/// The address of a connect as text: `target` as curl writes it, and `dial` with the scope id
+/// of an IPv6 address, for the system.
+struct DialTexts {
+  target : String,
+  dial : String,
+}
+
+/// The texts of a connect to `address` with the scope id `scope_id`, or curl's failure when
+/// `address` is not text.
+pub fn dial_texts(address : &Vec<u8>, scope_id : u32) -> Result<DialTexts, Failure> {
   match to_string(address) {
-    Option<String>::Some(s) => {
-      target = s;
+    Option<String>::Some(target) => {
+      match to_string(&with_scope(address, scope_id)) {
+        Option<String>::Some(dial) => {
+          return Result<DialTexts, Failure>::Ok(DialTexts {
+            target : target,
+            dial : dial
+          });
+        },
+        Option<String>::None() => {}
+      }
     },
-    Option<String>::None() => {
-      return Result<Conn, Failure>::Err(fail_lit(URL_MALFORMAT,
-        "URL rejected: Malformed input to a URL function"));
-    }
+    Option<String>::None() => {}
   }
-  let mut dial = String::new();
-  match to_string(&with_scope(address, options.scope_id)) {
-    Option<String>::Some(dial_text) => {
-      dial = dial_text;
-    },
-    Option<String>::None() => {
-      return Result<Conn, Failure>::Err(fail_lit(URL_MALFORMAT,
-        "URL rejected: Malformed input to a URL function"));
-    }
+  return Result<DialTexts, Failure>::Err(fail_lit(URL_MALFORMAT,
+    "URL rejected: Malformed input to a URL function"));
+}
+
+/// What the connect of one address of happy eyeballs gives back from its task: the number of
+/// the address, its text as curl writes it, the stream or why the connect failed, and curl's
+/// lines of `-v` about the bind.
+struct DialDone {
+  index : i32,
+  target : String,
+  stream : Result<TcpStream, ConnectFailure>,
+  notes : Vec<Vec<u8>>,
+}
+
+// As libcurl, at most this many connects of happy eyeballs wait at once.
+const EYEBALLS_AT_ONCE : i32 = 6;
+
+/// Which connects of libcurl's happy eyeballs run, over `count` addresses in their order: the
+/// first starts at once, and each next one when none runs, or `delay_ms` after the start of the
+/// one before it.
+struct Eyeballs {
+  count : i32,
+  next : i32,
+  delay_ms : i64,
+  last_start : Instant,
+  // For each connect that started: it still runs, and its result counts.
+  live : Vec<bool>,
+  running : i32,
+}
+
+impl Eyeballs {
+  pub fn new(count : i32, delay_ms : i64) -> Eyeballs {
+    return Eyeballs {
+      count : count,
+      next : 0,
+      delay_ms : delay_ms,
+      last_start : Instant::now(),
+      live : Vec<bool>::new(),
+      running : 0
+    };
   }
-  match connect_bound(network, &target, &dial, deadline, &options.bind, options.zone_scope,
-    notes) {
+
+  /// Whether the next connect starts now.
+  pub fn due(self : &Eyeballs) -> bool {
+    if self.next >= self.count {
+      return false;
+    }
+    if self.running == 0 {
+      return true;
+    }
+    return self.last_start.elapsed().as_millis() >= self.delay_ms as u64;
+  }
+
+  /// Start the next connect, and give its number. When `EYEBALLS_AT_ONCE` run, libcurl drops
+  /// the oldest one first, so its result counts for nothing.
+  pub fn start(self : &mut Eyeballs) -> i32 {
+    if self.running >= EYEBALLS_AT_ONCE {
+      let mut i = 0;
+      while i < self.live.len() {
+        if self.live.get(i) {
+          self.live.set(i, false);
+          self.running = self.running - 1;
+          break;
+        }
+        i = i + 1;
+      }
+    }
+    self.live.push(true);
+    self.running = self.running + 1;
+    self.next = self.next + 1;
+    self.last_start = Instant::now();
+    return self.next - 1;
+  }
+
+  /// The connect `k` ended: whether its result counts.
+  pub fn ended(self : &mut Eyeballs, k : i32) -> bool {
+    if k < 0 || k >= self.live.len() || !self.live.get(k) {
+      return false;
+    }
+    self.live.set(k, false);
+    self.running = self.running - 1;
+    return true;
+  }
+
+  /// Each connect ended, and none is left to start.
+  pub fn over(self : &Eyeballs) -> bool {
+    return self.running == 0 && self.next >= self.count;
+  }
+
+  /// When a wait for a connect gives up: at `deadline`, or when the next connect is due.
+  pub fn wait_until(self : &Eyeballs, deadline : Instant) -> Instant {
+    if self.next >= self.count {
+      return deadline;
+    }
+    match self.last_start.checked_add(&Duration::from_millis(self.delay_ms as u64)) {
+      Option<Instant>::Some(due) => {
+        if due < deadline {
+          return due;
+        }
+      },
+      Option<Instant>::None() => {}
+    }
+    return deadline;
+  }
+}
+
+/// The connect of address number `index`, in a task of happy eyeballs, from `bind`, which
+/// gives up at `deadline`. It sends what it gives to `done`. A cancel of the task ends the wait
+/// of the connect. Then the send gives up too, and the drop of a stream closes it.
+pub fn dial_task(network : &Network, index : i32, texts : DialTexts, deadline : Instant,
+bind : &LocalBind, zone_scope : u32, done : Sender<DialDone>) -> void {
+  let mut notes = Vec<Vec<u8>>::new();
+  let stream = connect_bound(network, &texts.target, &texts.dial, deadline, bind, zone_scope,
+    &mut notes);
+  let result = DialDone {
+    index : index,
+    target : texts.target,
+    stream : stream,
+    notes : notes
+  };
+  match done.send(result) {
+    Result<void, SendError<DialDone>>::Ok() => {},
+    Result<void, SendError<DialDone>>::Err(_e) => {}
+  }
+}
+
+/// The connection that the connect `dialed` to `address`, written as `host:port`, gives, with
+/// the socket options `options`, or curl's failure for it. `names` and `target`, the text of
+/// `address`, are for the messages, and `started` is the time that the connects began. Each
+/// wait of the connection gives up at `deadline`, which `Instant::never()` turns off. curl's
+/// lines of `-v` about a failed connect go to `notes`.
+pub fn finish_dial(dialed : Result<TcpStream, ConnectFailure>, target : &String,
+address : &Vec<u8>, names : &ConnNames, deadline : Instant, options : &SocketOptions,
+started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
+  match dialed {
     Result<TcpStream, ConnectFailure>::Ok(stream) => {
       if options.nodelay {
         set_nodelay(&stream);
@@ -955,7 +1087,7 @@ deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Resu
       return Result<Conn, Failure>::Ok(c);
     },
     Result<TcpStream, ConnectFailure>::Err(failed) => {
-      let tried_lines = connect_notes(&target, &failed);
+      let tried_lines = connect_notes(target, &failed);
       for tried_line in tried_lines.iter() {
         notes.push(clone_bytes(tried_line));
       }
@@ -964,7 +1096,7 @@ deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Resu
           // libcurl tries another family of addresses, and there is none.
           if errno == BIND_FAMILY_ERRNO {
             return Result<Conn, Failure>::Err(fail_with(COULDNT_CONNECT,
-              connect_failure(names, &started)));
+              connect_failure(names, started)));
           }
           let mut m = lit("Failed to connect to ");
           append(&mut m, &names.label);
@@ -981,13 +1113,13 @@ deadline : Instant, options : &SocketOptions, notes : &mut Vec<Vec<u8>>) -> Resu
           return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
         },
         NetError::Refused() => {
-          let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, &started));
+          let mut f = fail_with(COULDNT_CONNECT, connect_failure(names, started));
           f.refused = true;
           return Result<Conn, Failure>::Err(f);
         },
         _ => {
           return Result<Conn, Failure>::Err(fail_with(COULDNT_CONNECT,
-            connect_failure(names, &started)));
+            connect_failure(names, started)));
         }
       }
     }
