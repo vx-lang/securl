@@ -708,7 +708,7 @@ fn print_version(console : &mut Console) -> void {
   append(&mut m, &securl_version());
   push_lit(&mut m, " ");
   append(&mut m, &tls_library_version());
-  push_lit(&mut m, "\nRelease-Date: [unreleased]\nProtocols: http https\nFeatures: alt-svc brotli HSTS HTTP2 HTTPS-proxy IPv6 Largefile libz SSL UnixSockets zstd\n");
+  push_lit(&mut m, "\nRelease-Date: [unreleased]\nProtocols: http https\nFeatures: alt-svc brotli HSTS HTTP2 HTTP3 HTTPS-proxy IPv6 Largefile libz SSL UnixSockets zstd\n");
   let _ok = console.to_stdout(&m);
 }
 

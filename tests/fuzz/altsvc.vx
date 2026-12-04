@@ -23,7 +23,8 @@ extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
   let mut notes = Vec<Vec<u8>>::new();
   alt_svc_header(&mut a, &input, &lit("example.com"), 443, ALT_H2, &mut notes);
   let _loaded = load_alt_svc_text(&mut a, &input);
-  match alt_svc_lookup(&mut a, &lit("example.com"), 443, true, true) {
+  match alt_svc_lookup(&mut a, &lit("example.com"), 443, ALT_H1 | ALT_H2,
+      ALT_H1 | ALT_H2 | ALT_H3) {
     Option<AltHit>::Some(hit) => {
       if hit.port < 0 || hit.port > 65535 || hit.host.len() == 0 {
         panic("an alternative with no host or a bad port");

@@ -477,6 +477,12 @@ impl Console {
   }
 
   /// The lines of `tls_anchors`, once.
+  /// Write the trust anchors that `tls_anchors` set now, as curl's QUIC filter does once its
+  /// connect starts.
+  pub fn show_anchors_now(self : &mut Console) -> void {
+    self.show_anchors();
+  }
+
   fn show_anchors(self : &mut Console) -> void {
     let lines = replace(&mut self.tls_anchors, Vec<Vec<u8>>::new());
     for l in lines.iter() {

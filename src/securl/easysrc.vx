@@ -651,6 +651,10 @@ forms : &Vec<FormPart>) -> bool {
       set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_1_1");
     } else if cfg.http_version == 3 {
       set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_2_0");
+    } else if cfg.http_version == 30 {
+      set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_3");
+    } else if cfg.http_version == 31 {
+      set_enum(src, "CURLOPT_HTTP_VERSION", "CURL_HTTP_VERSION_3ONLY");
     } else if cfg.http_version != 0 {
       // CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE has no name in curl's list.
       set_long(src, "CURLOPT_HTTP_VERSION", cfg.http_version as i64);

@@ -26,6 +26,7 @@ import securl::dns;
 import securl::easysrc;
 import securl::failure;
 import securl::h2;
+import securl::h3;
 import securl::hpack;
 import securl::hsts;
 import securl::http;
@@ -364,13 +365,21 @@ fn file_time_of(headers : &Vec<Vec<u8>>) -> Option<i64> {
 /// The request as `-v` shows it. Over HTTP/2, curl ends the request line with `HTTP/2`, so
 /// the HTTP/1.1 text that `build_request` makes gets that version for the display.
 fn shown_request(request : &Vec<u8>, h2 : bool) -> Vec<u8> {
+  if !h2 {
+    return clone_bytes(request);
+  }
+  return shown_request_as(request, "HTTP/2");
+}
+
+/// The request head with `version` in its request line in place of `HTTP/1.1`.
+fn shown_request_as(request : &Vec<u8>, version : *const i8) -> Vec<u8> {
   let line_end = find_byte(request, 13u8, 0);
-  if !h2 || line_end < 8 {
+  if line_end < 8 {
     return clone_bytes(request);
   }
   let mut out = Vec<u8>::new();
   append_range(&mut out, request, 0, line_end - 8);
-  push_lit(&mut out, "HTTP/2");
+  push_lit(&mut out, version);
   append_range(&mut out, request, line_end, request.len());
   return out;
 }
@@ -1810,6 +1819,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let mut c = link.conn;
   c.set_clock(console.meter_clock());
   let mut h2 = link.h2;
+  let mut h3 = link.h3;
   if req_info.auth.failed {
     // libcurl signs with `--aws-sigv4` after the connect, so its error comes now, and the
     // connection stays for the next transfer.
@@ -1827,17 +1837,18 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     sig_failure.conn_done = true;
     session.pool.keep(key, Link {
       conn : c,
-      h2 : h2
+      h2 : h2,
+      h3 : h3
     });
     return Result<Hop, Failure>::Err(sig_failure);
   }
   let mut use_h2 = false;
   let request_size = info.size_request;
   let header_total = info.size_header_total;
-  let mut first = send_request(&mut c, &mut h2, &mut use_h2, cfg, u, secure, via_proxy,
-    &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
-  // An HTTP/2 server can refuse a stream that it did not process.
-  let refused = use_h2 && h2.refused && !first.is_ok();
+  let mut first = send_request(&mut c, &mut h2, &mut h3, &mut use_h2, cfg, u, secure,
+    via_proxy, &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
+  // An HTTP/2 or HTTP/3 server can refuse a stream that it did not process.
+  let refused = (use_h2 && h2.refused || h3_refused(&h3)) && !first.is_ok();
   if (refused || c.reused && connection_died(&first)) && info.size_header_total == header_total {
     // The server closed the connection while it waited in the pool, or refused the stream. As
     // libcurl, send the request again on a new connection.
@@ -1854,14 +1865,15 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host, deadline,
       auth, session, info, console, sinks)?;
     h2 = new_h2();
-    first = send_request(&mut c, &mut h2, &mut use_h2, cfg, u, secure, via_proxy,
+    h3 = new_h3();
+    first = send_request(&mut c, &mut h2, &mut h3, &mut use_h2, cfg, u, secure, via_proxy,
       &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
   }
   let mut head = match first {
     Result<ResponseHead, Failure>::Ok(first_head) => { first_head },
     Result<ResponseHead, Failure>::Err(first_failure) => {
-      return Result<Hop, Failure>::Err(stream_failure(first_failure, c, h2, key, session, cfg,
-        u, &proxy, via_proxy, console));
+      return Result<Hop, Failure>::Err(stream_failure(first_failure, c, h2, h3, key, session,
+        cfg, u, &proxy, via_proxy, console));
     }
   };
   let decode_content = cfg.compressed && !cfg.raw;
@@ -1874,7 +1886,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let mut set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
     secure_context, 0, &mut notes);
   take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
-  take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, &mut notes);
+  take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, c.is_quic(), &mut notes);
   // The bytes of the heads of this request, for libcurl's limit of all of them.
   let mut request_heads = head.raw.len() as i64;
   while head.error_code == 0 && head.status >= 100 && head.status < 200 && head.status != 101 {
@@ -1883,7 +1895,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       verbose_head(console, &head.raw, &notes);
     }
     let _w = write_head(console, sinks, cfg.include, &head.raw, false, u)?;
-    head = next_head(&mut c, &mut h2, use_h2, cfg.raw, cfg.tr_encoding,
+    head = next_head(&mut c, &mut h2, &mut h3, use_h2, cfg.raw, cfg.tr_encoding,
       &mut info.size_header_total, request_heads, true, cfg.http09)?;
     if decode_content {
       limit_encodings(&mut head);
@@ -1893,7 +1905,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
       secure_context, set_cookies, &mut notes);
     take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
-    take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, &mut notes);
+    take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, c.is_quic(), &mut notes);
   }
   if head.error_code != 0 {
     // curl shows and writes the lines before the bad one, and stops.
@@ -2078,9 +2090,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let mut trailers = Vec<u8>::new();
   // curl does not wait for the body of a redirect that it follows when the connection closes
   // after it, or when the body has no known end.
-  // An HTTP/2 stream always has an end.
+  // An HTTP/2 or HTTP/3 stream always has an end.
   let unknown_end = (head.content_length < 0i64 || head.has_transfer_encoding) && !head.chunked
-    && !use_h2;
+    && !use_h2 && !c.is_quic();
   // The same goes for a response to a request that goes again for authentication.
   let again = follow || retry;
   let mut skip_body = again && (head.close || unknown_end);
@@ -2183,8 +2195,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if !has_no_body(head.status, req_kind) && !skip_body {
     if discard_body {
       let mut discard = null_output();
-      let _b = body_of(&mut c, &mut h2, use_h2, &head, cfg.raw, &mut discard, console,
-        info, &mut trailers, false)?;
+      let _b = body_of(&mut c, &mut h2, &mut h3, use_h2, &head, cfg.raw, &mut discard,
+        console, info, &mut trailers, false)?;
     } else {
       // `--compressed` decodes the body as its Content-Encoding says.
       let mut encodings = Vec<u8>::new();
@@ -2199,12 +2211,12 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       }
       sinks.body.limit_body(cfg.max_filesize);
       let _stack = sinks.body.start_body(&head.transfer_codings, &encodings)?;
-      match body_of(&mut c, &mut h2, use_h2, &head, cfg.raw, &mut sinks.body,
+      match body_of(&mut c, &mut h2, &mut h3, use_h2, &head, cfg.raw, &mut sinks.body,
           console, info, &mut trailers, true) {
         Result<i32, Failure>::Ok(_n) => {},
         Result<i32, Failure>::Err(body_failure) => {
           return Result<Hop, Failure>::Err(stream_failure(with_decoder_note(body_failure,
-            &sinks.body), c, h2, key, session, cfg, u, &proxy, via_proxy, console));
+            &sinks.body), c, h2, h3, key, session, cfg, u, &proxy, via_proxy, console));
         }
       }
       // A body that ends inside the stream of a decoder fails as libcurl's end of the transfer
@@ -2221,9 +2233,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
   }
   if trailers.len() > 0 {
-    // libcurl gives the trailers to the headers of the transfer. Only those of HTTP/2 go to
-    // `-v` too: the ones of HTTP/1 chunks show only in the dump of the body.
-    if cfg.verbose && use_h2 {
+    // libcurl gives the trailers to the headers of the transfer. Only those of HTTP/2 and
+    // HTTP/3 go to `-v` too: the ones of HTTP/1 chunks show only in the dump of the body.
+    if cfg.verbose && (use_h2 || c.is_quic()) {
       console.header_in(&trailers);
     }
     let _w = write_head(console, sinks, cfg.include, &trailers, false, u)?;
@@ -2235,6 +2247,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     if cfg.verbose && refused_data.len() > 0 {
       verbose_info(console, &refused_data);
     }
+  }
+  // So does an HTTP/3 one.
+  if c.is_quic() && has_no_body(head.status, req_kind) {
+    let _end = h3_end_without_body(&mut h3, &mut c)?;
   }
   if failed {
     return Result<Hop, Failure>::Err(http_error(head.status));
@@ -2248,7 +2264,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // when both sides ended the stream and the server sent no GOAWAY.
   // The TLS sessions of the connection, whose TLS 1.3 tickets came after the handshake, for a
   // later connection to resume, as libcurl keeps each ticket that arrives.
-  if secure {
+  if secure && !c.is_quic() {
     session.tls_sessions.put(&server_peer(cfg, u, same_host), c.tls_session(false));
   }
   if proxy.used && proxy.kind == PROXY_HTTPS {
@@ -2261,6 +2277,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if use_h2 {
     keep = h2_reusable(&h2) && c.is_open();
   }
+  if c.is_quic() {
+    keep = h3_reusable(&h3);
+  }
   if ended_message.len() > 0 {
     // libcurl ends the meter of the request, and then its decoders find the error.
     console.request_ends(true, false);
@@ -2270,7 +2289,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   if cfg.verbose {
     show_h2_notes(console, true, &mut h2);
-    if keep || use_h2 {
+    if keep || use_h2 || c.is_quic() {
       verbose_info(console, &left_intact(&c, u, &proxy, via_proxy));
     } else {
       verbose_info(console, &shutting_down(&c));
@@ -2279,7 +2298,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if keep {
     session.pool.keep(key, Link {
       conn : c,
-      h2 : h2
+      h2 : h2,
+      h3 : h3
     });
   }
   match ended_badly {
@@ -2332,23 +2352,29 @@ fn show_h2_notes(console : &mut Console, verbose : bool, h2 : &mut H2) -> void {
 /// `f`, the failure of a request on `c`. When only its HTTP/2 stream failed, as when the server
 /// reset it, the connection stays for a later request, as in libcurl: `-v` shows the failure
 /// and then the connection.
-fn stream_failure(f : Failure, c : Conn, h2 : H2, key : ConnKey, session : &mut Session,
-cfg : &Config, u : &Url, proxy : &Proxy, via_proxy : bool, console : &mut Console) -> Failure {
+fn stream_failure(f : Failure, c : Conn, h2 : H2, h3 : H3, key : ConnKey,
+session : &mut Session, cfg : &Config, u : &Url, proxy : &Proxy, via_proxy : bool,
+console : &mut Console) -> Failure {
   let mut h = h2;
+  let mut conn = c;
+  let mut h3_state = h3;
   show_h2_notes(console, cfg.verbose, &mut h);
-  if !f.conn_ok || !h2_reusable(&h) {
+  let usable = conn.is_quic() && h3_stream_failed(&mut h3_state, &mut conn)
+    || !conn.is_quic() && h2_reusable(&h);
+  if !f.conn_ok || !usable {
     return f;
   }
   let mut out = f;
   if cfg.verbose {
     show_failure(console, &out, -1);
-    verbose_info(console, &left_intact(&c, u, proxy, via_proxy));
+    verbose_info(console, &left_intact(&conn, u, proxy, via_proxy));
     out.shown = true;
   }
   out.conn_done = true;
   session.pool.keep(key, Link {
-    conn : c,
-    h2 : h
+    conn : conn,
+    h2 : h,
+    h3 : h3_state
   });
   return out;
 }
@@ -2464,13 +2490,16 @@ notes : &mut HeadNotes) -> void {
 /// response came over HTTPS, as libcurl's `http_header_a`. The entries are for the origin of
 /// `u` over the HTTP version of the response. libcurl's lines about them go in `notes`.
 fn take_alt_svc(cache : &mut AltSvc, head : &ResponseHead, u : &Url, secure : bool, h2 : bool,
-notes : &mut HeadNotes) -> void {
+h3 : bool, notes : &mut HeadNotes) -> void {
   if !secure || !cache.enabled {
     return;
   }
   let mut alpn = ALT_H1;
   if h2 {
     alpn = ALT_H2;
+  }
+  if h3 {
+    alpn = ALT_H3;
   }
   let lines = head_lines(&head.raw);
   let mut at = 1;
@@ -2494,18 +2523,20 @@ notes : &mut HeadNotes) -> void {
 fn alt_route(console : &mut Console, cfg : &Config, u : &Url, proxy : &mut Proxy,
 cache : &mut AltSvc) -> void {
   if cache.enabled && !cfg.http10 && !cfg.h2_prior_knowledge && !connect_to_matches(cfg, u) {
-    let mut versions = cache.versions;
-    if versions == ALT_NONE {
-      versions = ALT_H1;
-      if !cfg.no_h2 {
-        versions = ALT_H1 | ALT_H2;
-      }
+    let mut wanted = cache.versions;
+    let mut allowed = cache.versions;
+    if wanted == ALT_NONE {
+      wanted = versions_wanted(cfg.http_version);
+      allowed = versions_allowed(cfg.http_version);
     }
-    match alt_svc_lookup(cache, &u.host, u.port, (versions & ALT_H2) != 0,
-      (versions & ALT_H1) != 0) {
+    match alt_svc_lookup(cache, &u.host, u.port, wanted, allowed) {
       Option<AltHit>::Some(hit) => {
         if hit.same_place {
+          // The origin itself, with another version that it now wants too, and tries first.
           cache.preferred = hit.alpn;
+          if (wanted & hit.alpn) == 0 {
+            cache.versions = wanted | hit.alpn;
+          }
         } else {
           if hit.alpn != hit.src_alpn {
             cache.versions = hit.alpn;
@@ -2808,6 +2839,14 @@ fn connect_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url
 address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline : Instant,
 auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
 looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+  if quic_wanted(cfg, proxy, secure)? {
+    return quic_phase(network, tls, cfg, u, proxy, address, first_origin, deadline, info,
+      console, looked_up);
+  }
+  if (versions_of(cfg, proxy) & ALT_H3) != 0 && secure && !proxy.used && !cfg.has_unix_socket {
+    return h3_or_tcp(network, tls, cfg, u, proxy, address, first_origin, deadline, info,
+      console, looked_up, sessions);
+  }
   // curl's trace: for HTTPS, its filter that picks the HTTP version starts first.
   let offer = alpn_offer(cfg, proxy);
   if secure {
@@ -2837,6 +2876,16 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
     console.trc(TRC_SETUP, &lit("added HAPROXY filter"));
     let _sent = c.send(&haproxy_line(cfg, &c))?;
   }
+  return origin_tls(c, tls, cfg, u, proxy, secure, tunnel, first_origin, offer, info, console,
+    sessions);
+}
+
+/// The last steps of a connection to the origin `u` over TCP: TLS with it when `secure`, with
+/// ALPN as `offer` says, and curl's lines of `-v`.
+fn origin_tls(conn : Conn, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
+secure : bool, tunnel : bool, first_origin : bool, offer : i32, info : &mut TransferInfo,
+console : &mut Console, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+  let mut c = conn;
   if secure {
     console.trc(TRC_SETUP, &lit("added SSL filter for origin"));
     // curl offers HTTP/2 over TLS unless `--http1.1` or `--http1.0` says no. As libcurl,
@@ -2873,16 +2922,14 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
   return Result<Conn, Failure>::Ok(c);
 }
 
-/// The HTTP versions that a request may use, a set of ALT_H1 and ALT_H2: those that Alt-Svc
-/// switched the transfer to, or else those of the options.
+
+/// The HTTP versions that a request may use, a set of ALT_H1, ALT_H2 and ALT_H3: those that
+/// Alt-Svc switched the transfer to, or else those of the options.
 fn versions_of(cfg : &Config, proxy : &Proxy) -> i32 {
   if proxy.alt_versions != ALT_NONE {
     return proxy.alt_versions;
   }
-  if cfg.no_h2 || cfg.http10 {
-    return ALT_H1;
-  }
-  return ALT_H1 | ALT_H2;
+  return versions_wanted(cfg.http_version);
 }
 
 /// What ALPN offers on a TLS connection to the server, as libcurl's HTTPS connect filter picks
@@ -3373,6 +3420,459 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
     }
   };
   return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
+}
+
+/// As libcurl's ngtcp2 filter, a QUIC handshake gives up after this long, unless
+/// `--connect-timeout` says otherwise.
+const QUIC_HANDSHAKE_MS : i64 = 10000i64;
+
+/// Whether the connection of a request goes over QUIC alone, for HTTP/3: with `--http3-only`,
+/// or after Alt-Svc switched the transfer to HTTP/3, and HTTPS straight to the server. Through
+/// an HTTP proxy, the request goes over TCP, as in curl. HTTP/3 alone with something that it
+/// cannot do fails as in curl.
+fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Failure> {
+  if versions_of(cfg, proxy) != ALT_H3 {
+    return Result<bool, Failure>::Ok(false);
+  }
+  if cfg.has_unix_socket {
+    return Result<bool, Failure>::Err(fail_lit(QUIC_CONNECT_ERROR,
+      "HTTP/3 cannot be used over UNIX domain sockets"));
+  }
+  if !secure {
+    return Result<bool, Failure>::Err(fail_lit(URL_MALFORMAT,
+      "HTTP/3 requested for non-HTTPS URL"));
+  }
+  if proxy.used && is_socks(proxy.kind) {
+    return Result<bool, Failure>::Err(fail_lit(URL_MALFORMAT,
+      "HTTP/3 is not supported over a SOCKS proxy"));
+  }
+  return Result<bool, Failure>::Ok(!proxy.used);
+}
+
+/// What a request needs to know of the server for its QUIC connects: the addresses of its name
+/// and the names of `-v`, which `quic_lookup` gives.
+struct QuicPeer {
+  candidates : Vec<Vec<u8>>,
+  names : ConnNames,
+  zone_scope : u32,
+}
+
+/// Look the name of the server up, once for all the connects of a request, as `open_peer`
+/// does.
+fn quic_lookup(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy, address : &Vec<u8>,
+deadline : Instant, info : &mut TransferInfo, console : &mut Console, looked_up : &mut Lookups)
+-> Result<QuicPeer, Failure> {
+  info.time_namelookup = info.time_namelookup + request_us(info);
+  let names = conn_names(cfg, u, proxy, false)?;
+  let looking = Instant::now();
+  let name = peer_name(cfg, u, proxy)?;
+  let candidates = peer_addresses(network, cfg, &name, address, &names, looked_up, console,
+    deadline)?;
+  info.time_namelookup = info.time_namelookup + (looking.elapsed().as_micros() as i64);
+  return Result<QuicPeer, Failure>::Ok(QuicPeer {
+    candidates : candidates,
+    names : names,
+    zone_scope : zone_scope(&peer_zone(cfg, u, proxy)?)
+  });
+}
+
+/// The TLS settings of a connection to the origin of `u`: as for TLS over TCP, another origin
+/// than the first one of the transfer gets no client certificate.
+fn origin_config(tls : &TlsSettings, first_origin : bool) -> &TlsConfig {
+  if !first_origin {
+    match &tls.other_origin {
+      Option<TlsConfig>::Some(other) => {
+        return other;
+      },
+      Option<TlsConfig>::None() => {}
+    }
+  }
+  return &tls.server;
+}
+
+/// What the QUIC connects of a request tell the task that waits for them: a line of `-v`, the
+/// time to show the trust anchors, or with `done` the connection or the failure.
+struct QuicNews {
+  line : Vec<u8>,
+  anchors : bool,
+  done : bool,
+  link : Result<QuicLink, Failure>,
+}
+
+fn quic_news(news : &Sender<QuicNews>, line : Vec<u8>, anchors : bool) -> void {
+  let _sent = news.send(QuicNews {
+    line : line,
+    anchors : anchors,
+    done : false,
+    link : Result<QuicLink, Failure>::Err(fail_lit(0, ""))
+  });
+}
+
+fn quic_end(news : &Sender<QuicNews>, link : Result<QuicLink, Failure>) -> void {
+  let _sent = news.send(QuicNews {
+    line : Vec<u8>::new(),
+    anchors : false,
+    done : true,
+    link : link
+  });
+}
+
+/// The QUIC connects of a request in a task of their own, as libcurl's happy eyeballs do them
+/// for HTTP/3: each address in a task, in the order of `peer.candidates`, the next one when
+/// the ones before failed or after `he_ms`. Each handshake gives up after `handshake_ms`, and
+/// all of them at `deadline`. `news` gets the lines of `-v` and then the end.
+fn quic_race_task(network : &Network, config : &TlsConfig, host : Vec<u8>, host_is_ip : bool,
+peer : QuicPeer, he_ms : i64, handshake_ms : i64, deadline : Instant, news : Sender<QuicNews>)
+-> void {
+  let started = Instant::now();
+  let (tx, rx) = channel<QuicDone>(peer.candidates.len() as i64);
+  let mut race = Eyeballs::new(peer.candidates.len(), he_ms);
+  let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
+  let mut first = true;
+  // Each way out of the block is a `return`, which stops the connects that still run.
+  tasks {
+    while true {
+      if race.due() {
+        let k = race.start();
+        let candidate = peer.candidates.get_ref(k);
+        let mut scope = 0u32;
+        if candidate.len() > 0 && candidate.get(0) == 91u8 {
+          scope = peer.zone_scope;
+          if scope == 0u32 && is_link_local(&address_ip(candidate)) {
+            scope = link_local_scope();
+            if scope != 0u32 {
+              let mut determined = lit("determined scope_id=");
+              push_u64(&mut determined, scope as u64);
+              push_lit(&mut determined, " for link-local address from local interface");
+              quic_news(&news, determined, false);
+            }
+          }
+        }
+        let mut m = lit("  Trying ");
+        append(&mut m, candidate);
+        if scope != 0u32 {
+          push_lit(&mut m, " scope_id=");
+          push_u64(&mut m, scope as u64);
+        }
+        push_lit(&mut m, "...");
+        quic_news(&news, m, false);
+        if first {
+          first = false;
+          quic_news(&news, Vec<u8>::new(), true);
+        }
+        let until = earliest(deadline,
+          deadline_after(Duration::from_millis(handshake_ms as u64)));
+        let target = clone_bytes(candidate);
+        let peer_host = clone_bytes(&host);
+        let done = tx.clone();
+        spawn {
+          quic_dial_task(network, k, target, scope, config, peer_host, host_is_ip, until, done)
+        };
+        continue;
+      }
+      if race.over() {
+        quic_end(&news, Result<QuicLink, Failure>::Err(last));
+        return;
+      }
+      match rx.recv_until(race.wait_until(deadline)) {
+        Result<QuicDone, RecvError>::Ok(d) => {
+          if !race.ended(d.index) {
+            continue;
+          }
+          let index = d.index;
+          let mut notes = Vec<Vec<u8>>::new();
+          let opened = finish_quic(d, peer.candidates.get_ref(index), &peer.names, deadline,
+            &started, &mut notes);
+          for note in notes.iter() {
+            quic_news(&news, clone_bytes(note), false);
+          }
+          match opened {
+            Result<QuicLink, Failure>::Ok(link) => {
+              quic_end(&news, Result<QuicLink, Failure>::Ok(link));
+              return;
+            },
+            Result<QuicLink, Failure>::Err(f) => {
+              if f.code != COULDNT_CONNECT {
+                quic_end(&news, Result<QuicLink, Failure>::Err(f));
+                return;
+              }
+              last = f;
+            }
+          }
+        },
+        Result<QuicDone, RecvError>::Err(e) => {
+          match e {
+            RecvError::Cancelled() => {
+              // The caller took another connection, and stops the connects that still run.
+              return;
+            },
+            _ => {}
+          }
+          if past_deadline(deadline) {
+            // The caller words the message.
+            quic_end(&news, Result<QuicLink, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+              "Operation timed out")));
+            return;
+          }
+        }
+      }
+    }
+  };
+}
+
+/// Act on `n` from the QUIC connects: show its line of `-v`, or the trust anchors of `config`.
+/// At the end, the connection, with curl's lines of its handshake, or the failure.
+fn quic_heard(n : QuicNews, tls : &TlsSettings, config : &TlsConfig,
+cfg : &Config, u : &Url, proxy : &Proxy, first_origin : bool, deadline : Instant,
+info : &mut TransferInfo, console : &mut Console) -> Option<Result<Conn, Failure>> {
+  if !n.done {
+    if cfg.verbose && n.anchors {
+      console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
+      console.show_anchors_now();
+    } else if cfg.verbose {
+      verbose_info(console, &n.line);
+    }
+    return Option<Result<Conn, Failure>>::None();
+  }
+  match n.link {
+    Result<QuicLink, Failure>::Ok(link) => {
+      let mut c = quic_conn(link, deadline);
+      info.remote_address = clone_bytes(&c.remote_address);
+      info.local_address = clone_bytes(&c.local_address);
+      c.set_trace(console.tls_trace());
+      return Option<Result<Conn, Failure>>::Some(quic_ready(c, tls, config, cfg, u, proxy,
+        first_origin, info, console));
+    },
+    Result<QuicLink, Failure>::Err(f) => {
+      return Option<Result<Conn, Failure>>::Some(Result<Conn, Failure>::Err(f));
+    }
+  }
+}
+
+/// A QUIC connection after its handshake: the times of curl, its lines of `-v` for the
+/// handshake but those of ALPN, as QUIC always has h3, the check of `--pinnedpubkey`, and the
+/// line of the connection.
+fn quic_ready(conn : Conn, tls : &TlsSettings, config : &TlsConfig, cfg : &Config, u : &Url,
+proxy : &Proxy, first_origin : bool, info : &mut TransferInfo, console : &mut Console)
+-> Result<Conn, Failure> {
+  let c = conn;
+  info.time_connect = info.time_connect + request_us(info);
+  info.num_connects = info.num_connects + 1;
+  info.time_appconnect = info.time_appconnect + request_us(info);
+  let is_ip = host_is_address(&u.host, u.ipv6);
+  let checks = config.verifies();
+  if cfg.verbose {
+    let report = c.tls_report(&u.host, is_ip, checks);
+    for line in handshake_lines(&report, false, &u.host, checks).iter() {
+      if !starts_lit(line, "ALPN: ") {
+        verbose_info(console, line);
+      }
+    }
+  }
+  if first_origin && tls.server_pin.given {
+    let pinned = check_pinned_key(&tls.server_pin, &c.peer_public_key());
+    if cfg.verbose && pinned.hash.len() > 0 {
+      verbose_info(console, &lit_then(" public key hash: sha256//", &pinned.hash));
+    }
+    if !pinned.matched {
+      return Result<Conn, Failure>::Err(fail_lit(SSL_PINNEDPUBKEYNOTMATCH,
+        "SSL: public key does not match pinned public key"));
+    }
+  }
+  if cfg.verbose {
+    verbose_info(console, &established(cfg, u, proxy, &c)?);
+  }
+  return Result<Conn, Failure>::Ok(c);
+}
+
+/// The time that a QUIC handshake may take: ngtcp2's limit of curl, or `--connect-timeout`.
+fn handshake_limit_ms(cfg : &Config) -> i64 {
+  if cfg.connect_timeout_ms > 0i64 {
+    return cfg.connect_timeout_ms;
+  }
+  return QUIC_HANDSHAKE_MS;
+}
+
+/// `--http3-only`: connect to the server over QUIC for HTTP/3, as `open_peer` connects over
+/// TCP.
+fn quic_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
+address : &Vec<u8>, first_origin : bool, deadline : Instant, info : &mut TransferInfo,
+console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
+  let peer = quic_lookup(network, cfg, u, proxy, address, deadline, info, console, looked_up)?;
+  let config = origin_config(tls, first_origin);
+  let (tx, rx) = channel<QuicNews>((peer.candidates.len() as i64) * 4i64 + 8i64);
+  let host = clone_bytes(&u.host);
+  let is_ip = host_is_address(&u.host, u.ipv6);
+  let he_ms = cfg.happy_eyeballs_ms;
+  let handshake_ms = handshake_limit_ms(cfg);
+  tasks {
+    spawn {
+      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tx)
+    };
+    while true {
+      match rx.recv() {
+        Result<QuicNews, RecvError>::Ok(n) => {
+          match quic_heard(n, tls, config, cfg, u, proxy, first_origin, deadline, info,
+              console) {
+            Option<Result<Conn, Failure>>::Some(r) => {
+              return r;
+            },
+            Option<Result<Conn, Failure>>::None() => {}
+          }
+        },
+        Result<QuicNews, RecvError>::Err(_e) => {
+          return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
+        }
+      }
+    }
+  };
+  return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
+}
+
+/// `--http3`: HTTP/3 over QUIC, and HTTP/2 or HTTP/1.1 over TCP when QUIC does not work, as
+/// libcurl's HTTPS connect filter races them. The QUIC connects start first. The TCP connect
+/// starts when they failed, or `--happy-eyeballs-timeout-ms` / 2 after them, and then runs in
+/// this task while QUIC goes on in its own. A QUIC connection that is up by the time TCP and
+/// TLS are wins, as in curl the first that connects wins. When both fail, the failure of QUIC
+/// counts, as in curl.
+fn h3_or_tcp(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
+address : &Vec<u8>, first_origin : bool, deadline : Instant, info : &mut TransferInfo,
+console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
+-> Result<Conn, Failure> {
+  let peer = quic_lookup(network, cfg, u, proxy, address, deadline, info, console, looked_up)?;
+  let config = origin_config(tls, first_origin);
+  let candidates = clone_list(&peer.candidates);
+  let names = clone_names(&peer.names);
+  let mut options = socket_options(cfg);
+  options.bind = local_bind(network, cfg)?;
+  options.zone_scope = peer.zone_scope;
+  let (tx, rx) = channel<QuicNews>((peer.candidates.len() as i64) * 4i64 + 8i64);
+  let host = clone_bytes(&u.host);
+  let is_ip = host_is_address(&u.host, u.ipv6);
+  let he_ms = cfg.happy_eyeballs_ms;
+  let handshake_ms = handshake_limit_ms(cfg);
+  let soft = earliest(deadline, deadline_after(Duration::from_millis((he_ms / 2i64) as u64)));
+  tasks {
+    spawn {
+      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tx)
+    };
+    let mut quic_failure = Option<Failure>::None();
+    while quic_failure.is_none() {
+      match rx.recv_until(soft) {
+        Result<QuicNews, RecvError>::Ok(n) => {
+          match quic_heard(n, tls, config, cfg, u, proxy, first_origin, deadline, info,
+              console) {
+            Option<Result<Conn, Failure>>::Some(r) => {
+              match r {
+                Result<Conn, Failure>::Ok(c) => {
+                  return Result<Conn, Failure>::Ok(c);
+                },
+                Result<Conn, Failure>::Err(f) => {
+                  quic_failure = Option<Failure>::Some(f);
+                }
+              }
+            },
+            Option<Result<Conn, Failure>>::None() => {}
+          }
+        },
+        Result<QuicNews, RecvError>::Err(_e) => {
+          break;
+        }
+      }
+    }
+    if past_deadline(deadline) {
+      return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
+    }
+    // TCP, and TLS with ALPN as without `--http3`.
+    let tcp = tcp_to_origin(network, tls, cfg, u, proxy, &candidates, &names, &options,
+      first_origin, deadline, info, console, looked_up, sessions);
+    match tcp {
+      Result<Conn, Failure>::Ok(c) => {
+        // A QUIC connection that came first wins.
+        while quic_failure.is_none() {
+          match rx.try_recv() {
+            Result<QuicNews, TryRecvError>::Ok(n) => {
+              match quic_heard(n, tls, config, cfg, u, proxy, first_origin, deadline,
+                  info, console) {
+                Option<Result<Conn, Failure>>::Some(r) => {
+                  match r {
+                    Result<Conn, Failure>::Ok(q) => {
+                      return Result<Conn, Failure>::Ok(q);
+                    },
+                    Result<Conn, Failure>::Err(f) => {
+                      quic_failure = Option<Failure>::Some(f);
+                    }
+                  }
+                },
+                Option<Result<Conn, Failure>>::None() => {}
+              }
+            },
+            Result<QuicNews, TryRecvError>::Err(_e) => {
+              break;
+            }
+          }
+        }
+        return Result<Conn, Failure>::Ok(c);
+      },
+      Result<Conn, Failure>::Err(tcp_failure) => {
+        match quic_failure {
+          Option<Failure>::Some(f) => {
+            return Result<Conn, Failure>::Err(f);
+          },
+          Option<Failure>::None() => {}
+        }
+        // TCP failed first: QUIC may still connect.
+        while true {
+          match rx.recv() {
+            Result<QuicNews, RecvError>::Ok(n) => {
+              match quic_heard(n, tls, config, cfg, u, proxy, first_origin, deadline,
+                  info, console) {
+                Option<Result<Conn, Failure>>::Some(r) => {
+                  return r;
+                },
+                Option<Result<Conn, Failure>>::None() => {}
+              }
+            },
+            Result<QuicNews, RecvError>::Err(_e) => {
+              return Result<Conn, Failure>::Err(tcp_failure);
+            }
+          }
+        }
+      }
+    }
+  };
+  return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
+}
+
+/// A copy of the byte lists of `list`.
+fn clone_list(list : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+  let mut out = Vec<Vec<u8>>::new();
+  for item in list.iter() {
+    out.push(clone_bytes(item));
+  }
+  return out;
+}
+
+fn clone_names(names : &ConnNames) -> ConnNames {
+  return ConnNames {
+    host : clone_bytes(&names.host),
+    is_proxy : names.is_proxy,
+    label : clone_bytes(&names.label)
+  };
+}
+
+/// The TCP connect of `--http3` to one of `candidates`, which the QUIC connects looked up, and
+/// then TLS as without `--http3`.
+fn tcp_to_origin(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url,
+proxy : &Proxy, candidates : &Vec<Vec<u8>>, names : &ConnNames, options : &SocketOptions,
+first_origin : bool, deadline : Instant, info : &mut TransferInfo, console : &mut Console,
+looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+  let c = race_connect(network, cfg, candidates, names, options, deadline, info, console,
+    looked_up)?;
+  info.time_connect = info.time_connect + request_us(info);
+  info.num_connects = info.num_connects + 1;
+  return origin_tls(c, tls, cfg, u, proxy, true, false, first_origin, alpn_offer(cfg, proxy),
+    info, console, sessions);
 }
 
 /// curl's lines of `-v` as a connect to `candidate` starts, and the scope id that it connects
@@ -3868,7 +4368,9 @@ console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
       Option<Link>::Some(pooled) => {
         let mut link = pooled;
         let mut alive = false;
-        if link.h2.started {
+        if link.conn.is_quic() {
+          alive = h3_alive(&mut link.h3, &mut link.conn);
+        } else if link.h2.started {
           alive = h2_alive(&mut link.h2, &mut link.conn);
           show_h2_notes(console, cfg.verbose, &mut link.h2);
         } else {
@@ -3898,7 +4400,8 @@ console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
           deadline, auth, session, info, console, sinks)?;
         return Result<Link, Failure>::Ok(Link {
           conn : c,
-          h2 : new_h2()
+          h2 : new_h2(),
+          h3 : new_h3()
         });
       }
     }
@@ -3999,8 +4502,8 @@ fn shutting_down(c : &Conn) -> Vec<u8> {
 
 /// Send the request of `req_info` on `c`, with its body when `sends_body_now`, and read the
 /// head of the first response. `use_h2` becomes whether the request went with HTTP/2.
-fn send_request(c : &mut Conn, h2 : &mut H2, use_h2 : &mut bool, cfg : &Config, u : &Url,
-secure : bool, via_proxy : bool, req_info : &mut RequestInfo, body : &Vec<u8>,
+fn send_request(c : &mut Conn, h2 : &mut H2, h3 : &mut H3, use_h2 : &mut bool, cfg : &Config,
+u : &Url, secure : bool, via_proxy : bool, req_info : &mut RequestInfo, body : &Vec<u8>,
 sends_body_now : bool, chunked_upload : bool, deadline : Instant, info : &mut TransferInfo,
 console : &mut Console) -> Result<ResponseHead, Failure> {
   c.set_deadline(deadline);
@@ -4009,12 +4512,14 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     c.limit_rate(cfg.limit_rate);
   }
   c.check_speed(cfg.speed_limit, cfg.speed_time);
-  // HTTP/2 when TLS chose it with ALPN, or with `--http2-prior-knowledge` on plain TCP.
-  *use_h2 = c.is_h2() || (cfg.h2_prior_knowledge && !secure && !via_proxy);
+  // HTTP/2 when TLS chose it with ALPN, or with `--http2-prior-knowledge` on plain TCP. HTTP/3
+  // on a QUIC connection.
+  let use_h3 = c.is_quic();
+  *use_h2 = !use_h3 && (c.is_h2() || (cfg.h2_prior_knowledge && !secure && !via_proxy));
   if c.version_seen == 10 {
     req_info.http10 = true;
   }
-  if *use_h2 {
+  if *use_h2 || use_h3 {
     req_info.h2 = true;
     req_info.chunked = false;
     req_info.add_chunked_header = false;
@@ -4037,7 +4542,29 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   info.size_request = info.size_request + (request.len() as i64);
   // `%{size_upload}` is the body of this request. Chunks count with their framing, as in curl.
   info.size_upload = 0i64;
-  if *use_h2 {
+  if use_h3 {
+    let _start = h3_start(h3, c)?;
+    if cfg.verbose {
+      show_stream_lines(console, "[HTTP/3] [", h3.next_stream_id, u,
+        &request_fields(&request, &u.scheme));
+    }
+    let _sent = h3_send_request(h3, c, &request, &u.scheme, body, sends_body_now)?;
+    info.time_pretransfer = info.time_pretransfer + request_us(info);
+    if cfg.verbose {
+      console.header_out(&shown_request_as(&request, "HTTP/3"));
+    }
+    if sends_body_now {
+      info.size_upload = body.len() as i64;
+      if h3.body_sent > 0i64 || h3.end_stream && body.len() > 0 {
+        info.size_upload = h3.body_sent;
+      }
+      console.data_out(first_send(info.size_upload, request.len(), false));
+      dump_sent(console, body, 0, info.size_upload as i32, 65536);
+    }
+    if cfg.verbose {
+      verbose_info(console, &sent_off(info.size_upload));
+    }
+  } else if *use_h2 {
     if cfg.verbose {
       // curl's lines for the stream that opens, before its frames go.
       show_h2_stream(console, h2.next_stream, u, &request_fields(&request, &u.scheme));
@@ -4098,7 +4625,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     let mut send_body = sends_body_now;
     if waits {
       if c.wait_readable(cfg.expect100_ms)? {
-        let head = next_head(c, h2, false, cfg.raw, cfg.tr_encoding,
+        let head = next_head(c, h2, h3, false, cfg.raw, cfg.tr_encoding,
           &mut info.size_header_total, 0i64, false, cfg.http09)?;
         if head.status < 100 || head.status >= 200 {
           send_body = false;
@@ -4159,8 +4686,8 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
   let head = match early {
     Option<ResponseHead>::Some(h) => { h },
     Option<ResponseHead>::None() => {
-      next_head(c, h2, *use_h2, cfg.raw, cfg.tr_encoding, &mut info.size_header_total, 0i64,
-        false, cfg.http09)?
+      next_head(c, h2, h3, *use_h2, cfg.raw, cfg.tr_encoding, &mut info.size_header_total,
+        0i64, false, cfg.http09)?
     }
   };
   // The first byte of the response came. A 1xx counts, and the heads after it do not.
@@ -4192,8 +4719,10 @@ payload : &Vec<u8>, first : i32, watch : bool) -> Result<BodySent, Failure> {
     return Result<BodySent, Failure>::Ok(BodySent { sent : sent,
       early : Option<ResponseHead>::None(), stopped : false });
   }
-  let head = match next_head(c, h2, false, cfg.raw, cfg.tr_encoding, &mut info.size_header_total,
-    0i64, false, cfg.http09) {
+  // HTTP/1 only: the state of HTTP/3 has no use here.
+  let mut no_h3 = new_h3();
+  let head = match next_head(c, h2, &mut no_h3, false, cfg.raw, cfg.tr_encoding,
+    &mut info.size_header_total, 0i64, false, cfg.http09) {
     Result<ResponseHead, Failure>::Ok(h) => { h },
     Result<ResponseHead, Failure>::Err(e) => {
       // No response after all: the failure of the send, if one failed.
@@ -4353,8 +4882,15 @@ fn sent_off(size : i64) -> Vec<u8> {
 /// curl's lines of `-v` for the HTTP/2 stream `id` that opens for `u`: its URL, and each field
 /// of the request.
 fn show_h2_stream(console : &mut Console, id : i32, u : &Url, fields : &Vec<HeaderField>) -> void {
-  let mut start = lit("[HTTP/2] [");
-  push_i64(&mut start, id as i64);
+  show_stream_lines(console, "[HTTP/2] [", id as i64, u, fields);
+}
+
+/// curl's lines of `-v` for a stream `id` of HTTP/2 or HTTP/3 that opens, whose lines start
+/// with `prefix` and the number: the URL, then each field of the request.
+fn show_stream_lines(console : &mut Console, prefix : *const i8, id : i64, u : &Url,
+fields : &Vec<HeaderField>) -> void {
+  let mut start = lit(prefix);
+  push_i64(&mut start, id);
   push_lit(&mut start, "] ");
   let mut m = clone_bytes(&start);
   push_lit(&mut m, "OPENED stream for ");
@@ -5148,9 +5684,15 @@ fn again_line(url : &Vec<u8>) -> Vec<u8> {
 
 /// The next response head, over HTTP/2 or HTTP/1. `informational` says that a 1xx response
 /// came before it.
-fn next_head(c : &mut Conn, h2 : &mut H2, use_h2 : bool, raw : bool, tr_encoding : bool,
-total : &mut i64, before : i64, informational : bool, http09 : bool)
+fn next_head(c : &mut Conn, h2 : &mut H2, h3 : &mut H3, use_h2 : bool, raw : bool,
+tr_encoding : bool, total : &mut i64, before : i64, informational : bool, http09 : bool)
 -> Result<ResponseHead, Failure> {
+  if c.is_quic() {
+    let head3 = h3_read_head(h3, c)?;
+    *total = *total + (head3.raw.len() as i64);
+    let _fits3 = header_limit(before + (head3.raw.len() as i64), *total)?;
+    return Result<ResponseHead, Failure>::Ok(head3);
+  }
   if use_h2 {
     let head = h2_read_head(h2, c)?;
     *total = *total + (head.raw.len() as i64);
@@ -5174,9 +5716,24 @@ total : &mut i64, before : i64, informational : bool, http09 : bool)
 /// Copy the body of the response to `out`, over HTTP/2 or HTTP/1. The trailers go to
 /// `trailers`. `note` says that `-v` may note its first bytes: curl notes no body that it
 /// does not keep.
-fn body_of(c : &mut Conn, h2 : &mut H2, use_h2 : bool, head : &ResponseHead, raw : bool,
-out : &mut Output, console : &mut Console, info : &mut TransferInfo, trailers : &mut Vec<u8>,
-note : bool) -> Result<i32, Failure> {
+fn body_of(c : &mut Conn, h2 : &mut H2, h3 : &mut H3, use_h2 : bool, head : &ResponseHead,
+raw : bool, out : &mut Output, console : &mut Console, info : &mut TransferInfo,
+trailers : &mut Vec<u8>, note : bool) -> Result<i32, Failure> {
+  if c.is_quic() {
+    loop {
+      let piece = h3_next_data(h3, c)?;
+      if piece.len() == 0 {
+        append(trailers, &h3.trailers);
+        console.progress_download(info.expected_size, info.size_download);
+        return Result<i32, Failure>::Ok(0);
+      }
+      if note {
+        console.data_in(piece.len() as i64);
+        console.dump_in(&piece);
+      }
+      let _w = write_body(c, out, console, &piece, info)?;
+    }
+  }
   if !use_h2 {
     if note && console.notes_data() {
       // libcurl notes the bytes of the body as they came, before any decoding: the ones that

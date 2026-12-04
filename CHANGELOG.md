@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **HTTP/3:** `--http3-only` sends HTTPS requests over QUIC, and `--http3` falls back to TCP
+  when QUIC gets no answer within 100 ms, as in curl. An `h3` entry of Alt-Svc moves a transfer
+  to HTTP/3. QUIC comes from OpenSSL 3.5; HTTP/3 and QPACK (with no dynamic table) are in Vx.
+  libFuzzer on the QPACK and HTTP/3 frame parsers too.
 - **Happy eyeballs:** a connect tries IPv6 and IPv4 addresses by turns, IPv6 first, and starts
   the next address after `--happy-eyeballs-timeout-ms` (200 ms) while the one before it still
   waits, as in curl. The first that connects wins. `--resolve` takes an IPv6 address without

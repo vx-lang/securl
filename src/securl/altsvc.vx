@@ -55,9 +55,9 @@ struct AltEntry {
 /// The alt-svc cache of one transfer. `enabled` is `--alt-svc`; `file` is its file, which is
 /// empty for a cache that only lives in memory. `versions` and `preferred` are what Alt-Svc
 /// changed in the HTTP versions of the transfer, which `alt_svc_new_try` forgets, as libcurl
-/// starts each transfer with the versions of its options: the set of ALT_H1 and ALT_H2 that it
-/// switched to, or ALT_NONE for those of the options, and the version that a connection tries
-/// first, or ALT_NONE.
+/// starts each transfer with the versions of its options: the set of ALT_H1, ALT_H2 and ALT_H3
+/// that it switched to, or ALT_NONE for those of the options, and the version that a connection
+/// tries first, or ALT_NONE.
 struct AltSvc {
   enabled : bool,
   file : Vec<u8>,
@@ -799,29 +799,55 @@ fn lookup_one(a : &mut AltSvc, host : &Vec<u8>, port : i32, src_alpn : i32, vers
   return found;
 }
 
+/// The HTTP versions that the version option `http_version` wants, as curl's CURL_HTTP_VERSION
+/// value (0 for none), as libcurl's `Curl_http_neg_init` sets them.
+pub fn versions_wanted(http_version : i32) -> i32 {
+  if http_version == 1 || http_version == 2 {
+    return ALT_H1;
+  }
+  if http_version == 5 {
+    return ALT_H2;
+  }
+  if http_version == 30 {
+    return ALT_H1 | ALT_H2 | ALT_H3;
+  }
+  if http_version == 31 {
+    return ALT_H3;
+  }
+  return ALT_H1 | ALT_H2;
+}
+
+/// The HTTP versions that Alt-Svc may switch a transfer to: those it wants, and with no version
+/// option HTTP/3 too.
+pub fn versions_allowed(http_version : i32) -> i32 {
+  if http_version == 0 {
+    return ALT_H1 | ALT_H2 | ALT_H3;
+  }
+  return versions_wanted(http_version);
+}
+
 /// Where a request for the origin `host:port` goes, as libcurl's `url_set_via_peer` asks the
-/// cache: first for an entry of HTTP/2 when `h2` (the request may use HTTP/2), then of
-/// HTTP/1.1 when `h1`. `versions` are the HTTP versions that the request may switch to.
-pub fn alt_svc_lookup(a : &mut AltSvc, host : &Vec<u8>, port : i32, h2 : bool, h1 : bool)
+/// cache: for an entry of each HTTP version in `wanted`, HTTP/3 first, then HTTP/2, then
+/// HTTP/1.1, whose alternative uses a version of `allowed`.
+pub fn alt_svc_lookup(a : &mut AltSvc, host : &Vec<u8>, port : i32, wanted : i32, allowed : i32)
 -> Option<AltHit> {
   if !a.enabled {
     return Option<AltHit>::None();
   }
-  let mut versions = 0;
-  if h2 {
-    versions = versions | ALT_H2;
-  }
-  if h1 {
-    versions = versions | ALT_H1;
-  }
-  if h2 {
-    let hit = lookup_one(a, host, port, ALT_H2, versions);
-    if hit.is_some() {
-      return hit;
+  if (wanted & ALT_H3) != 0 {
+    let hit3 = lookup_one(a, host, port, ALT_H3, allowed);
+    if hit3.is_some() {
+      return hit3;
     }
   }
-  if h1 {
-    return lookup_one(a, host, port, ALT_H1, versions);
+  if (wanted & ALT_H2) != 0 {
+    let hit2 = lookup_one(a, host, port, ALT_H2, allowed);
+    if hit2.is_some() {
+      return hit2;
+    }
+  }
+  if (wanted & ALT_H1) != 0 {
+    return lookup_one(a, host, port, ALT_H1, allowed);
   }
   return Option<AltHit>::None();
 }

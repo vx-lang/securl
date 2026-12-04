@@ -26,12 +26,13 @@ depends on timing, and passes in some runs.
 
 ## Local tests
 
-`make test-tls` and `make test-h2` run securl against local servers. `CURL=/path/to/curl
-tests/tls/run.sh` runs the same checks against another curl; curl 8.23 passes them too.
+`make test-tls`, `make test-h2` and `make test-h3` run securl against local servers.
+`CURL=/path/to/curl tests/tls/run.sh` runs the same checks against another curl; curl 8.23
+passes them too, and a curl built with ngtcp2 passes `tests/h3/run.sh`.
 
 ## Fuzzing
 
-`make fuzz FUZZ_TIME=60` runs libFuzzer on 12 parsers. vxc has no fuzzer option, so
+`make fuzz FUZZ_TIME=60` runs libFuzzer on 16 parsers. vxc has no fuzzer option, so
 `tools/build-fuzzers.sh` goes through LLVM: vxc emits MLIR, `mlir-translate` makes LLVM IR, and
 clang adds libFuzzer. A Vx panic shows as a crash, and its input stays in `build/fuzz`.
 
@@ -50,5 +51,5 @@ two thirds of them.
 
 ## CI
 
-`.github/workflows/build.yml` builds securl, runs the audit and the unit, TLS, HTTP/2 and fuzz
-tests, and the supported curl tests. A failure not in the known list fails the run.
+`.github/workflows/build.yml` builds securl, runs the audit and the unit, TLS, HTTP/2, HTTP/3
+and fuzz tests, and the supported curl tests. A failure not in the known list fails the run.

@@ -32,10 +32,12 @@ import core::time;
 import std::fs;
 import std::net;
 import std::string;
+import std::sync::select;
 import std::sync::wait;
 import std::time;
 import std::vec;
 import sys::text;
+import sys::udp;
 
 extern "C" {
   fn TLS_client_method() -> *mut i8;
@@ -173,6 +175,33 @@ extern "C" {
   fn OCSP_CERTID_free(id : *mut i8) -> void;
   fn OCSP_BASICRESP_free(basic : *mut i8) -> void;
   fn OCSP_RESPONSE_free(response : *mut i8) -> void;
+  // QUIC of OpenSSL 3.5: a connection over the UDP socket of a `UdpConn`, its streams, and the
+  // timer that `SSL_handle_events` serves. Each stream is an `SSL` object of its own.
+  fn OSSL_QUIC_client_method() -> *mut i8;
+  fn SSL_CTX_set1_cert_store(ctx : *mut i8, store : *mut i8) -> void;
+  fn SSL_set_blocking_mode(ssl : *mut i8, blocking : i32) -> i32;
+  fn SSL_set_default_stream_mode(ssl : *mut i8, mode : u32) -> i32;
+  fn SSL_set_incoming_stream_policy(ssl : *mut i8, policy : i32, code : u64) -> i32;
+  fn SSL_set_value_uint(ssl : *mut i8, class : u32, id : u32, v : u64) -> i32;
+  // `tv` points at a `struct timeval`: two `i64`, the seconds and the microseconds.
+  fn SSL_get_event_timeout(ssl : *mut i8, tv : *mut i64, is_infinite : *mut i32) -> i32;
+  fn SSL_handle_events(ssl : *mut i8) -> i32;
+  fn SSL_new_stream(ssl : *mut i8, flags : u64) -> *mut i8;
+  fn SSL_accept_stream(ssl : *mut i8, flags : u64) -> *mut i8;
+  fn SSL_get_stream_id(ssl : *mut i8) -> u64;
+  fn SSL_write_ex2(ssl : *mut i8, buffer : *const u8, len : u64, flags : u64, written : *mut u64)
+    -> i32;
+  fn SSL_read_ex(ssl : *mut i8, buffer : *mut u8, len : u64, got : *mut u64) -> i32;
+  fn SSL_stream_conclude(ssl : *mut i8, flags : u64) -> i32;
+  // `args` points at a `SSL_STREAM_RESET_ARGS`: one `u64`, the error code.
+  fn SSL_stream_reset(ssl : *mut i8, args : *const u64, len : u64) -> i32;
+  fn SSL_get_stream_read_state(ssl : *mut i8) -> i32;
+  fn SSL_get_stream_read_error_code(ssl : *mut i8, code : *mut u64) -> i32;
+  // `info` points at a `SSL_CONN_CLOSE_INFO`: the error code, the frame type, the address and
+  // the length of the reason, and the flags, in five `u64`.
+  fn SSL_get_conn_close_info(ssl : *mut i8, info : *mut u64, len : u64) -> i32;
+  // `args` points at a `SSL_SHUTDOWN_EX_ARGS`: the error code and the address of a reason.
+  fn SSL_shutdown_ex(ssl : *mut i8, flags : u64, args : *const u64, len : u64) -> i32;
 }
 
 /// A TLS session of a connection, which a later connection to the same server can resume:
@@ -276,6 +305,28 @@ pub fn tls_library_version() -> Vec<u8> {
 const OFFER_HTTP1 : i32 = 1;
 const OFFER_H2_HTTP1 : i32 = 2;
 const OFFER_H2 : i32 = 3;
+// HTTP/3, over QUIC.
+const OFFER_H3 : i32 = 4;
+
+// Values of OpenSSL's QUIC.
+const SSL_DEFAULT_STREAM_MODE_NONE : u32 = 0u32;
+const SSL_INCOMING_STREAM_POLICY_ACCEPT : i32 = 1;
+const SSL_VALUE_CLASS_FEATURE_REQUEST : u32 = 1u32;
+const SSL_VALUE_QUIC_IDLE_TIMEOUT : u32 = 5u32;
+const SSL_STREAM_FLAG_UNI : u64 = 1u64;
+const SSL_STREAM_FLAG_NO_BLOCK : u64 = 2u64;
+const SSL_ACCEPT_STREAM_NO_BLOCK : u64 = 1u64;
+const SSL_WRITE_FLAG_CONCLUDE : u64 = 1u64;
+const SSL_STREAM_STATE_RESET_REMOTE : i32 = 5;
+const SSL_STREAM_STATE_CONN_CLOSED : i32 = 6;
+const SSL_CONN_CLOSE_FLAG_LOCAL : u64 = 1u64;
+const SSL_CONN_CLOSE_FLAG_TRANSPORT : u64 = 2u64;
+const SSL_SHUTDOWN_FLAG_RAPID : u64 = 1u64;
+const SSL_CTRL_MODE : i32 = 33;
+const SSL_MODE_ENABLE_PARTIAL_WRITE : i64 = 1i64;
+// The system's error number for a port where nothing listens.
+const ECONNREFUSED : u64 = 111u64;
+const CURLE_COULDNT_CONNECT : i32 = 7;
 
 // Values from the OpenSSL headers.
 const SSL_CTRL_SET_MIN_PROTO_VERSION : i32 = 123;
@@ -487,11 +538,12 @@ fn wait_for(fd : i32, events : i32, deadline : Instant) -> bool {
   }
 }
 
-/// The socket of a `NetStream`: TCP, or a Unix-domain socket for `--unix-socket`. It closes
-/// when it drops.
+/// The socket of a `NetStream`: TCP, a Unix-domain socket for `--unix-socket`, or UDP for
+/// QUIC. It closes when it drops.
 enum Socket {
   Tcp(TcpStream),
   Unix(UnixStream),
+  Udp(UdpConn),
 }
 
 /// The file descriptor of `sock`, for OpenSSL and `poll`.
@@ -501,6 +553,9 @@ fn socket_fd(sock : &Socket) -> i32 {
       return t.fd();
     }
     Socket::Unix(u) => {
+      return u.fd();
+    }
+    Socket::Udp(u) => {
       return u.fd();
     }
   }
@@ -515,6 +570,10 @@ fn socket_read(sock : &mut Socket, buffer : &mut Vec<u8>) -> Result<u64, NetErro
     Socket::Unix(u) => {
       return u.read(buffer);
     }
+    Socket::Udp(_u) => {
+      // QUIC reads its streams, never the socket.
+      return Result<u64, NetError>::Err(NetError::Os(0));
+    }
   }
 }
 
@@ -526,6 +585,9 @@ fn socket_write_all(sock : &mut Socket, bytes : &Vec<u8>) -> Result<u64, NetErro
     }
     Socket::Unix(u) => {
       return u.write_all(bytes);
+    }
+    Socket::Udp(_u) => {
+      return Result<u64, NetError>::Err(NetError::Os(0));
     }
   }
 }
@@ -586,6 +648,9 @@ fn socket_error(e : NetError, code : i32, message : *const i8) -> TlsError {
 /// securl trusts, and whether it checks the certificate of the server at all.
 struct TlsConfig {
   ctx : *mut i8,
+  // The context of the QUIC connections of HTTP/3, or null when OpenSSL could not make one. It
+  // shares the store of certificate authorities of `ctx`, and gets the same settings.
+  quic_ctx : *mut i8,
   verify : bool,
   // The certificate authorities could not be loaded. A TLS connection that checks the server
   // fails with this error.
@@ -716,8 +781,10 @@ impl TlsConfig {
     // libcurl's options: OpenSSL's workarounds but the one that weakens CBC, no session
     // tickets of TLS 1.2 (a TLS 1.2 session resumes by its ID), no compression, no SSL 3.
     let _options = unsafe { SSL_CTX_set_options(ctx, CURL_SSL_OPTIONS) };
+    let quic_ctx = unsafe { SSL_CTX_new(OSSL_QUIC_client_method()) };
     let mut config = TlsConfig {
       ctx : ctx,
+      quic_ctx : quic_ctx,
       verify : !insecure,
       has_ca_error : false,
       ca_error : Vec<u8>::new(),
@@ -735,9 +802,15 @@ impl TlsConfig {
     };
     if insecure {
       unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
+      if !is_null(quic_ctx as *const i8) {
+        unsafe { SSL_CTX_set_verify(quic_ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
+      }
       return Result<TlsConfig, TlsError>::Ok(config);
     }
     unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
+    if !is_null(quic_ctx as *const i8) {
+      unsafe { SSL_CTX_set_verify(quic_ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
+    }
     if ca_file.len() > 0 {
       config.ca_file = clone_of(ca_file);
       if !load_ca_file(ctx, ca_file) {
@@ -772,6 +845,10 @@ impl TlsConfig {
     let store = unsafe { SSL_CTX_get_cert_store(ctx as *const i8) };
     if !is_null(store as *const i8) {
       let _flags = unsafe { X509_STORE_set_flags(store, ANCHOR_FLAGS) };
+      // QUIC trusts the same certificate authorities, and later the same revocation lists.
+      if !is_null(quic_ctx as *const i8) {
+        unsafe { SSL_CTX_set1_cert_store(quic_ctx, store); }
+      }
     }
     unsafe { ERR_clear_error(); }
     return Result<TlsConfig, TlsError>::Ok(config);
@@ -866,7 +943,12 @@ impl TlsConfig {
         self.has_cert_error = true;
         self.cert_error = e;
       },
-      Option<TlsError>::None() => {}
+      Option<TlsError>::None() => {
+        // The same certificate for QUIC. It loaded once, so a failure here is not curl's.
+        if !is_null(self.quic_ctx as *const i8) {
+          let _quic = load_client_cert(self.quic_ctx, client);
+        }
+      }
     }
     unsafe { ERR_clear_error(); }
   }
@@ -960,6 +1042,9 @@ impl TlsConfig {
         self.list_error("failed setting TLS 1.3 cipher suite: ", list13, false);
         return;
       }
+      if !is_null(self.quic_ctx as *const i8) {
+        let _quic = set_list(self.quic_ctx, 1, list13);
+      }
       let mut note13 = lit("TLS 1.3 cipher selection: ");
       push_bytes(&mut note13, list13);
       self.setup_notes.push(note13);
@@ -977,6 +1062,15 @@ impl TlsConfig {
     }
     if sigalgs.len() > 0 && !set_list(self.ctx, 3, sigalgs) {
       self.list_error("failed setting signature algorithms: ", sigalgs, true);
+      return;
+    }
+    if !is_null(self.quic_ctx as *const i8) {
+      if curves.len() > 0 {
+        let _curves = set_list(self.quic_ctx, 2, curves);
+      }
+      if sigalgs.len() > 0 {
+        let _sigalgs = set_list(self.quic_ctx, 3, sigalgs);
+      }
     }
   }
 
@@ -1147,9 +1241,21 @@ fn load_cert_and_key(ctx : *mut i8, client : &ClientCert) -> Option<TlsError> {
   return Option<TlsError>::None();
 }
 
+// The connections of a run share the settings, and the QUIC connects of happy eyeballs read them
+// from tasks of their own: OpenSSL lets threads make connections from one context at once, and
+// nothing changes the settings after the setup.
+unsafe impl Sync for TlsConfig {}
+
+// A connection moves from the task that made it to the one that uses it, which is then the
+// only one that touches it, as OpenSSL allows.
+unsafe impl Send for NetStream {}
+
 impl Drop for TlsConfig {
   fn drop(self : &mut TlsConfig) -> void {
     unsafe { SSL_CTX_free(self.ctx); }
+    if !is_null(self.quic_ctx as *const i8) {
+      unsafe { SSL_CTX_free(self.quic_ctx); }
+    }
   }
 }
 
@@ -1182,6 +1288,9 @@ struct NetStream {
   trace : TlsTrace,
   tls_part : i64,
   plain_part : i64,
+  // QUIC: the `SSL` object of each stream that `quic_open` and `quic_accept` gave, by handle.
+  // A stream that `quic_free` freed is null.
+  streams : Vec<*mut i8>,
 
   invariant true,
 }
@@ -1293,8 +1402,14 @@ impl NetStream {
       status_note : Vec<u8>::new(),
       trace : TlsTrace::none(),
       tls_part : TRC_SSL,
-      plain_part : plain_part
+      plain_part : plain_part,
+      streams : Vec<*mut i8>::new()
     };
+  }
+
+  /// A QUIC connection over the UDP socket `udp`, before its handshake (`start_quic`).
+  pub fn quic(udp : UdpConn) -> NetStream {
+    return NetStream::of(Socket::Udp(udp), TRC_TCP);
   }
 
   /// The lines of curl's trace parts of the stream go to `trace` from now on.
@@ -1849,15 +1964,19 @@ offer : i32) -> Result<PeerIdentity, TlsError> {
     };
   }
   let identity = check_identity(config, host, host_is_ip);
-  if !config.alpn {
+  // QUIC needs ALPN, so HTTP/3 has it even with `--no-alpn`, as in curl.
+  if !config.alpn && offer != OFFER_H3 {
     return Result<PeerIdentity, TlsError>::Ok(identity);
   }
   let mut alpn = Vec<u8>::new();
-  if offer != OFFER_HTTP1 {
+  if offer == OFFER_H3 {
+    alpn.push(2u8);
+    push_bytes(&mut alpn, &lit("h3"));
+  } else if offer != OFFER_HTTP1 {
     alpn.push(2u8);
     push_bytes(&mut alpn, &lit("h2"));
   }
-  if offer != OFFER_H2 {
+  if offer != OFFER_H2 && offer != OFFER_H3 {
     alpn.push(8u8);
     push_bytes(&mut alpn, &lit("http/1.1"));
   }
@@ -2591,6 +2710,10 @@ impl NetStream {
     }
     let c = ssl as *const i8;
     report.version = bytes_of_c_string(unsafe { SSL_get_version(c) });
+    if self.is_quic() {
+      // OpenSSL names QUIC's handshake "QUICv1"; it is TLS 1.3 (RFC 9001), which curl names.
+      report.version = lit("TLSv1.3");
+    }
     report.cipher = bytes_of_c_string(unsafe { SSL_CIPHER_get_name(SSL_get_current_cipher(c)) });
     report.group = bytes_of_c_string(unsafe { SSL_get0_group_name(ssl) });
     let mut nid = Vec<i32>::new();
@@ -2696,11 +2819,389 @@ fn alpn_selected(ssl : *mut i8) -> Vec<u8> {
   return out;
 }
 
+/// What a read of a QUIC stream gave: bytes, maybe none, and then whether the peer ended the
+/// stream, reset it with the error `code`, or the connection closed.
+struct QuicRead {
+  data : Vec<u8>,
+  fin : bool,
+  reset : bool,
+  code : i64,
+  closed : bool,
+}
+
+/// How a QUIC connection closed: whether it did, whether the peer closed it, whether with an
+/// error of QUIC itself (`transport`) rather than one of the application, the error code, and
+/// the reason.
+struct QuicClose {
+  closed : bool,
+  by_peer : bool,
+  transport : bool,
+  code : i64,
+  reason : Vec<u8>,
+}
+
+/// The error of a QUIC handshake that failed: CURLE_COULDNT_CONNECT when the system said that
+/// nothing listens at the port of the server, else as `handshake_error`. OpenSSL keeps the
+/// error of the socket in its queue as a system error.
+fn quic_handshake_error(ssl : *mut i8, identity : &PeerIdentity) -> TlsError {
+  let mut first = 0u64;
+  let mut refused = false;
+  let mut k = 0;
+  while k < 16 {
+    let code = unsafe { ERR_get_error() };
+    if code == 0u64 {
+      break;
+    }
+    if first == 0u64 {
+      first = code;
+    }
+    if errno_of(code) == ECONNREFUSED {
+      refused = true;
+    }
+    k = k + 1;
+  }
+  unsafe { ERR_clear_error(); }
+  if refused {
+    return tls_error(CURLE_COULDNT_CONNECT, lit("Could not connect to server"));
+  }
+  let verify_result = unsafe { SSL_get_verify_result(ssl) };
+  if identity.checked && verify_result != 0i64 {
+    let mut m = lit("SSL certificate problem: ");
+    push_bytes(&mut m, &bytes_of_c_string(unsafe { X509_verify_cert_error_string(verify_result) }));
+    return tls_error(CURLE_PEER_FAILED_VERIFICATION, m);
+  }
+  let mut m = lit("TLS connect error: ");
+  if first != 0u64 {
+    let mut buffer = unsafe { Vec<i8>::zeroed(256) };
+    unsafe { ERR_error_string_n(first, buffer.as_mut_ptr(), 256u64); }
+    push_bytes(&mut m, &bytes_of_c_string(buffer.as_mut_ptr() as *const i8));
+  } else {
+    push_bytes(&mut m, &lit("the connection closed during the handshake"));
+  }
+  return tls_error(CURLE_SSL_CONNECT_ERROR, m);
+}
+
+impl NetStream {
+  /// Whether the stream is a QUIC connection, over UDP.
+  pub fn is_quic(self : &NetStream) -> bool {
+    match &self.sock {
+      Socket::Udp(_u) => {
+        return true;
+      },
+      _ => {
+        return false;
+      }
+    }
+  }
+
+  /// Start QUIC on the UDP socket for HTTP/3 with the server `host`, with the settings of
+  /// `config`: the handshake of TLS 1.3 inside QUIC, with ALPN h3. It checks the certificate of
+  /// the server against `host`, unless `config` says `-k`. The handshake gives up at `until`
+  /// with a timeout, and fails with CURLE_COULDNT_CONNECT when the system says that nothing
+  /// listens at the port of the server.
+  pub fn start_quic(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
+  host_is_ip : bool, until : Instant) -> Result<i32, TlsError> {
+    assert(self.is_quic() && !self.is_tls(), "start_quic on a stream that is no new UDP socket");
+    if config.has_cert_error {
+      return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
+        clone_of(&config.cert_error.message)));
+    }
+    if config.verify && config.has_ca_error {
+      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
+        clone_of(&config.ca_error)));
+    }
+    if is_null(config.quic_ctx as *const i8) {
+      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
+        lit("SSL: could not create a QUIC context")));
+    }
+    let ssl = unsafe { SSL_new(config.quic_ctx) };
+    if is_null(ssl as *const i8) {
+      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
+        lit("SSL: could not create a connection")));
+    }
+    // From here, the drop of the stream frees `ssl`.
+    self.ssl = ssl;
+    if unsafe { SSL_set_fd(ssl, socket_fd(&self.sock)) } != 1 {
+      return Result<i32, TlsError>::Err(setup_error("SSL: SSL_set_fd failed"));
+    }
+    let identity = prepare(ssl, config, host, host_is_ip, OFFER_H3)?;
+    unsafe {
+      // As curl, no idle timeout of its own: the one of the server counts.
+      SSL_set_value_uint(ssl, SSL_VALUE_CLASS_FEATURE_REQUEST, SSL_VALUE_QUIC_IDLE_TIMEOUT, 0u64);
+      // The calls do not wait: `quic_wait` waits, and lets OpenSSL handle its timers.
+      SSL_set_blocking_mode(ssl, 0);
+      // HTTP/3 opens its streams itself, and takes those of the server.
+      SSL_set_default_stream_mode(ssl, SSL_DEFAULT_STREAM_MODE_NONE);
+      SSL_set_incoming_stream_policy(ssl, SSL_INCOMING_STREAM_POLICY_ACCEPT, 0u64);
+      // A write takes what the flow control of QUIC allows, and says how much.
+      SSL_ctrl(ssl, SSL_CTRL_MODE, SSL_MODE_ENABLE_PARTIAL_WRITE, 0 as *const i8);
+    }
+    loop {
+      let r = unsafe { SSL_connect(ssl) };
+      if r == 1 {
+        let _named = check_peer_name(ssl, &identity)?;
+        return Result<i32, TlsError>::Ok(0);
+      }
+      let e = unsafe { SSL_get_error(ssl, r) };
+      if e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE {
+        unsafe { ERR_clear_error(); }
+        if !self.quic_wait(until)? {
+          return Result<i32, TlsError>::Err(timed_out());
+        }
+        continue;
+      }
+      return Result<i32, TlsError>::Err(quic_handshake_error(ssl, &identity));
+    }
+  }
+
+  /// The local end of the UDP socket: its address and port, as `UdpConn::local_end` gives
+  /// them, or empty.
+  pub fn udp_local_end(self : &NetStream) -> Vec<u8> {
+    match &self.sock {
+      Socket::Udp(u) => {
+        return u.local_end();
+      },
+      _ => {
+        return Vec<u8>::new();
+      }
+    }
+  }
+
+  /// Let OpenSSL handle what is due on the QUIC connection: the datagrams that came, those
+  /// that go out, and its timers.
+  pub fn quic_tick(self : &mut NetStream) -> void {
+    let _handled = unsafe { SSL_handle_events(self.ssl) };
+    unsafe { ERR_clear_error(); }
+  }
+
+  /// Wait until a datagram arrives, the timer of OpenSSL is due, or `until`, and then let
+  /// OpenSSL handle what is due. False when `until` came. A cancel of the task gives a
+  /// timeout.
+  pub fn quic_wait(self : &mut NetStream, until : Instant) -> Result<bool, TlsError> {
+    let ssl = self.ssl;
+    self.quic_tick();
+    if past_deadline(until) {
+      return Result<bool, TlsError>::Ok(false);
+    }
+    let mut tv = Vec<i64>::new();
+    tv.push(0i64);
+    tv.push(0i64);
+    let mut infinite = Vec<i32>::new();
+    infinite.push(1);
+    let mut timer = Instant::never();
+    let got = unsafe { SSL_get_event_timeout(ssl, tv.as_mut_ptr(), infinite.as_mut_ptr()) };
+    if got == 1 && infinite.get(0) == 0 {
+      let us = tv.get(0) * 1000000i64 + tv.get(1);
+      timer = deadline_after(Duration::from_micros(us as u64));
+    }
+    match &mut self.sock {
+      Socket::Udp(u) => {
+        u.wake_at(timer);
+        let limit = Deadline::until(until);
+        match select2(u, &limit) {
+          Result<i32, SelectError>::Ok(_i) => {},
+          Result<i32, SelectError>::Err(_e) => {
+            return Result<bool, TlsError>::Err(timed_out());
+          }
+        }
+      },
+      _ => {
+        return Result<bool, TlsError>::Err(tls_error(CURLE_RECV_ERROR,
+          lit("QUIC on a socket that is not UDP")));
+      }
+    }
+    self.quic_tick();
+    return Result<bool, TlsError>::Ok(!past_deadline(until));
+  }
+
+  /// Open a stream: unidirectional with `uni`, else bidirectional. Gives its handle.
+  pub fn quic_open(self : &mut NetStream, uni : bool) -> Result<i32, TlsError> {
+    let mut flags = SSL_STREAM_FLAG_NO_BLOCK;
+    if uni {
+      flags = flags + SSL_STREAM_FLAG_UNI;
+    }
+    let s = unsafe { SSL_new_stream(self.ssl, flags) };
+    if is_null(s as *const i8) {
+      unsafe { ERR_clear_error(); }
+      return Result<i32, TlsError>::Err(tls_error(CURLE_SEND_ERROR,
+        lit("QUIC: the server allows no new stream")));
+    }
+    self.streams.push(s);
+    return Result<i32, TlsError>::Ok(self.streams.len() - 1);
+  }
+
+  /// The next stream that the server opened, by handle, or -1 when there is none.
+  pub fn quic_accept(self : &mut NetStream) -> i32 {
+    let s = unsafe { SSL_accept_stream(self.ssl, SSL_ACCEPT_STREAM_NO_BLOCK) };
+    if is_null(s as *const i8) {
+      unsafe { ERR_clear_error(); }
+      return -1;
+    }
+    self.streams.push(s);
+    return self.streams.len() - 1;
+  }
+
+  /// The number of the stream `h` in QUIC.
+  pub fn quic_stream_id(self : &NetStream, h : i32) -> i64 {
+    return unsafe { SSL_get_stream_id(self.streams.get(h)) } as i64;
+  }
+
+  /// Send what QUIC's flow control takes now of `bytes` on the stream `h`, and give how many
+  /// bytes went. With `fin`, the stream ends after the last byte, once all of them went: a
+  /// call with no bytes and `fin` only ends it.
+  pub fn quic_send(self : &mut NetStream, h : i32, bytes : &Vec<u8>, fin : bool)
+  -> Result<i32, TlsError> {
+    let s = self.streams.get(h);
+    if bytes.len() == 0 {
+      if fin && unsafe { SSL_stream_conclude(s, 0u64) } != 1 {
+        let error = take_openssl_error();
+        return Result<i32, TlsError>::Err(write_failure(SSL_ERROR_SSL, &error));
+      }
+      return Result<i32, TlsError>::Ok(0);
+    }
+    let mut flags = 0u64;
+    if fin {
+      flags = SSL_WRITE_FLAG_CONCLUDE;
+    }
+    let mut written = Vec<u64>::new();
+    written.push(0u64);
+    let r = unsafe {
+      SSL_write_ex2(s, bytes.as_mut_ptr() as *const u8, bytes.len() as u64, flags,
+        written.as_mut_ptr())
+    };
+    if r == 1 {
+      return Result<i32, TlsError>::Ok(written.get(0) as i32);
+    }
+    let e = unsafe { SSL_get_error(s, r) };
+    if e == SSL_ERROR_WANT_WRITE || e == SSL_ERROR_WANT_READ {
+      unsafe { ERR_clear_error(); }
+      return Result<i32, TlsError>::Ok(0);
+    }
+    let error = take_openssl_error();
+    return Result<i32, TlsError>::Err(write_failure(e, &error));
+  }
+
+  /// Read at most `max` bytes that wait on the stream `h`. It does not wait.
+  pub fn quic_read(self : &mut NetStream, h : i32, max : i32) -> QuicRead {
+    let s = self.streams.get(h);
+    let mut out = QuicRead {
+      data : Vec<u8>::new(),
+      fin : false,
+      reset : false,
+      code : 0i64,
+      closed : false
+    };
+    let mut buffer = unsafe { Vec<u8>::zeroed(max) };
+    let mut got = Vec<u64>::new();
+    got.push(0u64);
+    let r = unsafe { SSL_read_ex(s, buffer.as_mut_ptr(), max as u64, got.as_mut_ptr()) };
+    if r == 1 {
+      buffer.truncate(got.get(0) as i32);
+      out.data = buffer;
+      return out;
+    }
+    let e = unsafe { SSL_get_error(s, r) };
+    unsafe { ERR_clear_error(); }
+    if e == SSL_ERROR_WANT_READ {
+      return out;
+    }
+    if e == SSL_ERROR_ZERO_RETURN {
+      out.fin = true;
+      return out;
+    }
+    if unsafe { SSL_get_stream_read_state(s) } == SSL_STREAM_STATE_RESET_REMOTE {
+      let mut code = Vec<u64>::new();
+      code.push(0u64);
+      let _c = unsafe { SSL_get_stream_read_error_code(s, code.as_mut_ptr()) };
+      out.reset = true;
+      out.code = code.get(0) as i64;
+      return out;
+    }
+    out.closed = true;
+    return out;
+  }
+
+  /// Reset the sending part of the stream `h` with the error `code`.
+  pub fn quic_reset(self : &mut NetStream, h : i32, code : i64) -> void {
+    let mut args = Vec<u64>::new();
+    args.push(code as u64);
+    let _r = unsafe {
+      SSL_stream_reset(self.streams.get(h), args.as_mut_ptr() as *const u64, 8u64)
+    };
+    unsafe { ERR_clear_error(); }
+  }
+
+  /// Free the stream `h`. Its handle is not used again.
+  pub fn quic_free(self : &mut NetStream, h : i32) -> void {
+    let s = self.streams.get(h);
+    if !is_null(s as *const i8) {
+      unsafe { SSL_free(s); }
+      let _set = self.streams.set(h, unsafe { 0 as *mut i8 });
+    }
+  }
+
+  /// How the QUIC connection closed, if it did.
+  pub fn quic_close_info(self : &NetStream) -> QuicClose {
+    let mut out = QuicClose {
+      closed : false,
+      by_peer : false,
+      transport : false,
+      code : 0i64,
+      reason : Vec<u8>::new()
+    };
+    let mut info = Vec<u64>::new();
+    let mut i = 0;
+    while i < 5 {
+      info.push(0u64);
+      i = i + 1;
+    }
+    if unsafe { SSL_get_conn_close_info(self.ssl, info.as_mut_ptr(), 40u64) } != 1 {
+      unsafe { ERR_clear_error(); }
+      return out;
+    }
+    out.closed = true;
+    out.code = info.get(0) as i64;
+    let flags = info.get(4) % 4294967296u64;
+    out.by_peer = (flags & SSL_CONN_CLOSE_FLAG_LOCAL) == 0u64;
+    out.transport = (flags & SSL_CONN_CLOSE_FLAG_TRANSPORT) != 0u64;
+    let len = info.get(3);
+    if info.get(2) != 0u64 && len > 0u64 && len < 65536u64 {
+      unsafe { out.reason.extend_from_raw(info.get(2) as *const u8, len as i32); }
+    }
+    return out;
+  }
+
+  /// Close the QUIC connection with the application error `code`, at once.
+  pub fn quic_close(self : &mut NetStream, code : i64) -> void {
+    let mut args = Vec<u64>::new();
+    args.push(code as u64);
+    args.push(0u64);
+    let _r = unsafe {
+      SSL_shutdown_ex(self.ssl, SSL_SHUTDOWN_FLAG_RAPID, args.as_mut_ptr() as *const u64, 16u64)
+    };
+    self.quic_tick();
+  }
+}
+
 impl Drop for NetStream {
   /// Send the TLS close messages and free the OpenSSL connections. The socket closes after
   /// this. The close message of the inner connection goes out with one write of
   /// the outer one, which does not wait.
   fn drop(self : &mut NetStream) -> void {
+    // A QUIC connection frees its streams, then closes with H3_NO_ERROR (RFC 9114, 8.1), as
+    // HTTP/3 is all that it carries.
+    if self.is_quic() {
+      if self.is_tls() {
+        let mut h = 0;
+        while h < self.streams.len() {
+          self.quic_free(h);
+          h = h + 1;
+        }
+        self.quic_close(256i64);
+        unsafe { SSL_free(self.ssl); }
+      }
+      return;
+    }
     // As in curl, `-v` does not show the close messages: the trace gets no more.
     if !is_null(self.inner as *const i8) {
       let _quiet = unsafe {

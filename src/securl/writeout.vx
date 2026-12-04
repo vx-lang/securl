@@ -234,6 +234,8 @@ fn variable(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext, out :
       } else {
         if info.http_version == 20 {
           push_lit(out, "2");
+        } else if info.http_version == 30 {
+          push_lit(out, "3");
         } else {
           push_lit(out, "0");
         }

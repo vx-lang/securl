@@ -1,0 +1,164 @@
+// Checks QPACK (securl::qpack) with the field section of RFC 9204, B.1, and the Huffman strings
+// of RFC 7541, C.4, and that each reference to the dynamic table is an error. Also checks the
+// variable-length integers of RFC 9000, A.1, and the frames of HTTP/3 (securl::h3).
+import core::option;
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::failure;
+import securl::h3;
+import securl::hpack;
+import securl::qpack;
+
+/// The bytes of the hex text `s`, which may have spaces.
+fn hex(s : *const i8) -> Vec<u8> {
+  let text = lit(s);
+  let mut out = Vec<u8>::new();
+  let mut high = -1;
+  for b in text.iter() {
+    let mut d = -1;
+    if *b >= 48u8 && *b <= 57u8 {
+      d = (*b - 48u8) as i32;
+    } else if *b >= 97u8 && *b <= 102u8 {
+      d = (*b - 87u8) as i32;
+    }
+    if d < 0 {
+      continue;
+    }
+    if high < 0 {
+      high = d;
+    } else {
+      out.push((high * 16 + d) as u8);
+      high = -1;
+    }
+  }
+  return out;
+}
+
+/// The fields of `s` as `name: value` lines, or `error` when it does not decode.
+fn decoded(q : &Qpack, s : &Vec<u8>) -> Vec<u8> {
+  match qpack_decode(q, s) {
+    Result<Vec<HeaderField>, Failure>::Ok(fields) => {
+      let mut out = Vec<u8>::new();
+      for f in fields.iter() {
+        append(&mut out, &f.name);
+        push_lit(&mut out, ": ");
+        append(&mut out, &f.value);
+        push_lit(&mut out, "\n");
+      }
+      return out;
+    },
+    Result<Vec<HeaderField>, Failure>::Err(_f) => {
+      return lit("error");
+    }
+  }
+}
+
+fn field(name : *const i8, value : *const i8) -> HeaderField {
+  return HeaderField {
+    name : lit(name),
+    value : lit(value)
+  };
+}
+
+fn varint_is(s : *const i8, want : i64) -> bool {
+  let bytes = hex(s);
+  let v = read_varint(&bytes, 0);
+  return v.value == want && v.next == bytes.len();
+}
+
+fn encodes_as(v : i64, s : *const i8) -> bool {
+  let mut out = Vec<u8>::new();
+  push_varint(&mut out, v);
+  return same_bytes(&out, &hex(s));
+}
+
+fn main() -> i32 {
+  let q = new_qpack();
+  // RFC 9204, B.1: a literal with the name :path of the static table.
+  assert(eq_lit(&decoded(&q, &hex("0000 510b 2f69 6e64 6578 2e68 746d 6c")),
+    ":path: /index.html\n"), "B.1");
+  // An index of the static table: 17 is :method GET, 25 :status 200, 98 the last.
+  assert(eq_lit(&decoded(&q, &hex("0000 d1d9")), ":method: GET\n:status: 200\n"), "indexes");
+  assert(eq_lit(&decoded(&q, &hex("0000 ff23")), "x-frame-options: sameorigin\n"), "index 98");
+  assert(eq_lit(&decoded(&q, &hex("0000 ff24")), "error"), "index 99 is not there");
+  // A Huffman value, www.example.com of RFC 7541, C.4.1, with the name :authority.
+  assert(eq_lit(&decoded(&q, &hex("0000 508c f1e3 c2e5 f23a 6ba0 ab90 f4ff")),
+    ":authority: www.example.com\n"), "a Huffman value");
+  // A literal name: custom-key and custom-value of RFC 7541, C.4.3, in Huffman code. The name
+  // length 8 needs more than its 3-bit prefix.
+  assert(eq_lit(&decoded(&q, &hex("0000 2f01 25a8 49e9 5ba9 7d7f 8925 a849 e95b b8e8 b4bf")),
+    "custom-key: custom-value\n"), "a Huffman literal name");
+  assert(eq_lit(&decoded(&q, &hex("0000 2578 2d66 6f6f 0362 6172")), "x-foo: bar\n"),
+    "a plain literal name");
+  // The dynamic table holds nothing.
+  assert(eq_lit(&decoded(&q, &hex("0200 d1")), "error"), "a Required Insert Count");
+  assert(eq_lit(&decoded(&q, &hex("0000 81")), "error"), "an index of the dynamic table");
+  assert(eq_lit(&decoded(&q, &hex("0000 10")), "error"), "an index after the Base");
+  assert(eq_lit(&decoded(&q, &hex("0000 4103 626172")), "error"), "a dynamic name");
+  assert(eq_lit(&decoded(&q, &hex("0000 0103 626172")), "error"), "a name after the Base");
+  // Cut short.
+  assert(eq_lit(&decoded(&q, &hex("00")), "error"), "no Base");
+  assert(eq_lit(&decoded(&q, &hex("0000 510b 2f69")), "error"), "a value cut short");
+  assert(eq_lit(&decoded(&q, &hex("0000 2f")), "error"), "a name length cut short");
+  assert(eq_lit(&decoded(&q, &hex("0000 5082 ffff")), "error"), "a bad Huffman code");
+  // A request encodes and decodes to the same fields.
+  let mut fields = Vec<HeaderField>::new();
+  fields.push(field(":method", "GET"));
+  fields.push(field(":scheme", "https"));
+  fields.push(field(":authority", "localhost:8443"));
+  fields.push(field(":path", "/"));
+  fields.push(field("user-agent", "curl/8"));
+  fields.push(field("accept", "*/*"));
+  fields.push(field("x-custom", "a value"));
+  let encoded = qpack_encode(&q, &fields);
+  assert(same_bytes(&range_of(&encoded, 0, 5), &hex("0000 d1d7 50")),
+    "indexes where the static table has the field");
+  let mut want = lit(":method: GET\n:scheme: https\n:authority: localhost:8443\n:path: /\n");
+  push_lit(&mut want, "user-agent: curl/8\naccept: */*\nx-custom: a value\n");
+  assert(same_bytes(&decoded(&q, &encoded), &want), "a request");
+
+  // RFC 9000, A.1.
+  assert(varint_is("c2197c5eff14e88c", 151288809941952652i64), "8 bytes");
+  assert(varint_is("9d7f3e7d", 494878333i64), "4 bytes");
+  assert(varint_is("7bbd", 15293i64), "2 bytes");
+  assert(varint_is("25", 37i64) && varint_is("4025", 37i64), "1 byte, and 37 in 2");
+  assert(read_varint(&hex("7b"), 0).next == -1, "cut short");
+  assert(encodes_as(37i64, "25") && encodes_as(15293i64, "7bbd") &&
+    encodes_as(494878333i64, "9d7f3e7d") && encodes_as(151288809941952652i64, "c2197c5eff14e88c"),
+    "the shortest form");
+  assert(encodes_as(63i64, "3f") && encodes_as(64i64, "4040") && encodes_as(16383i64, "7fff") &&
+    encodes_as(16384i64, "80004000") && encodes_as(1073741823i64, "bfffffff") &&
+    encodes_as(1073741824i64, "c000000040000000"), "the edges of each size");
+
+  // Frames.
+  let frames = hex("0003 616263 0100 21 02 ffff");
+  let data = read_h3_frame(&frames, 0);
+  assert(data.kind == 0i64 && eq_lit(&data.payload, "abc") && data.next == 5, "a DATA frame");
+  let headers = read_h3_frame(&frames, data.next);
+  assert(headers.kind == 1i64 && headers.payload.len() == 0 && headers.next == 7, "HEADERS");
+  let unknown = read_h3_frame(&frames, headers.next);
+  assert(unknown.kind == 33i64 && unknown.payload.len() == 2 && unknown.next == 11,
+    "a frame of a type that is reserved");
+  assert(read_h3_frame(&frames, 11).next == -1 && read_h3_frame(&hex("0005 6162"), 0).next == -1,
+    "cut short");
+  assert(read_h3_frame(&hex("00 c0000000 ffffffff"), 0).next == -2, "too long");
+  assert(same_bytes(&h3_control_start(), &hex("00 0404 0100 0700")), "the control stream");
+  match read_h3_settings(&hex("0100 064064 0700 2101")) {
+    Result<Vec<i64>, i64>::Ok(s) => {
+      assert(s.len() == 8 && s.get(2) == 6i64 && s.get(3) == 100i64 && s.get(6) == 33i64,
+        "settings, with one that is reserved");
+    },
+    Result<Vec<i64>, i64>::Err(_e) => {
+      panic("settings should parse");
+    }
+  }
+  assert(read_h3_settings(&hex("0200")).is_err(), "a setting of HTTP/2");
+  assert(read_h3_settings(&hex("0100 0101")).is_err(), "a setting twice");
+  assert(read_h3_settings(&hex("01")).is_err(), "a setting cut short");
+  assert(eq_lit(&h3_error_name(269i64), "REQUEST_INCOMPLETE") &&
+    eq_lit(&h3_error_name(4095i64), "unknown") && eq_lit(&h3_error_name(33i64), "NO_ERROR") &&
+    eq_lit(&h3_error_name(126i64), "NO_ERROR"), "error names, as curl's");
+  return 0;
+}

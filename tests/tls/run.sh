@@ -2289,7 +2289,8 @@ stderr_order "  as curl says them" "Added alt-svc: localhost:1 over h2" \
   "Added alt-svc: other.example:4 over h3"
 file_match "  with persist" "$alt" "^h1 localhost $https h2 localhost 1 \"[0-9 :]*\" 1 0\$"
 file_match "  and HTTP/3" "$alt" "^h1 localhost $https h3 other.example 4 \"[0-9 :]*\" 0 0\$"
-# An entry for HTTP/3, which securl and this curl do not have, sends no request elsewhere.
+# An entry for HTTP/3 would send the requests after it to port 2 over QUIC: they go with
+# --http1.1, which keeps them on the origin.
 alt_file
 # shellcheck disable=SC2086
 check "a second Alt-Svc header" 0 "alt" -sS $aca --alt-svc "$alt" \
@@ -2297,11 +2298,12 @@ check "a second Alt-Svc header" 0 "alt" -sS $aca --alt-svc "$alt" \
 file_lacks "  replaces the first" "$alt" "localhost $https h2 localhost 1 "
 file_match "  with its own" "$alt" "^h1 localhost $https h3 localhost 2 "
 # shellcheck disable=SC2086
-check "a bad host name" 0 "alt" -sSv $aca --alt-svc "$alt" \
+check "a bad host name" 0 "alt" -sSv $aca --http1.1 --alt-svc "$alt" \
   "https://localhost:$https/alt-svc?h2%3D%22bad%20host%3A1%22"
 stderr_has "  as curl says it" "Bad alt-svc hostname, ignoring."
 # shellcheck disable=SC2086
-check "a bad port" 0 "alt" -sSv $aca --alt-svc "$alt" "https://localhost:$https/alt-svc?h2%3D%22%3A99999%22"
+check "a bad port" 0 "alt" -sSv $aca --http1.1 --alt-svc "$alt" \
+  "https://localhost:$https/alt-svc?h2%3D%22%3A99999%22"
 stderr_has "  as curl says it" "Unknown alt-svc port number, ignoring."
 file_match "  keeps the entries before" "$alt" "^h1 localhost $https h3 localhost 2 "
 # --libcurl writes the file.

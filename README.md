@@ -1,12 +1,13 @@
 # securl
 
 The curl command-line tool, rewritten in [Vx](https://github.com/vx-lang/Vx), for HTTP/1.1,
-HTTP/2 and HTTPS. TLS comes from OpenSSL, a git submodule. Everything else is Vx.
+HTTP/2, HTTP/3 and HTTPS. TLS and QUIC come from OpenSSL, a git submodule. Everything else is
+Vx.
 
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 352 trusted items left, 321 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 430 trusted items left, 386 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -37,7 +38,8 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
 | TLS, proxy and limit tests (`make test-tls`) | 874 of 874 |
 | HTTP/2 tests (`make test-h2`) | 71 of 71 |
-| Unit tests (`make unit`) | 22 of 22 |
+| HTTP/3 tests (`make test-h3`) | 78 of 78 |
+| Unit tests (`make unit`) | 23 of 23 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
 | curl's 239 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 53 checked, 4 found and fixed |
 
@@ -48,7 +50,10 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 - **HTTPS:** OpenSSL 3.5, certificate checks, CRLs, OCSP stapling, pinned keys, client
   certificates, and HTTPS proxies.
 - **HTTP/2:** over TLS with ALPN, or with `--http2-prior-knowledge`. HPACK is in Vx.
-- **Connection reuse:** as libcurl, for HTTP/1.1 and HTTP/2, with up to 5 idle connections.
+- **HTTP/3:** with `--http3`, `--http3-only` or Alt-Svc, over OpenSSL's QUIC. HTTP/3 and QPACK
+  are in Vx.
+- **Connection reuse:** as libcurl, for HTTP/1.1, HTTP/2 and HTTP/3, with up to 5 idle
+  connections.
 - **Happy eyeballs:** IPv6 and IPv4 connects race, as in curl.
 - **Compression:** gzip, deflate, brotli and zstd, all decoded in Vx.
 - **Authentication:** Basic and Digest, for servers and proxies.
@@ -60,7 +65,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 ## Not done yet
 
-- `Upgrade: h2c`, HTTP/2 through a proxy, and HTTP/3.
+- `Upgrade: h2c`, and HTTP/2 or HTTP/3 through a proxy.
 - Transfers at the same time: `--parallel` runs them one after another.
 - PKCS#12 certificates.
 
@@ -69,8 +74,8 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 ```
 src/securl/   the protocol code, with no trusted code
 src/cli/      the tool, and src/disk/ its files
-src/sys/      the trusted code: OpenSSL, sockets and interfaces, string literals
-tests/        unit, TLS, HTTP/2 and fuzz tests, and the curl test runner
+src/sys/      the trusted code: OpenSSL, UDP and TCP sockets, interfaces, string literals
+tests/        unit, TLS, HTTP/2, HTTP/3 and fuzz tests, and the curl test runner
 tools/        build checks and fuzz scripts
 ```
 

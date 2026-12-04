@@ -14,6 +14,7 @@ import sys::ifaddr;
 import sys::socket;
 import sys::text;
 import sys::tls;
+import sys::udp;
 import securl::address;
 import securl::bytes;
 import securl::failure;
@@ -885,7 +886,7 @@ fn text_or_empty(got : Result<String, NetError>) -> Vec<u8> {
 }
 
 /// The failure of curl for a TLS or socket error.
-fn failure_of(e : TlsError) -> Failure {
+pub fn failure_of(e : TlsError) -> Failure {
   if e.quiet {
     let mut quiet = fail_with(e.code, e.message);
     quiet.quiet = true;
@@ -1126,6 +1127,194 @@ started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
   }
 }
 
+/// The end of one QUIC connect of `quic_dial_task`: the connection after its handshake, or why
+/// it failed.
+struct QuicDone {
+  index : i32,
+  // The connection, or the code of curl's error.
+  stream : Result<NetStream, i32>,
+}
+
+/// The address of 4 or 16 bytes and the port of the text `address`, `ip:port` or `[ip]:port`,
+/// or an empty address when it is not one.
+fn address_bytes(address : &Vec<u8>) -> Vec<u8> {
+  let ip = address_ip(address);
+  match parse_ipv4(&ip) {
+    Option<Vec<u8>>::Some(a) => {
+      return a;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  match parse_ipv6(&ip) {
+    Option<Vec<u8>>::Some(a) => {
+      return a;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  return Vec<u8>::new();
+}
+
+/// The port of the text `address`, or 0.
+fn port_number(address : &Vec<u8>) -> i32 {
+  let mut n = 0;
+  for b in address_port(address).iter() {
+    if *b < 48u8 || *b > 57u8 || n > 65535 {
+      return 0;
+    }
+    n = n * 10 + ((*b - 48u8) as i32);
+  }
+  return n;
+}
+
+/// One QUIC connect of HTTP/3 to `address`, with the scope id `scope` for IPv6, in a task of
+/// its own: the UDP socket, and the handshake with `host` as `config` says, which gives up at
+/// `until`. It sends the result on `done`.
+pub fn quic_dial_task(network : &Network, index : i32, address : Vec<u8>, scope : u32,
+config : &TlsConfig, host : Vec<u8>, host_is_ip : bool, until : Instant,
+done : Sender<QuicDone>) -> void {
+  let ip = address_bytes(&address);
+  let mut result = Result<NetStream, i32>::Err(COULDNT_CONNECT);
+  if ip.len() > 0 {
+    match udp_connect(network, &ip, port_number(&address), scope, &Vec<u8>::new(), 0) {
+      Result<UdpConn, UdpError>::Ok(udp) => {
+        let mut s = NetStream::quic(udp);
+        match s.start_quic(config, &host, host_is_ip, until) {
+          Result<i32, TlsError>::Ok(_ready) => {
+            result = Result<NetStream, i32>::Ok(s);
+          },
+          Result<i32, TlsError>::Err(e) => {
+            result = Result<NetStream, i32>::Err(e.code);
+          }
+        }
+      },
+      Result<UdpConn, UdpError>::Err(_e) => {}
+    }
+  }
+  let _sent = done.send(QuicDone {
+    index : index,
+    stream : result
+  });
+}
+
+/// The text of curl's error `code`, as `curl_easy_strerror` gives it, for the codes that a QUIC
+/// connect fails with.
+pub fn code_text(code : i32) -> Vec<u8> {
+  if code == COULDNT_CONNECT {
+    return lit("Could not connect to server");
+  }
+  if code == OPERATION_TIMEDOUT {
+    return lit("Timeout was reached");
+  }
+  if code == SSL_CONNECT_ERROR {
+    return lit("SSL connect error");
+  }
+  if code == SEND_ERROR {
+    return lit("Failed sending data to the peer");
+  }
+  if code == RECV_ERROR {
+    return lit("Failure when receiving data from the peer");
+  }
+  if code == PEER_FAILED_VERIFICATION {
+    return lit("SSL peer certificate or SSH remote key was not OK");
+  }
+  if code == SSL_CERTPROBLEM {
+    return lit("Problem with the local SSL certificate");
+  }
+  if code == SSL_CACERT_BADFILE {
+    return lit("Problem with the SSL CA cert (path? access rights?)");
+  }
+  if code == SSL_CIPHER {
+    return lit("Couldn't use specified SSL cipher");
+  }
+  if code == SSL_CRL_BADFILE {
+    return lit("Failed to load CRL file (path? access rights?, format?)");
+  }
+  if code == SSL_INVALIDCERTSTATUS {
+    return lit("SSL server certificate status verification FAILED");
+  }
+  return lit("Unknown error");
+}
+
+/// A QUIC connection after its handshake, with its two ends as `ip:port`. It may move between
+/// tasks, which a `Conn` may not.
+struct QuicLink {
+  stream : NetStream,
+  remote : Vec<u8>,
+  local : Vec<u8>,
+}
+
+/// The connection of `link`, whose waits give up at `deadline`.
+pub fn quic_conn(link : QuicLink, deadline : Instant) -> Conn {
+  let mut c = conn_of(link.stream, deadline);
+  c.remote_address = link.remote;
+  c.local_address = link.local;
+  return c;
+}
+
+/// The connection of the QUIC connect `done` to `address`, or curl's failure with its lines of
+/// `-v` in `notes`: as libcurl's ngtcp2 filter, "QUIC connect to IP port P failed: TEXT" and
+/// then "Failed to connect to ...", with the code of the failure.
+pub fn finish_quic(done : QuicDone, address : &Vec<u8>, names : &ConnNames, deadline : Instant,
+started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<QuicLink, Failure> {
+  match done.stream {
+    Result<NetStream, i32>::Ok(stream) => {
+      let local = stream.udp_local_end();
+      let mut local_text = Vec<u8>::new();
+      if local.len() >= 6 {
+        let ip = range_of(&local, 0, local.len() - 2);
+        let mut port = Vec<u8>::new();
+        push_u64(&mut port, ((local.get(local.len() - 2) as u64) * 256u64)
+          + (local.get(local.len() - 1) as u64));
+        local_text = address_with_port(&ip, &port);
+      }
+      return Result<QuicLink, Failure>::Ok(QuicLink {
+        stream : stream,
+        remote : clone_bytes(address),
+        local : local_text
+      });
+    },
+    Result<NetStream, i32>::Err(code) => {
+      if code == OPERATION_TIMEDOUT && past_deadline(deadline) {
+        // The caller words the message.
+        return Result<QuicLink, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+          "Operation timed out"));
+      }
+      if code == OPERATION_TIMEDOUT {
+        // The handshake took longer than ngtcp2 allows it.
+        notes.push(lit("ngtcp2_conn_handle_expiry returned error: ERR_HANDSHAKE_TIMEOUT"));
+        let mut slow = lit("Failed to connect to ");
+        append(&mut slow, &names.label);
+        push_lit(&mut slow, " after ");
+        push_u64(&mut slow, started.elapsed().as_millis());
+        push_lit(&mut slow, " ms: ");
+        append(&mut slow, &code_text(SEND_ERROR));
+        return Result<QuicLink, Failure>::Err(fail_with(SEND_ERROR, slow));
+      }
+      let mut place = address_ip(address);
+      push_lit(&mut place, " port ");
+      append(&mut place, &address_port(address));
+      if code == COULDNT_CONNECT {
+        let mut refused = lit_then("QUIC: connection to ", &place);
+        push_lit(&mut refused, " refused");
+        notes.push(refused);
+      }
+      let mut m = lit_then("QUIC connect to ", &place);
+      push_lit(&mut m, " failed: ");
+      append(&mut m, &code_text(code));
+      notes.push(m);
+      let mut f = lit("Failed to connect to ");
+      append(&mut f, &names.label);
+      push_lit(&mut f, " after ");
+      push_u64(&mut f, started.elapsed().as_millis());
+      push_lit(&mut f, " ms: ");
+      append(&mut f, &code_text(code));
+      let mut failure = fail_with(code, f);
+      failure.refused = code == COULDNT_CONNECT;
+      return Result<QuicLink, Failure>::Err(failure);
+    }
+  }
+}
+
 /// curl's lines of `-v` for a connect to the Unix-domain socket `shown` that failed with `e`,
 /// and then `message`, the failure.
 fn unix_connect_notes(shown : &Vec<u8>, e : NetError, message : &Vec<u8>) -> Vec<Vec<u8>> {
@@ -1282,6 +1471,57 @@ fn full_buffer() -> Vec<u8> {
 }
 
 impl Conn {
+  /// Whether the connection is QUIC, for HTTP/3.
+  pub fn is_quic(self : &Conn) -> bool {
+    return self.stream.is_quic();
+  }
+
+  /// QUIC: wait until something came or is due, and let OpenSSL handle it, as `fill` waits:
+  /// the meters redraw each second, and `--speed-limit` checks. It fails with a timeout at
+  /// the deadline of the connection.
+  pub fn quic_wait(self : &mut Conn) -> Result<i32, Failure> {
+    let mut next_tick = Instant::never();
+    if self.clock.is_some() {
+      next_tick = deadline_after(Duration::from_millis(TICK_MS));
+    }
+    loop {
+      let checks = self.speed.limit > 0i64;
+      let mut wake = self.wait_until;
+      if checks && self.speed.next_check < wake {
+        wake = self.speed.next_check;
+      }
+      if next_tick < wake {
+        wake = next_tick;
+      }
+      match self.stream.quic_wait(wake) {
+        Result<bool, TlsError>::Ok(more) => {
+          if more {
+            return Result<i32, Failure>::Ok(0);
+          }
+          if past_deadline(self.wait_until) || cancelled() {
+            return Result<i32, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
+          }
+          if checks && past_deadline(self.speed.next_check) {
+            let _checked = self.speed_check()?;
+          }
+          if past_deadline(next_tick) {
+            tick_of(&self.clock);
+            next_tick = deadline_after(Duration::from_millis(TICK_MS));
+          }
+        },
+        Result<bool, TlsError>::Err(e) => {
+          return Result<i32, Failure>::Err(failure_of(e));
+        }
+      }
+    }
+  }
+
+  /// QUIC: count `n` bytes of a body that came, for `--limit-rate` and `--speed-limit`.
+  pub fn quic_received(self : &mut Conn, n : i64) -> Result<i32, Failure> {
+    pace(&mut self.recv_limit, n, self.deadline, &self.clock);
+    return self.speed_check();
+  }
+
   /// Whether TLS chose HTTP/2 for the connection.
   pub fn is_h2(self : &Conn) -> bool {
     return self.stream.is_h2();

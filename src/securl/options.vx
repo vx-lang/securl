@@ -328,8 +328,9 @@ struct Config {
   redir_protocols : i32,
   has_proto_default : bool,
   proto_default : Vec<u8>,
-  // The HTTP version that `--http1.0`, `--http1.1`, `--http2` or `--http2-prior-knowledge`
-  // asked for last, as curl's CURL_HTTP_VERSION value, or 0. For `--libcurl`.
+  // The HTTP version that `--http1.0`, `--http1.1`, `--http2`, `--http2-prior-knowledge`,
+  // `--http3` or `--http3-only` asked for last, as curl's CURL_HTTP_VERSION value, or 0: 30 and
+  // 31 for HTTP/3 and HTTP/3 only.
   http_version : i32,
   // `--expect100-timeout` was given. For `--libcurl`.
   expect100_given : bool,
@@ -862,6 +863,8 @@ const OPT_DOH_INSECURE : i32 = 185;
 const OPT_DOH_CERT_STATUS : i32 = 186;
 const OPT_ALT_SVC : i32 = 187;
 const OPT_HAPPY_EYEBALLS : i32 = 188;
+const OPT_HTTP3 : i32 = 189;
+const OPT_HTTP3_ONLY : i32 = 190;
 
 // curl's CURLAUTH_BASIC, for `--socks5-basic`.
 const SOCKS5_AUTH_BASIC : i32 = 1;
@@ -949,6 +952,8 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "junk-session-cookies") { return OPT_JUNK_SESSION_COOKIES; }
   if eq_lit(name, "http2") { return OPT_HTTP2; }
   if eq_lit(name, "http2-prior-knowledge") { return OPT_HTTP2_PRIOR_KNOWLEDGE; }
+  if eq_lit(name, "http3") { return OPT_HTTP3; }
+  if eq_lit(name, "http3-only") { return OPT_HTTP3_ONLY; }
   if eq_lit(name, "cacert") { return OPT_CACERT; }
   if eq_lit(name, "capath") { return OPT_CAPATH; }
   if eq_lit(name, "tcp-nodelay") { return OPT_TCP_NODELAY; }
@@ -1213,7 +1218,8 @@ fn checked_file_name(id : i32) -> Vec<u8> {
 /// and those of `ARG_NONE` such as `--http1.1`, `--ipv4` and `--next`, cannot be reversed.
 fn is_boolean(id : i32) -> bool {
   return !takes_value(id) && id != OPT_ANYAUTH && id != OPT_HTTP10 && id != OPT_HTTP11
-    && id != OPT_HTTP2 && id != OPT_HTTP2_PRIOR_KNOWLEDGE && id != OPT_IPV4 && id != OPT_IPV6
+    && id != OPT_HTTP2 && id != OPT_HTTP2_PRIOR_KNOWLEDGE && id != OPT_HTTP3
+    && id != OPT_HTTP3_ONLY && id != OPT_IPV4 && id != OPT_IPV6
     && id != OPT_NEXT && id != OPT_PROXY_TLSV1 && id != OPT_TLSV1 && id != OPT_TLSV1_0
     && id != OPT_TLSV1_1 && id != OPT_TLSV1_2 && id != OPT_TLSV1_3;
 }
@@ -2311,6 +2317,16 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     cfg.no_h2 = false;
     cfg.h2_prior_knowledge = true;
     cfg.http_version = 5;
+    return done();
+  }
+  if id == OPT_HTTP3 || id == OPT_HTTP3_ONLY {
+    cfg.http10 = false;
+    cfg.no_h2 = false;
+    cfg.h2_prior_knowledge = false;
+    cfg.http_version = 30;
+    if id == OPT_HTTP3_ONLY {
+      cfg.http_version = 31;
+    }
     return done();
   }
   if id >= OPT_CERT && id <= OPT_PASS {

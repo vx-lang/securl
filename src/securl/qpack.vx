@@ -1,0 +1,310 @@
+// QPACK (RFC 9204), the header compression of HTTP/3. securl tells the server that its dynamic
+// table holds nothing (SETTINGS_QPACK_MAX_TABLE_CAPACITY 0), so each field line of a response is
+// an index of the static table or a literal, and a reference to the dynamic table is an error.
+// Strings may use the Huffman code of HPACK. A request goes as indexes of the static table and
+// literals, with no Huffman code.
+import core::option;
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::failure;
+import securl::hpack;
+
+// A field section longer than this is refused, as HPACK_MAX_LIST.
+const QPACK_MAX_SECTION : i32 = 1048576;
+
+/// The static table of QPACK, and the Huffman code of HPACK.
+struct Qpack {
+  names : Vec<Vec<u8>>,
+  values : Vec<Vec<u8>>,
+  huffman : Hpack,
+}
+
+pub fn new_qpack() -> Qpack {
+  let mut names = Vec<Vec<u8>>::new();
+  let mut values = Vec<Vec<u8>>::new();
+  let table = qpack_table_text();
+  let mut start = 0;
+  while start < table.len() {
+    let end = find_byte(&table, 10u8, start);
+    let space = find_byte(&table, 32u8, start);
+    names.push(range_of(&table, start, space));
+    values.push(range_of(&table, space + 1, end));
+    start = end + 1;
+  }
+  return Qpack {
+    names : names,
+    values : values,
+    huffman : new_hpack()
+  };
+}
+
+fn qpack_error(what : *const i8) -> Failure {
+  let mut m = lit("QPACK: ");
+  push_lit(&mut m, what);
+  return fail_with(HTTP3, m);
+}
+
+/// The string at `pos` whose length has an `n`-bit prefix, after its Huffman bit (RFC 9204,
+/// 4.1.2): 7 for a value, 3 for the name of a literal field line.
+fn qpack_string(q : &Qpack, s : &Vec<u8>, pos : i32, n : i32) -> DecodedString {
+  if pos >= s.len() {
+    return bad_string();
+  }
+  let mut bit = 1;
+  let mut k = 0;
+  while k < n {
+    bit = bit * 2;
+    k = k + 1;
+  }
+  let huffman = ((s.get(pos) as i32) & bit) != 0;
+  let len = decode_int(s, pos, n);
+  if len.next < 0 || len.value > ((s.len() - len.next) as i64) {
+    return bad_string();
+  }
+  let end = len.next + (len.value as i32);
+  let raw = range_of(s, len.next, end);
+  if !huffman {
+    return DecodedString {
+      ok : true,
+      bytes : raw,
+      next : end
+    };
+  }
+  match huffman_decode(&q.huffman, &raw) {
+    Option<Vec<u8>>::Some(text) => {
+      return DecodedString {
+        ok : true,
+        bytes : text,
+        next : end
+      };
+    },
+    Option<Vec<u8>>::None() => {
+      return bad_string();
+    }
+  }
+}
+
+/// Decode an encoded field section (RFC 9204, 4.5). An error is a QPACK_DECOMPRESSION_FAILED of
+/// the connection.
+pub fn qpack_decode(q : &Qpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Failure> {
+  let mut fields = Vec<HeaderField>::new();
+  if s.len() < 2 {
+    return Result<Vec<HeaderField>, Failure>::Err(qpack_error("field section too short"));
+  }
+  // The Required Insert Count, which must be 0 with no dynamic table, and the Base, which then
+  // means nothing.
+  let required = decode_int(s, 0, 8);
+  if required.next < 0 || required.value != 0i64 {
+    return Result<Vec<HeaderField>, Failure>::Err(qpack_error("dynamic table reference"));
+  }
+  if required.next >= s.len() {
+    return Result<Vec<HeaderField>, Failure>::Err(qpack_error("field section too short"));
+  }
+  let base = decode_int(s, required.next, 7);
+  if base.next < 0 {
+    return Result<Vec<HeaderField>, Failure>::Err(qpack_error("bad base"));
+  }
+  let mut pos = base.next;
+  let mut total = 0;
+  while pos < s.len() {
+    let b = s.get(pos) as i32;
+    let mut name = Vec<u8>::new();
+    let mut value = Vec<u8>::new();
+    if (b & 128) != 0 {
+      // An indexed field line: 1 T index(6). T is 1 for the static table.
+      let index = decode_int(s, pos, 6);
+      if (b & 64) == 0 || index.next < 0 || index.value >= (q.names.len() as i64) {
+        return Result<Vec<HeaderField>, Failure>::Err(qpack_error("bad index"));
+      }
+      name = clone_bytes(q.names.get_ref(index.value as i32));
+      value = clone_bytes(q.values.get_ref(index.value as i32));
+      pos = index.next;
+    } else if (b & 64) != 0 {
+      // A literal field line with a name reference: 0 1 N T index(4).
+      let index = decode_int(s, pos, 4);
+      if (b & 16) == 0 || index.next < 0 || index.value >= (q.names.len() as i64) {
+        return Result<Vec<HeaderField>, Failure>::Err(qpack_error("bad name index"));
+      }
+      let v = qpack_string(q, s, index.next, 7);
+      if !v.ok {
+        return Result<Vec<HeaderField>, Failure>::Err(qpack_error("bad value"));
+      }
+      name = clone_bytes(q.names.get_ref(index.value as i32));
+      value = v.bytes;
+      pos = v.next;
+    } else if (b & 32) != 0 {
+      // A literal field line with a literal name: 0 0 1 N H length(3).
+      let n = qpack_string(q, s, pos, 3);
+      if !n.ok {
+        return Result<Vec<HeaderField>, Failure>::Err(qpack_error("bad name"));
+      }
+      let v = qpack_string(q, s, n.next, 7);
+      if !v.ok {
+        return Result<Vec<HeaderField>, Failure>::Err(qpack_error("bad value"));
+      }
+      name = n.bytes;
+      value = v.bytes;
+      pos = v.next;
+    } else {
+      // An index or a name after the Base: both are in the dynamic table.
+      return Result<Vec<HeaderField>, Failure>::Err(qpack_error("dynamic table reference"));
+    }
+    total = total + name.len() + value.len() + 32;
+    if total > QPACK_MAX_SECTION {
+      return Result<Vec<HeaderField>, Failure>::Err(qpack_error("field section too large"));
+    }
+    fields.push(HeaderField {
+      name : name,
+      value : value
+    });
+  }
+  return Result<Vec<HeaderField>, Failure>::Ok(fields);
+}
+
+/// Encode the fields of a request as a field section (RFC 9204, 4.5), with no dynamic table.
+/// Names must be in lower case. Each field is an index of the static table when one matches,
+/// else a literal with a name of the static table when the name is there, else a literal name.
+pub fn qpack_encode(q : &Qpack, fields : &Vec<HeaderField>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  // The Required Insert Count and the Base: 0 and 0.
+  out.push(0u8);
+  out.push(0u8);
+  for f in fields.iter() {
+    let mut exact = -1;
+    let mut by_name = -1;
+    let mut i = 0;
+    while i < q.names.len() && exact < 0 {
+      if same_bytes(q.names.get_ref(i), &f.name) {
+        if by_name < 0 {
+          by_name = i;
+        }
+        if same_bytes(q.values.get_ref(i), &f.value) {
+          exact = i;
+        }
+      }
+      i = i + 1;
+    }
+    if exact >= 0 {
+      encode_int(&mut out, exact as i64, 6, 192);
+      continue;
+    }
+    if by_name >= 0 {
+      encode_int(&mut out, by_name as i64, 4, 80);
+    } else {
+      encode_int(&mut out, f.name.len() as i64, 3, 32);
+      append(&mut out, &f.name);
+    }
+    encode_int(&mut out, f.value.len() as i64, 7, 0);
+    append(&mut out, &f.value);
+  }
+  return out;
+}
+
+// The static table of RFC 9204, Appendix A: `name value` lines, one for each index from 0 to
+// 98.
+fn qpack_table_text() -> Vec<u8> {
+  let mut t = Vec<u8>::new();
+  push_lit(&mut t, ":authority \n");
+  push_lit(&mut t, ":path /\n");
+  push_lit(&mut t, "age 0\n");
+  push_lit(&mut t, "content-disposition \n");
+  push_lit(&mut t, "content-length 0\n");
+  push_lit(&mut t, "cookie \n");
+  push_lit(&mut t, "date \n");
+  push_lit(&mut t, "etag \n");
+  push_lit(&mut t, "if-modified-since \n");
+  push_lit(&mut t, "if-none-match \n");
+  push_lit(&mut t, "last-modified \n");
+  push_lit(&mut t, "link \n");
+  push_lit(&mut t, "location \n");
+  push_lit(&mut t, "referer \n");
+  push_lit(&mut t, "set-cookie \n");
+  push_lit(&mut t, ":method CONNECT\n");
+  push_lit(&mut t, ":method DELETE\n");
+  push_lit(&mut t, ":method GET\n");
+  push_lit(&mut t, ":method HEAD\n");
+  push_lit(&mut t, ":method OPTIONS\n");
+  push_lit(&mut t, ":method POST\n");
+  push_lit(&mut t, ":method PUT\n");
+  push_lit(&mut t, ":scheme http\n");
+  push_lit(&mut t, ":scheme https\n");
+  push_lit(&mut t, ":status 103\n");
+  push_lit(&mut t, ":status 200\n");
+  push_lit(&mut t, ":status 304\n");
+  push_lit(&mut t, ":status 404\n");
+  push_lit(&mut t, ":status 503\n");
+  push_lit(&mut t, "accept */*\n");
+  push_lit(&mut t, "accept application/dns-message\n");
+  push_lit(&mut t, "accept-encoding gzip, deflate, br\n");
+  push_lit(&mut t, "accept-ranges bytes\n");
+  push_lit(&mut t, "access-control-allow-headers cache-control\n");
+  push_lit(&mut t, "access-control-allow-headers content-type\n");
+  push_lit(&mut t, "access-control-allow-origin *\n");
+  push_lit(&mut t, "cache-control max-age=0\n");
+  push_lit(&mut t, "cache-control max-age=2592000\n");
+  push_lit(&mut t, "cache-control max-age=604800\n");
+  push_lit(&mut t, "cache-control no-cache\n");
+  push_lit(&mut t, "cache-control no-store\n");
+  push_lit(&mut t, "cache-control public, max-age=31536000\n");
+  push_lit(&mut t, "content-encoding br\n");
+  push_lit(&mut t, "content-encoding gzip\n");
+  push_lit(&mut t, "content-type application/dns-message\n");
+  push_lit(&mut t, "content-type application/javascript\n");
+  push_lit(&mut t, "content-type application/json\n");
+  push_lit(&mut t, "content-type application/x-www-form-urlencoded\n");
+  push_lit(&mut t, "content-type image/gif\n");
+  push_lit(&mut t, "content-type image/jpeg\n");
+  push_lit(&mut t, "content-type image/png\n");
+  push_lit(&mut t, "content-type text/css\n");
+  push_lit(&mut t, "content-type text/html; charset=utf-8\n");
+  push_lit(&mut t, "content-type text/plain\n");
+  push_lit(&mut t, "content-type text/plain;charset=utf-8\n");
+  push_lit(&mut t, "range bytes=0-\n");
+  push_lit(&mut t, "strict-transport-security max-age=31536000\n");
+  push_lit(&mut t, "strict-transport-security max-age=31536000; includesubdomains\n");
+  push_lit(&mut t, "strict-transport-security max-age=31536000; includesubdomains; preload\n");
+  push_lit(&mut t, "vary accept-encoding\n");
+  push_lit(&mut t, "vary origin\n");
+  push_lit(&mut t, "x-content-type-options nosniff\n");
+  push_lit(&mut t, "x-xss-protection 1; mode=block\n");
+  push_lit(&mut t, ":status 100\n");
+  push_lit(&mut t, ":status 204\n");
+  push_lit(&mut t, ":status 206\n");
+  push_lit(&mut t, ":status 302\n");
+  push_lit(&mut t, ":status 400\n");
+  push_lit(&mut t, ":status 403\n");
+  push_lit(&mut t, ":status 421\n");
+  push_lit(&mut t, ":status 425\n");
+  push_lit(&mut t, ":status 500\n");
+  push_lit(&mut t, "accept-language \n");
+  push_lit(&mut t, "access-control-allow-credentials FALSE\n");
+  push_lit(&mut t, "access-control-allow-credentials TRUE\n");
+  push_lit(&mut t, "access-control-allow-headers *\n");
+  push_lit(&mut t, "access-control-allow-methods get\n");
+  push_lit(&mut t, "access-control-allow-methods get, post, options\n");
+  push_lit(&mut t, "access-control-allow-methods options\n");
+  push_lit(&mut t, "access-control-expose-headers content-length\n");
+  push_lit(&mut t, "access-control-request-headers content-type\n");
+  push_lit(&mut t, "access-control-request-method get\n");
+  push_lit(&mut t, "access-control-request-method post\n");
+  push_lit(&mut t, "alt-svc clear\n");
+  push_lit(&mut t, "authorization \n");
+  push_lit(&mut t, "content-security-policy script-src 'none'; object-src 'none'; ");
+  push_lit(&mut t, "base-uri 'none'\n");
+  push_lit(&mut t, "early-data 1\n");
+  push_lit(&mut t, "expect-ct \n");
+  push_lit(&mut t, "forwarded \n");
+  push_lit(&mut t, "if-range \n");
+  push_lit(&mut t, "origin \n");
+  push_lit(&mut t, "purpose prefetch\n");
+  push_lit(&mut t, "server \n");
+  push_lit(&mut t, "timing-allow-origin *\n");
+  push_lit(&mut t, "upgrade-insecure-requests 1\n");
+  push_lit(&mut t, "user-agent \n");
+  push_lit(&mut t, "x-forwarded-for \n");
+  push_lit(&mut t, "x-frame-options deny\n");
+  push_lit(&mut t, "x-frame-options sameorigin\n");
+  return t;
+}

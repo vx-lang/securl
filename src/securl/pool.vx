@@ -19,6 +19,7 @@ import securl::auth;
 import securl::bytes;
 import securl::conn;
 import securl::h2;
+import securl::h3;
 import securl::options;
 import securl::socks;
 import securl::url;
@@ -133,6 +134,10 @@ struct ConnKey {
   allows_h2 : bool,
   // The request may go with HTTP/1.1: Alt-Svc did not switch the transfer to HTTP/2 alone.
   allows_h1 : bool,
+  // `--http3` or `--http3-only` for HTTPS: an HTTP/3 connection fits, and with `--http3-only`
+  // only one does.
+  allows_h3 : bool,
+  h3_only : bool,
   // TLS to the server, for HTTPS. The settings of a key without TLS are all empty.
   server_tls : TlsKey,
   // TLS to an HTTPS proxy.
@@ -509,6 +514,11 @@ first_origin : bool) -> ConnKey {
     append(&mut pre, &proxy.pre_unix_path);
     pre_credential = clone_credential(&proxy.pre_credential);
   }
+  // The HTTP versions of the request: those that Alt-Svc switched it to, or those of the options.
+  let mut versions = proxy.alt_versions;
+  if versions == ALT_NONE {
+    versions = versions_wanted(cfg.http_version);
+  }
   return ConnKey {
     scheme : to_lower(&u.scheme),
     host : host,
@@ -529,6 +539,8 @@ first_origin : bool) -> ConnKey {
     allows_h2 : !cfg.no_h2 && !cfg.http10
       && (proxy.alt_versions == ALT_NONE || (proxy.alt_versions & ALT_H2) != 0),
     allows_h1 : proxy.alt_versions == ALT_NONE || (proxy.alt_versions & ALT_H1) != 0,
+    allows_h3 : (versions & ALT_H3) != 0 && secure && !proxy.used,
+    h3_only : versions == ALT_H3 && secure && !proxy.used,
     server_tls : server_tls,
     proxy_tls : proxy_tls,
     has_bind_interface : cfg.has_bind_interface,
@@ -590,12 +602,16 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
 struct Link {
   conn : Conn,
   h2 : H2,
+  h3 : H3,
 }
 
 /// Whether the connection `link`, opened for the key `a`, may carry a request with the key
 /// `b`.
 fn fits(a : &ConnKey, link : &Link, b : &ConnKey) -> bool {
-  return same_key(a, b) && (b.allows_h2 || !link.h2.started) && (b.allows_h1 || link.h2.started);
+  let h3 = link.conn.is_quic();
+  let h2 = link.h2.started;
+  return same_key(a, b) && (b.allows_h2 || !h2) && (b.allows_h1 || h2 || h3)
+    && (b.allows_h3 || !h3) && (!b.h3_only || h3);
 }
 
 /// The open connections that wait for another request, the oldest first: `links[i]` was
@@ -622,6 +638,9 @@ pub fn new_pool() -> Pool {
 
 /// Whether the idle connection `link` still works.
 fn link_alive(link : &mut Link) -> bool {
+  if link.conn.is_quic() {
+    return h3_alive(&mut link.h3, &mut link.conn);
+  }
   if link.h2.started {
     return h2_alive(&mut link.h2, &mut link.conn);
   }

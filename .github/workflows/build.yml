@@ -67,6 +67,8 @@ jobs:
         run: make test-tls
       - name: HTTP/2 tests
         run: make test-h2
+      - name: HTTP/3 tests
+        run: make test-h3
       - name: Fuzz each parser for 30 seconds
         run: make fuzz FUZZ_TIME=30
       - name: Keep the inputs of a crash

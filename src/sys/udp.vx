@@ -1,0 +1,230 @@
+// A connected UDP socket, for QUIC.
+//
+// TRUSTED CODE. `std::net::UdpSocket` cannot connect, and has no local address. A socket that
+// is not connected never learns that nothing listens at the port of the server: the system
+// gives ECONNREFUSED for the ICMP message only to a connected socket. So this file makes the
+// socket with the C library: `socket`, `bind` for a local address, `connect`, and
+// `getsockname`. OpenSSL then reads and writes it (sys::tls).
+//
+// The socket does not block. A task waits for it in a `select` of `std::sync::select`: a
+// `UdpConn` is ready when a read does not wait, or at its wake time, so the wait parks the
+// task, and a cancel or the time limit of `within` ends it.
+//
+// The rest of securl sees `udp_connect` and the safe methods of `UdpConn`. The addresses are
+// byte lists: 4 bytes for IPv4 and 16 for IPv6, in network order.
+import core::ptr;
+import std::net;
+import std::sync::select;
+import std::sync::wait;
+import std::time;
+import std::vec;
+
+extern "C" {
+  fn socket(domain : i32, kind : i32, protocol : i32) -> i32;
+  fn connect(fd : i32, addr : *const u8, len : u32) -> i32;
+  fn bind(fd : i32, addr : *const u8, len : u32) -> i32;
+  fn getsockname(fd : i32, addr : *mut u8, len : *mut u32) -> i32;
+  fn close(fd : i32) -> i32;
+  fn __errno_location() -> *mut i32;
+}
+
+// The numbers of Linux.
+const UDP_AF_INET : i32 = 2;
+const UDP_AF_INET6 : i32 = 10;
+const SOCK_DGRAM : i32 = 2;
+const SOCK_NONBLOCK : i32 = 2048;
+const SOCK_CLOEXEC : i32 = 524288;
+// The size of a `struct sockaddr_in6`, the larger of the two.
+const SOCKADDR_SIZE : i32 = 28;
+
+/// A connected UDP socket. It closes when it drops.
+struct UdpConn {
+  fd : i32,
+  // `is_ready` is true from this time on, so that a `select` wakes then.
+  wake_at : Instant,
+
+  invariant fd >= 0,
+}
+
+/// Why `udp_connect` failed: the step (`socket`, `bind` or `connect`) and the error number of
+/// the system.
+struct UdpError {
+  step : i32,
+  errno : i32,
+}
+
+const UDP_STEP_SOCKET : i32 = 0;
+const UDP_STEP_BIND : i32 = 1;
+const UDP_STEP_CONNECT : i32 = 2;
+
+fn last_errno() -> i32 {
+  return unsafe { *__errno_location() };
+}
+
+/// The `struct sockaddr_in` or `sockaddr_in6` of `ip` and `port`, with the scope id `scope`
+/// for IPv6, as Linux lays them out on a little-endian machine.
+fn sockaddr_of(ip : &Vec<u8>, port : i32, scope : u32) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let v6 = ip.len() == 16;
+  if v6 {
+    out.push(UDP_AF_INET6 as u8);
+  } else {
+    out.push(UDP_AF_INET as u8);
+  }
+  out.push(0u8);
+  out.push(((port / 256) % 256) as u8);
+  out.push((port % 256) as u8);
+  if v6 {
+    // sin6_flowinfo
+    let mut i = 0;
+    while i < 4 {
+      out.push(0u8);
+      i = i + 1;
+    }
+  }
+  for b in ip.iter() {
+    out.push(*b);
+  }
+  if v6 {
+    let mut s = scope;
+    let mut i = 0;
+    while i < 4 {
+      out.push((s % 256u32) as u8);
+      s = s / 256u32;
+      i = i + 1;
+    }
+  } else {
+    // sin_zero
+    let mut i = 0;
+    while i < 8 {
+      out.push(0u8);
+      i = i + 1;
+    }
+  }
+  return out;
+}
+
+/// A UDP socket connected to `ip` and `port`, with the scope id `scope` for an IPv6 address.
+/// When `local_ip` is not empty or `local_port` is not 0, it binds to them first. Making the
+/// socket needs the right to use the network.
+pub fn udp_connect(_network : &Network, ip : &Vec<u8>, port : i32, scope : u32,
+local_ip : &Vec<u8>, local_port : i32) -> Result<UdpConn, UdpError> {
+  let mut family = UDP_AF_INET;
+  if ip.len() == 16 {
+    family = UDP_AF_INET6;
+  }
+  let fd = unsafe { socket(family, SOCK_DGRAM + SOCK_NONBLOCK + SOCK_CLOEXEC, 0) };
+  if fd < 0 {
+    return Result<UdpConn, UdpError>::Err(UdpError {
+      step : UDP_STEP_SOCKET,
+      errno : last_errno()
+    });
+  }
+  // From here, the drop of `conn` closes the socket.
+  let conn = UdpConn {
+    fd : fd,
+    wake_at : Instant::never()
+  };
+  if local_ip.len() > 0 || local_port != 0 {
+    let mut any = Vec<u8>::new();
+    let mut size = 4;
+    if family == UDP_AF_INET6 {
+      size = 16;
+    }
+    let mut i = 0;
+    while i < size {
+      any.push(0u8);
+      i = i + 1;
+    }
+    let mut local = sockaddr_of(&any, local_port, 0u32);
+    if local_ip.len() > 0 {
+      local = sockaddr_of(local_ip, local_port, 0u32);
+    }
+    let bound = unsafe { bind(fd, local.as_mut_ptr() as *const u8, local.len() as u32) };
+    if bound != 0 {
+      return Result<UdpConn, UdpError>::Err(UdpError {
+        step : UDP_STEP_BIND,
+        errno : last_errno()
+      });
+    }
+  }
+  let mut peer = sockaddr_of(ip, port, scope);
+  if unsafe { connect(fd, peer.as_mut_ptr() as *const u8, peer.len() as u32) } != 0 {
+    return Result<UdpConn, UdpError>::Err(UdpError {
+      step : UDP_STEP_CONNECT,
+      errno : last_errno()
+    });
+  }
+  return Result<UdpConn, UdpError>::Ok(conn);
+}
+
+impl UdpConn {
+  /// The file descriptor, for OpenSSL.
+  pub fn fd(self : &UdpConn) -> i32 {
+    return self.fd;
+  }
+
+  /// The local end: its address (4 or 16 bytes) and then its port in 2 bytes, in network
+  /// order. Empty when the system does not say.
+  pub fn local_end(self : &UdpConn) -> Vec<u8> {
+    let mut addr = Vec<u8>::new();
+    let mut i = 0;
+    while i < SOCKADDR_SIZE {
+      addr.push(0u8);
+      i = i + 1;
+    }
+    let mut len = Vec<u32>::new();
+    len.push(SOCKADDR_SIZE as u32);
+    if unsafe { getsockname(self.fd, addr.as_mut_ptr(), len.as_mut_ptr()) } != 0 {
+      return Vec<u8>::new();
+    }
+    let mut out = Vec<u8>::new();
+    let family = addr.get(0) as i32;
+    let mut from = 4;
+    let mut size = 4;
+    if family == UDP_AF_INET6 {
+      from = 8;
+      size = 16;
+    } else if family != UDP_AF_INET {
+      return out;
+    }
+    let mut k = 0;
+    while k < size {
+      out.push(addr.get(from + k));
+      k = k + 1;
+    }
+    out.push(addr.get(2));
+    out.push(addr.get(3));
+    return out;
+  }
+
+  /// Make `is_ready` true from `at` on, so that a `select` on the socket wakes then.
+  pub fn wake_at(self : &mut UdpConn, at : Instant) -> void {
+    self.wake_at = at;
+  }
+}
+
+impl WaitSource for UdpConn {
+  /// Ready when a read does not wait, an error waits, or the wake time came.
+  fn is_ready(self : &UdpConn) -> bool {
+    return past_deadline(self.wake_at) || unsafe { vx_fd_can_read(self.fd) } != 0;
+  }
+
+  fn watch(self : &UdpConn, w : &Waiter) -> void {
+    w.watch_fd(self.fd);
+  }
+
+  fn unwatch(self : &UdpConn, w : &Waiter) -> void {
+    w.unwatch_fd(self.fd);
+  }
+
+  fn deadline(self : &UdpConn) -> Instant {
+    return self.wake_at;
+  }
+}
+
+impl Drop for UdpConn {
+  fn drop(self : &mut UdpConn) -> void {
+    let _closed = unsafe { close(self.fd) };
+  }
+}

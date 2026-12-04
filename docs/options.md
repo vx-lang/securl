@@ -10,7 +10,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--suppress-connect-headers` `--proxy-insecure` `--proxy-cacert` `--proxy-capath` `--socks4`
 `--socks4a` `--socks5` `--socks5-hostname` `--socks5-basic` `--hsts` `--proxy-digest` `--proxy-basic`
 `--proxy-anyauth` `--noproxy` `--resolve` `--connect-to` `--unix-socket` `--path-as-is` `--raw`
-`-0` `--http1.1` `--http2` `--http2-prior-knowledge` `--url` `-m` `--connect-timeout`
+`-0` `--http1.1` `--http2` `--http2-prior-knowledge` `--http3` `--http3-only` `--url` `-m`
+`--connect-timeout`
 `--compressed` `--tr-encoding` `--keepalive` `--keepalive-time` `--keepalive-cnt`
 `--tcp-nodelay` `--limit-rate` `-Y` `-y` `--crlf` `--max-filesize` `--remove-on-error` `--next` `-K` `--stderr`
 `--retry` `--retry-delay` `--retry-max-time` `--retry-connrefused` `--retry-all-errors` `-C`

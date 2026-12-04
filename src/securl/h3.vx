@@ -1,0 +1,1074 @@
+// HTTP/3 (RFC 9114) for one request at a time on a QUIC connection, as curl does it for a
+// transfer: the variable-length integers of QUIC (RFC 9000, 16), the frames of a stream, the
+// control streams, and the request and response of a request stream. QPACK is in
+// securl::qpack, and the QUIC streams are those of `NetStream` (sys::tls).
+//
+// As for HTTP/2, the request is the HTTP/1.1 request that `build_request` makes, turned into
+// fields (`request_fields`), and the response head becomes a `ResponseHead` with the status
+// line `HTTP/3 200 `, so the rest of a transfer does not care about the version.
+import core::option;
+import core::result;
+import std::vec;
+import sys::text;
+import sys::tls;
+import securl::bytes;
+import securl::conn;
+import securl::failure;
+import securl::h2;
+import securl::hpack;
+import securl::http;
+import securl::qpack;
+
+// The frame types of RFC 9114, 7.2.
+const H3_DATA : i64 = 0i64;
+const H3_HEADERS : i64 = 1i64;
+const H3_CANCEL_PUSH : i64 = 3i64;
+const H3_SETTINGS : i64 = 4i64;
+const H3_PUSH_PROMISE : i64 = 5i64;
+const H3_GOAWAY : i64 = 7i64;
+const H3_MAX_PUSH_ID : i64 = 13i64;
+// The types of the unidirectional streams of RFC 9114, 6.2, and RFC 9204, 4.2.
+const H3_CONTROL_STREAM : i64 = 0i64;
+const H3_PUSH_STREAM : i64 = 1i64;
+const H3_ENCODER_STREAM : i64 = 2i64;
+const H3_DECODER_STREAM : i64 = 3i64;
+// The settings of RFC 9114, 7.2.4.1, and RFC 9204, 5.
+const H3_QPACK_MAX_TABLE_CAPACITY : i64 = 1i64;
+const H3_MAX_FIELD_SECTION_SIZE : i64 = 6i64;
+const H3_QPACK_BLOCKED_STREAMS : i64 = 7i64;
+// The error codes of RFC 9114, 8.1, and RFC 9204, 6.
+const H3_NO_ERROR : i64 = 256i64;
+const H3_GENERAL_PROTOCOL_ERROR : i64 = 257i64;
+const H3_INTERNAL_ERROR : i64 = 258i64;
+const H3_STREAM_CREATION_ERROR : i64 = 259i64;
+const H3_CLOSED_CRITICAL_STREAM : i64 = 260i64;
+const H3_FRAME_UNEXPECTED : i64 = 261i64;
+const H3_FRAME_ERROR : i64 = 262i64;
+const H3_EXCESSIVE_LOAD : i64 = 263i64;
+const H3_ID_ERROR : i64 = 264i64;
+const H3_SETTINGS_ERROR : i64 = 265i64;
+const H3_MISSING_SETTINGS : i64 = 266i64;
+const H3_REQUEST_REJECTED : i64 = 267i64;
+const H3_REQUEST_CANCELLED : i64 = 268i64;
+const H3_REQUEST_INCOMPLETE : i64 = 269i64;
+const H3_MESSAGE_ERROR : i64 = 270i64;
+const H3_CONNECT_ERROR : i64 = 271i64;
+const H3_VERSION_FALLBACK : i64 = 272i64;
+const QPACK_DECOMPRESSION_FAILED : i64 = 512i64;
+// The largest value of a variable-length integer: 2^62 - 1.
+const VARINT_MAX : i64 = 4611686018427387903i64;
+// A frame longer than this is refused, as a defense against a peer that sends too much.
+const H3_MAX_FRAME : i64 = 16777216i64;
+
+/// Append the variable-length integer `v`, from 0 to 2^62 - 1, in its shortest form.
+pub fn push_varint(out : &mut Vec<u8>, v : i64) -> void {
+  let mut size = 1;
+  let mut prefix = 0;
+  if v >= 1073741824i64 {
+    size = 8;
+    prefix = 192;
+  } else if v >= 16384i64 {
+    size = 4;
+    prefix = 128;
+  } else if v >= 64i64 {
+    size = 2;
+    prefix = 64;
+  }
+  // The bytes from the low end, then in network order with the prefix in the first.
+  let mut low = Vec<i32>::new();
+  let mut rest = v;
+  let mut i = 0;
+  while i < size {
+    low.push((rest % 256i64) as i32);
+    rest = rest / 256i64;
+    i = i + 1;
+  }
+  let mut k = size - 1;
+  while k >= 0 {
+    let mut b = low.get(k);
+    if k == size - 1 {
+      b = b + prefix;
+    }
+    out.push(b as u8);
+    k = k - 1;
+  }
+}
+
+/// A variable-length integer and the index after it, or `next` -1 when `s` ends inside it.
+struct Varint {
+  value : i64,
+  next : i32,
+}
+
+/// The variable-length integer at `pos` of `s`.
+pub fn read_varint(s : &Vec<u8>, pos : i32) -> Varint {
+  if pos < 0 || pos >= s.len() {
+    return Varint {
+      value : 0i64,
+      next : -1
+    };
+  }
+  let first = s.get(pos) as i32;
+  let mut size = 1;
+  if first >= 192 {
+    size = 8;
+  } else if first >= 128 {
+    size = 4;
+  } else if first >= 64 {
+    size = 2;
+  }
+  if s.len() - pos < size {
+    return Varint {
+      value : 0i64,
+      next : -1
+    };
+  }
+  let mut v = (first & 63) as i64;
+  let mut i = 1;
+  while i < size {
+    v = v * 256i64 + (s.get(pos + i) as i64);
+    i = i + 1;
+  }
+  return Varint {
+    value : v,
+    next : pos + size
+  };
+}
+
+/// One frame of a stream: its type, its payload and the index after it. `next` is -1 when the
+/// bytes end inside the frame, and -2 for a frame longer than `H3_MAX_FRAME`.
+struct H3Frame {
+  kind : i64,
+  payload : Vec<u8>,
+  next : i32,
+}
+
+/// The frame at `pos` of the bytes `s` of a stream.
+pub fn read_h3_frame(s : &Vec<u8>, pos : i32) -> H3Frame {
+  let kind = read_varint(s, pos);
+  let len = read_varint(s, kind.next);
+  if kind.next < 0 || len.next < 0 {
+    return H3Frame {
+      kind : 0i64,
+      payload : Vec<u8>::new(),
+      next : -1
+    };
+  }
+  if len.value > H3_MAX_FRAME {
+    return H3Frame {
+      kind : kind.value,
+      payload : Vec<u8>::new(),
+      next : -2
+    };
+  }
+  if ((s.len() - len.next) as i64) < len.value {
+    return H3Frame {
+      kind : kind.value,
+      payload : Vec<u8>::new(),
+      next : -1
+    };
+  }
+  let end = len.next + (len.value as i32);
+  return H3Frame {
+    kind : kind.value,
+    payload : range_of(s, len.next, end),
+    next : end
+  };
+}
+
+/// The frame of type `kind` with `payload`.
+pub fn h3_frame(kind : i64, payload : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  push_varint(&mut out, kind);
+  push_varint(&mut out, payload.len() as i64);
+  append(&mut out, payload);
+  return out;
+}
+
+/// The first bytes of the control stream of the client: its type and its SETTINGS, with no
+/// dynamic table for QPACK and no blocked streams.
+pub fn h3_control_start() -> Vec<u8> {
+  let mut settings = Vec<u8>::new();
+  push_varint(&mut settings, H3_QPACK_MAX_TABLE_CAPACITY);
+  push_varint(&mut settings, 0i64);
+  push_varint(&mut settings, H3_QPACK_BLOCKED_STREAMS);
+  push_varint(&mut settings, 0i64);
+  let mut out = Vec<u8>::new();
+  push_varint(&mut out, H3_CONTROL_STREAM);
+  append(&mut out, &h3_frame(H3_SETTINGS, &settings));
+  return out;
+}
+
+/// The settings of a SETTINGS frame as pairs of identifier and value, or an H3_SETTINGS_ERROR
+/// for a payload that ends inside a setting, a setting twice, or a setting of HTTP/2, which
+/// HTTP/3 reserves (RFC 9114, 7.2.4.1).
+pub fn read_h3_settings(payload : &Vec<u8>) -> Result<Vec<i64>, i64> {
+  let mut out = Vec<i64>::new();
+  let mut pos = 0;
+  while pos < payload.len() {
+    let id = read_varint(payload, pos);
+    let value = read_varint(payload, id.next);
+    if id.next < 0 || value.next < 0 {
+      return Result<Vec<i64>, i64>::Err(H3_FRAME_ERROR);
+    }
+    if id.value >= 2i64 && id.value <= 5i64 || id.value == 0i64 {
+      return Result<Vec<i64>, i64>::Err(H3_SETTINGS_ERROR);
+    }
+    let mut i = 0;
+    while i < out.len() {
+      if out.get(i) == id.value {
+        return Result<Vec<i64>, i64>::Err(H3_SETTINGS_ERROR);
+      }
+      i = i + 2;
+    }
+    out.push(id.value);
+    out.push(value.value);
+    pos = value.next;
+  }
+  return Result<Vec<i64>, i64>::Ok(out);
+}
+
+/// The HEADERS frame of the fields `fields` of a request, encoded with `q`.
+pub fn h3_headers_frame(q : &Qpack, fields : &Vec<HeaderField>) -> Vec<u8> {
+  return h3_frame(H3_HEADERS, &qpack_encode(q, fields));
+}
+
+/// Whether a frame of type `kind` may come on a request stream (RFC 9114, 7.2): DATA, HEADERS,
+/// PUSH_PROMISE and the unknown types. The frames of the control stream may not.
+pub fn h3_request_frame(kind : i64) -> bool {
+  return kind != H3_CANCEL_PUSH && kind != H3_SETTINGS && kind != H3_GOAWAY
+    && kind != H3_MAX_PUSH_ID && kind != 2i64 && kind != 6i64 && kind != 8i64 && kind != 9i64;
+}
+
+/// Whether a frame of type `kind` may come on the control stream after its SETTINGS: not DATA,
+/// HEADERS, PUSH_PROMISE, a second SETTINGS, or a frame type of HTTP/2.
+pub fn h3_control_frame(kind : i64) -> bool {
+  return kind != H3_DATA && kind != H3_HEADERS && kind != H3_PUSH_PROMISE
+    && kind != H3_SETTINGS && kind != 2i64 && kind != 6i64 && kind != 8i64 && kind != 9i64;
+}
+
+/// The name of the HTTP/3 error `code`, as curl's `Curl_vquic_h3_err_str` gives it: the name of
+/// RFC 9114, 8.1, without its `H3_`, NO_ERROR for a reserved code (RFC 9114, 9), and else
+/// "unknown".
+pub fn h3_error_name(code : i64) -> Vec<u8> {
+  if code == H3_NO_ERROR { return lit("NO_ERROR"); }
+  if code == H3_GENERAL_PROTOCOL_ERROR { return lit("GENERAL_PROTOCOL_ERROR"); }
+  if code == H3_INTERNAL_ERROR { return lit("INTERNAL_ERROR"); }
+  if code == H3_STREAM_CREATION_ERROR { return lit("STREAM_CREATION_ERROR"); }
+  if code == H3_CLOSED_CRITICAL_STREAM { return lit("CLOSED_CRITICAL_STREAM"); }
+  if code == H3_FRAME_UNEXPECTED { return lit("FRAME_UNEXPECTED"); }
+  if code == H3_FRAME_ERROR { return lit("FRAME_ERROR"); }
+  if code == H3_EXCESSIVE_LOAD { return lit("EXCESSIVE_LOAD"); }
+  if code == H3_ID_ERROR { return lit("ID_ERROR"); }
+  if code == H3_SETTINGS_ERROR { return lit("SETTINGS_ERROR"); }
+  if code == H3_MISSING_SETTINGS { return lit("MISSING_SETTINGS"); }
+  if code == H3_REQUEST_REJECTED { return lit("REQUEST_REJECTED"); }
+  if code == H3_REQUEST_CANCELLED { return lit("REQUEST_CANCELLED"); }
+  if code == H3_REQUEST_INCOMPLETE { return lit("REQUEST_INCOMPLETE"); }
+  if code == H3_MESSAGE_ERROR { return lit("MESSAGE_ERROR"); }
+  if code == H3_CONNECT_ERROR { return lit("CONNECT_ERROR"); }
+  if code == H3_VERSION_FALLBACK { return lit("VERSION_FALLBACK"); }
+  if code >= 33i64 && (code - 33i64) % 31i64 == 0i64 {
+    return lit("NO_ERROR");
+  }
+  return lit("unknown");
+}
+
+/// `n` in lower-case hex, with no leading zeros.
+fn lower_hex(n : i64) -> Vec<u8> {
+  let digits = lit("0123456789abcdef");
+  let mut rev = Vec<u8>::new();
+  let mut v = n;
+  if v == 0i64 {
+    rev.push(48u8);
+  }
+  while v > 0i64 {
+    rev.push(digits.get((v % 16i64) as i32));
+    v = v / 16i64;
+  }
+  let mut out = Vec<u8>::new();
+  let mut i = rev.len() - 1;
+  while i >= 0 {
+    out.push(rev.get(i));
+    i = i - 1;
+  }
+  return out;
+}
+
+// A request stream holds at most this much that is not parsed yet, so that a server cannot fill
+// the memory. A HEADERS frame must fit.
+const H3_REQUEST_BUFFER : i32 = 2097152;
+// What `request_event` found on the request stream.
+const H3_EV_NONE : i32 = 0;
+const H3_EV_HEADERS : i32 = 1;
+const H3_EV_DATA : i32 = 2;
+const H3_EV_END : i32 = 3;
+const H3_EV_RESET : i32 = 4;
+
+/// The HTTP/3 state of a QUIC connection and of the stream of its request, as `H2` is for
+/// HTTP/2. A connection in the pool keeps it.
+///
+/// The streams are handles of `NetStream` (sys::tls). securl opens its control stream and one
+/// request stream at a time, and reads the streams of the server: its control stream, whose
+/// first frame must be SETTINGS, and the streams of QPACK, which it drops, as its decoder has no
+/// dynamic table.
+struct H3 {
+  qpack : Qpack,
+  started : bool,
+  control : i32,
+  peer_control : i32,
+  // The request stream, or -1, and its number.
+  request : i32,
+  stream_id : i64,
+  // The number of the next request stream: 0, 4, 8 and on.
+  next_stream_id : i64,
+  // The bytes of the control stream of the server, and of the request stream, not parsed yet.
+  control_in : Vec<u8>,
+  request_in : Vec<u8>,
+  // The bytes of the DATA frame that the request stream is in that did not come yet.
+  data_left : i64,
+  // The streams of the server whose type did not all come yet: the type so far, and how many
+  // of its bytes are still to come, or -1 before the first one. A stream that left is -1.
+  new_streams : Vec<i32>,
+  new_types : Vec<i64>,
+  new_left : Vec<i32>,
+  // The streams of the server that securl reads and drops, and whether each one may not end:
+  // those of QPACK may not (RFC 9204, 4.2). A stream that ended is -1.
+  dropped : Vec<i32>,
+  critical : Vec<bool>,
+  settings_seen : bool,
+  // The server sent GOAWAY: the connection takes no new request.
+  goaway : bool,
+  // The connection failed or closed.
+  dead : bool,
+  // The server ended the request stream, or reset it with `reset_code`; securl ended its side.
+  end_stream : bool,
+  reset : bool,
+  reset_code : i64,
+  sent_end : bool,
+  // The head of the final response came, and the bytes of the body since.
+  head_done : bool,
+  body_bytes : i64,
+  // The header lines of the trailers, as `name: value\r\n`.
+  trailers : Vec<u8>,
+  // The bytes of the request body that went, when the response ended before all of them.
+  body_sent : i64,
+}
+
+pub fn new_h3() -> H3 {
+  return H3 {
+    qpack : new_qpack(),
+    started : false,
+    control : -1,
+    peer_control : -1,
+    request : -1,
+    stream_id : 0i64,
+    next_stream_id : 0i64,
+    control_in : Vec<u8>::new(),
+    request_in : Vec<u8>::new(),
+    data_left : 0i64,
+    new_streams : Vec<i32>::new(),
+    new_types : Vec<i64>::new(),
+    new_left : Vec<i32>::new(),
+    dropped : Vec<i32>::new(),
+    critical : Vec<bool>::new(),
+    settings_seen : false,
+    goaway : false,
+    dead : false,
+    end_stream : false,
+    reset : false,
+    reset_code : 0i64,
+    sent_end : false,
+    head_done : false,
+    body_bytes : 0i64,
+    trailers : Vec<u8>::new(),
+    body_sent : 0i64
+  };
+}
+
+/// An error of HTTP/3 that ends the connection: securl closes it with the error `code`, and
+/// fails as curl does when nghttp3 finds the error.
+fn h3_conn_error(h : &mut H3, c : &mut Conn, code : i64) -> Failure {
+  c.stream.quic_close(code);
+  h.dead = true;
+  return fail_lit(RECV_ERROR, "ngtcp2_conn_writev_stream returned error: ERR_CALLBACK_FAILURE");
+}
+
+/// The failure when the server closed the connection.
+fn h3_closed(h : &mut H3) -> Failure {
+  h.dead = true;
+  return fail_lit(RECV_ERROR, "ngtcp2_conn_writev_stream returned error: ERR_DRAINING");
+}
+
+/// The failure of a QUIC call on `c`.
+fn quic_failure(h : &mut H3, c : &Conn, e : TlsError) -> Failure {
+  if c.stream.quic_close_info().closed {
+    return h3_closed(h);
+  }
+  return failure_of(e);
+}
+
+/// The size of the variable-length integer whose first byte is `first`.
+fn varint_size(first : u8) -> i32 {
+  if first >= 192u8 {
+    return 8;
+  }
+  if first >= 128u8 {
+    return 4;
+  }
+  if first >= 64u8 {
+    return 2;
+  }
+  return 1;
+}
+
+/// Read the type of each new stream of the server, byte by byte, and put the stream where its
+/// type says. Gives whether anything came.
+fn sort_new_streams(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
+  let mut came = false;
+  let mut i = 0;
+  while i < h.new_streams.len() {
+    let s = h.new_streams.get(i);
+    if s < 0 {
+      i = i + 1;
+      continue;
+    }
+    let mut value = h.new_types.get(i);
+    let mut left = h.new_left.get(i);
+    let mut ended = false;
+    while left != 0 {
+      let r = c.stream.quic_read(s, 1);
+      if r.closed {
+        return Result<bool, Failure>::Err(h3_closed(h));
+      }
+      if r.data.len() == 1 {
+        came = true;
+        let b = r.data.get(0);
+        if left < 0 {
+          left = varint_size(b) - 1;
+          value = (b & 63u8) as i64;
+        } else {
+          value = value * 256i64 + (b as i64);
+          left = left - 1;
+        }
+        continue;
+      }
+      if r.fin || r.reset {
+        ended = true;
+      }
+      break;
+    }
+    let _t = h.new_types.set(i, value);
+    let _l = h.new_left.set(i, left);
+    if left != 0 && !ended {
+      i = i + 1;
+      continue;
+    }
+    let _s = h.new_streams.set(i, -1);
+    came = true;
+    i = i + 1;
+    if left != 0 {
+      // The stream ended before its type: RFC 9114, 6.2, lets the client ignore it.
+      c.stream.quic_free(s);
+      continue;
+    }
+    if value == H3_CONTROL_STREAM {
+      if h.peer_control >= 0 {
+        return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_STREAM_CREATION_ERROR));
+      }
+      h.peer_control = s;
+    } else if value == H3_PUSH_STREAM {
+      // securl sends no MAX_PUSH_ID, so the server may not push.
+      return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_ID_ERROR));
+    } else {
+      h.dropped.push(s);
+      h.critical.push(value == H3_ENCODER_STREAM || value == H3_DECODER_STREAM);
+    }
+  }
+  return Result<bool, Failure>::Ok(came);
+}
+
+/// Read the control stream of the server and act on its frames.
+fn read_control(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
+  if h.peer_control < 0 {
+    return Result<bool, Failure>::Ok(false);
+  }
+  let mut came = false;
+  loop {
+    let r = c.stream.quic_read(h.peer_control, 16384);
+    if r.closed {
+      return Result<bool, Failure>::Err(h3_closed(h));
+    }
+    if r.fin || r.reset {
+      return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_CLOSED_CRITICAL_STREAM));
+    }
+    if r.data.len() == 0 {
+      break;
+    }
+    came = true;
+    append(&mut h.control_in, &r.data);
+  }
+  loop {
+    let f = read_h3_frame(&h.control_in, 0);
+    if f.next == -2 {
+      return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
+    }
+    if f.next < 0 {
+      break;
+    }
+    h.control_in = rest_from(&h.control_in, f.next);
+    if !h.settings_seen {
+      if f.kind != H3_SETTINGS {
+        return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_MISSING_SETTINGS));
+      }
+      match read_h3_settings(&f.payload) {
+        Result<Vec<i64>, i64>::Ok(_settings) => {
+          h.settings_seen = true;
+        },
+        Result<Vec<i64>, i64>::Err(code) => {
+          return Result<bool, Failure>::Err(h3_conn_error(h, c, code));
+        }
+      }
+      continue;
+    }
+    if !h3_control_frame(f.kind) || f.kind == H3_MAX_PUSH_ID {
+      return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_FRAME_UNEXPECTED));
+    }
+    if f.kind == H3_GOAWAY {
+      let id = read_varint(&f.payload, 0);
+      if id.next != f.payload.len() {
+        return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_FRAME_ERROR));
+      }
+      h.goaway = true;
+    }
+  }
+  return Result<bool, Failure>::Ok(came);
+}
+
+/// Read and drop what came on the streams of QPACK and of unknown types.
+fn drain_dropped(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
+  let mut came = false;
+  let mut i = 0;
+  while i < h.dropped.len() {
+    let s = h.dropped.get(i);
+    if s < 0 {
+      i = i + 1;
+      continue;
+    }
+    let r = c.stream.quic_read(s, 16384);
+    if r.closed {
+      return Result<bool, Failure>::Err(h3_closed(h));
+    }
+    if r.data.len() > 0 {
+      came = true;
+      continue;
+    }
+    if r.fin || r.reset {
+      if h.critical.get(i) {
+        return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_CLOSED_CRITICAL_STREAM));
+      }
+      c.stream.quic_free(s);
+      let _d = h.dropped.set(i, -1);
+      came = true;
+    }
+    i = i + 1;
+  }
+  return Result<bool, Failure>::Ok(came);
+}
+
+/// Read what waits on the streams of the server, with no wait: new streams, the control
+/// stream, the streams that securl drops, and the request stream. Gives whether anything came.
+fn pump(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
+  let mut came = false;
+  loop {
+    let s = c.stream.quic_accept();
+    if s < 0 {
+      break;
+    }
+    came = true;
+    if c.stream.quic_stream_id(s) % 4i64 != 3i64 {
+      // A bidirectional stream of the server: HTTP/3 has none (RFC 9114, 6.1).
+      return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_STREAM_CREATION_ERROR));
+    }
+    h.new_streams.push(s);
+    h.new_types.push(0i64);
+    h.new_left.push(-1);
+  }
+  if sort_new_streams(h, c)? {
+    came = true;
+  }
+  if read_control(h, c)? {
+    came = true;
+  }
+  if drain_dropped(h, c)? {
+    came = true;
+  }
+  if h.request >= 0 && !h.end_stream && !h.reset {
+    while h.request_in.len() < H3_REQUEST_BUFFER {
+      let r = c.stream.quic_read(h.request, 65536);
+      if r.data.len() > 0 {
+        append(&mut h.request_in, &r.data);
+        came = true;
+      }
+      if r.fin {
+        h.end_stream = true;
+        came = true;
+        break;
+      }
+      if r.reset {
+        h.reset = true;
+        h.reset_code = r.code;
+        came = true;
+        break;
+      }
+      if r.closed {
+        return Result<bool, Failure>::Err(h3_closed(h));
+      }
+      if r.data.len() == 0 {
+        break;
+      }
+    }
+  }
+  if !came && c.stream.quic_close_info().closed {
+    return Result<bool, Failure>::Err(h3_closed(h));
+  }
+  return Result<bool, Failure>::Ok(came);
+}
+
+/// Read what came, and wait when nothing did.
+fn pump_or_wait(h : &mut H3, c : &mut Conn) -> Result<i32, Failure> {
+  if !pump(h, c)? {
+    let _w = c.quic_wait()?;
+  }
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// What came next on the request stream: `kind` is one of the H3_EV_ values, and `bytes` holds
+/// the payload of a HEADERS frame or the bytes of a DATA frame.
+struct H3Event {
+  kind : i32,
+  bytes : Vec<u8>,
+}
+
+fn h3_event(kind : i32, bytes : Vec<u8>) -> Result<H3Event, Failure> {
+  return Result<H3Event, Failure>::Ok(H3Event {
+    kind : kind,
+    bytes : bytes
+  });
+}
+
+/// The next event of the request stream from what came, with no wait.
+fn request_event(h : &mut H3, c : &mut Conn) -> Result<H3Event, Failure> {
+  if h.reset {
+    return h3_event(H3_EV_RESET, Vec<u8>::new());
+  }
+  loop {
+    if h.data_left > 0i64 {
+      if h.request_in.len() == 0 {
+        break;
+      }
+      let mut n = h.request_in.len();
+      if (n as i64) > h.data_left {
+        n = h.data_left as i32;
+      }
+      let bytes = range_of(&h.request_in, 0, n);
+      h.request_in = rest_from(&h.request_in, n);
+      h.data_left = h.data_left - (n as i64);
+      return h3_event(H3_EV_DATA, bytes);
+    }
+    if h.request_in.len() == 0 {
+      break;
+    }
+    let kind = read_varint(&h.request_in, 0);
+    let len = read_varint(&h.request_in, kind.next);
+    if kind.next < 0 || len.next < 0 {
+      break;
+    }
+    if !h3_request_frame(kind.value) {
+      return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_FRAME_UNEXPECTED));
+    }
+    if kind.value == H3_PUSH_PROMISE {
+      return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_ID_ERROR));
+    }
+    if kind.value == H3_DATA {
+      if !h.head_done {
+        return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_FRAME_UNEXPECTED));
+      }
+      h.request_in = rest_from(&h.request_in, len.next);
+      h.data_left = len.value;
+      continue;
+    }
+    // HEADERS, or a frame of an unknown type, whole.
+    let f = read_h3_frame(&h.request_in, 0);
+    if f.next == -2 {
+      return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
+    }
+    if f.next < 0 {
+      break;
+    }
+    h.request_in = rest_from(&h.request_in, f.next);
+    if f.kind == H3_HEADERS {
+      return h3_event(H3_EV_HEADERS, f.payload);
+    }
+  }
+  if h.end_stream {
+    if h.request_in.len() > 0 || h.data_left > 0i64 {
+      // The stream ended inside a frame.
+      return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_FRAME_ERROR));
+    }
+    return h3_event(H3_EV_END, Vec<u8>::new());
+  }
+  if h.request_in.len() >= H3_REQUEST_BUFFER {
+    return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
+  }
+  return h3_event(H3_EV_NONE, Vec<u8>::new());
+}
+
+/// Send all of `bytes` on the stream `s`, and end the stream after them with `fin`. It waits
+/// while QUIC's flow control holds them back, and reads what comes meanwhile. On the request
+/// stream it stops when the response ended first, and gives false then.
+fn send_all(h : &mut H3, c : &mut Conn, s : i32, bytes : &Vec<u8>, fin : bool)
+-> Result<bool, Failure> {
+  let mut at = 0;
+  loop {
+    let mut end = at + 65536;
+    if end > bytes.len() {
+      end = bytes.len();
+    }
+    let piece = range_of(bytes, at, end);
+    let last = end == bytes.len();
+    let n = match c.stream.quic_send(s, &piece, fin && last) {
+      Result<i32, TlsError>::Ok(sent) => { sent },
+      Result<i32, TlsError>::Err(e) => {
+        return Result<bool, Failure>::Err(quic_failure(h, c, e));
+      }
+    };
+    at = at + n;
+    if at == bytes.len() && (n == piece.len()) {
+      return Result<bool, Failure>::Ok(true);
+    }
+    if n < piece.len() {
+      let _p = pump_or_wait(h, c)?;
+      if s == h.request && (h.end_stream || h.reset) {
+        return Result<bool, Failure>::Ok(false);
+      }
+    }
+  }
+}
+
+/// Start HTTP/3 on a new QUIC connection: securl's control stream with its SETTINGS.
+pub fn h3_start(h : &mut H3, c : &mut Conn) -> Result<i32, Failure> {
+  if h.started {
+    return Result<i32, Failure>::Ok(0);
+  }
+  h.control = match c.stream.quic_open(true) {
+    Result<i32, TlsError>::Ok(s) => { s },
+    Result<i32, TlsError>::Err(e) => {
+      return Result<i32, Failure>::Err(quic_failure(h, c, e));
+    }
+  };
+  let _sent = send_all(h, c, h.control, &h3_control_start(), false)?;
+  h.started = true;
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// Send the request on a new stream: its HEADERS, and its body in DATA frames. The stream ends
+/// after the last one.
+pub fn h3_send_request(h : &mut H3, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
+body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
+  let fields = request_fields(request, scheme);
+  let s = match c.stream.quic_open(false) {
+    Result<i32, TlsError>::Ok(opened) => { opened },
+    Result<i32, TlsError>::Err(e) => {
+      return Result<i32, Failure>::Err(quic_failure(h, c, e));
+    }
+  };
+  h.request = s;
+  h.stream_id = c.stream.quic_stream_id(s);
+  h.next_stream_id = h.stream_id + 4i64;
+  h.request_in = Vec<u8>::new();
+  h.data_left = 0i64;
+  h.end_stream = false;
+  h.reset = false;
+  h.reset_code = 0i64;
+  h.sent_end = false;
+  h.head_done = false;
+  h.body_bytes = 0i64;
+  h.trailers = Vec<u8>::new();
+  h.body_sent = 0i64;
+  let headers = h3_headers_frame(&h.qpack, &fields);
+  let sends_data = has_body && body.len() > 0;
+  if !sends_data {
+    let _all = send_all(h, c, s, &headers, true)?;
+    h.sent_end = true;
+    return Result<i32, Failure>::Ok(0);
+  }
+  let _head = send_all(h, c, s, &headers, false)?;
+  let mut sent = 0;
+  while sent < body.len() {
+    let mut end = sent + 65536;
+    if end > body.len() {
+      end = body.len();
+    }
+    let frame = h3_frame(H3_DATA, &range_of(body, sent, end));
+    if !send_all(h, c, s, &frame, end == body.len())? {
+      // The response ended before the body went: stop sending it (RFC 9114, 4.1).
+      h.body_sent = sent as i64;
+      c.stream.quic_reset(s, H3_NO_ERROR);
+      h.sent_end = true;
+      return Result<i32, Failure>::Ok(0);
+    }
+    sent = end;
+  }
+  h.sent_end = true;
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// The failure of a request stream that the server reset, as curl words it. A stream that the
+/// server refused (H3_REQUEST_REJECTED) may go again on a new connection.
+fn reset_failure(h : &H3) -> Failure {
+  if h.reset_code == H3_REQUEST_REJECTED {
+    let mut m = lit("HTTP/3 stream ");
+    push_i64(&mut m, h.stream_id);
+    push_lit(&mut m, " refused by server, try again on a new connection");
+    let mut f = fail_with(RECV_ERROR, m);
+    f.conn_ok = false;
+    return f;
+  }
+  let mut m = lit("HTTP/3 stream ");
+  push_i64(&mut m, h.stream_id);
+  push_lit(&mut m, " reset by server (error 0x");
+  append(&mut m, &lower_hex(h.reset_code));
+  push_lit(&mut m, " ");
+  append(&mut m, &h3_error_name(h.reset_code));
+  push_lit(&mut m, ")");
+  let mut code = HTTP3;
+  if h.body_bytes > 0i64 {
+    code = PARTIAL_FILE;
+  }
+  let mut f = fail_with(code, m);
+  f.conn_ok = true;
+  return f;
+}
+
+/// Whether `name` is a header name that nghttp3 takes in a response: lower case letters,
+/// digits and the other characters of a token, and not one of the fields of a connection.
+fn good_name(name : &Vec<u8>) -> bool {
+  if name.len() == 0 {
+    return false;
+  }
+  let others = lit("!#$%&'*+-.^_`|~");
+  for b in name.iter() {
+    let x = *b;
+    if !(x >= 97u8 && x <= 122u8) && !(x >= 48u8 && x <= 57u8) && find_byte(&others, x, 0) < 0 {
+      return false;
+    }
+  }
+  return !eq_lit(name, "connection") && !eq_lit(name, "keep-alive")
+    && !eq_lit(name, "proxy-connection") && !eq_lit(name, "transfer-encoding")
+    && !eq_lit(name, "upgrade");
+}
+
+/// The `ResponseHead` of the fields of a response head, with the status line `HTTP/3 200 `,
+/// as curl writes it. None when nghttp3 would refuse the head: no `:status` or one that is not
+/// three digits, the status 101, another pseudo-header, a pseudo-header after a field, or a
+/// bad name.
+fn h3_head_of(fields : &Vec<HeaderField>) -> Option<ResponseHead> {
+  let mut head = empty_head();
+  head.version = 30;
+  let mut status = -1;
+  let mut regular = false;
+  for f in fields.iter() {
+    if f.name.len() > 0 && f.name.get(0) == 58u8 {
+      if regular || !eq_lit(&f.name, ":status") || status >= 0 || f.value.len() != 3
+         || !is_digit(f.value.get(0)) || !is_digit(f.value.get(1))
+         || !is_digit(f.value.get(2)) {
+        return Option<ResponseHead>::None();
+      }
+      status = ((f.value.get(0) - 48u8) as i32) * 100 + ((f.value.get(1) - 48u8) as i32) * 10
+        + ((f.value.get(2) - 48u8) as i32);
+      continue;
+    }
+    regular = true;
+    if !good_name(&f.name) {
+      return Option<ResponseHead>::None();
+    }
+  }
+  if status < 100 || status == 101 {
+    return Option<ResponseHead>::None();
+  }
+  head.status = status;
+  push_lit(&mut head.raw, "HTTP/3 ");
+  push_i64(&mut head.raw, status as i64);
+  push_lit(&mut head.raw, " \r\n");
+  let mut index = 1;
+  for f in fields.iter() {
+    if f.name.get(0) != 58u8 {
+      let mut line = clone_bytes(&f.name);
+      push_lit(&mut line, ": ");
+      append(&mut line, &f.value);
+      push_lit(&mut line, "\r\n");
+      index = index + 1;
+      parse_header_line(&line, index, false, &mut head);
+      if head.error_code != 0 {
+        return Option<ResponseHead>::Some(head);
+      }
+      append(&mut head.raw, &line);
+    }
+  }
+  push_lit(&mut head.raw, "\r\n");
+  // HTTP/3 has no chunks and no Connection header.
+  head.chunked = false;
+  head.has_transfer_encoding = false;
+  head.close = false;
+  return Option<ResponseHead>::Some(head);
+}
+
+/// The fields of the field section `block`, or the error that ends the connection.
+fn decode_block(h : &mut H3, c : &mut Conn, block : &Vec<u8>)
+-> Result<Vec<HeaderField>, Failure> {
+  match qpack_decode(&h.qpack, block) {
+    Result<Vec<HeaderField>, Failure>::Ok(fields) => {
+      return Result<Vec<HeaderField>, Failure>::Ok(fields);
+    },
+    Result<Vec<HeaderField>, Failure>::Err(_f) => {
+      return Result<Vec<HeaderField>, Failure>::Err(h3_conn_error(h, c,
+        QPACK_DECOMPRESSION_FAILED));
+    }
+  }
+}
+
+/// The next response head on the request stream, informational (1xx) or final.
+pub fn h3_read_head(h : &mut H3, c : &mut Conn) -> Result<ResponseHead, Failure> {
+  loop {
+    let ev = request_event(h, c)?;
+    if ev.kind == H3_EV_HEADERS {
+      let fields = decode_block(h, c, &ev.bytes)?;
+      match h3_head_of(&fields) {
+        Option<ResponseHead>::Some(head) => {
+          if head.status >= 200 {
+            h.head_done = true;
+          }
+          return Result<ResponseHead, Failure>::Ok(head);
+        },
+        Option<ResponseHead>::None() => {
+          return Result<ResponseHead, Failure>::Err(h3_conn_error(h, c, H3_MESSAGE_ERROR));
+        }
+      }
+    }
+    if ev.kind == H3_EV_RESET {
+      return Result<ResponseHead, Failure>::Err(reset_failure(h));
+    }
+    if ev.kind == H3_EV_END {
+      let mut m = lit("HTTP/3 stream ");
+      push_i64(&mut m, h.stream_id);
+      push_lit(&mut m, " was closed cleanly, but before getting all response header fields, ");
+      push_lit(&mut m, "treated as error");
+      let mut f = fail_with(HTTP3, m);
+      f.conn_ok = true;
+      return Result<ResponseHead, Failure>::Err(f);
+    }
+    let _w = pump_or_wait(h, c)?;
+  }
+}
+
+/// The next bytes of the body. Empty means that the stream ended; then `trailers` holds the
+/// trailers, if any.
+pub fn h3_next_data(h : &mut H3, c : &mut Conn) -> Result<Vec<u8>, Failure> {
+  loop {
+    let ev = request_event(h, c)?;
+    if ev.kind == H3_EV_DATA {
+      h.body_bytes = h.body_bytes + (ev.bytes.len() as i64);
+      let _r = c.quic_received(ev.bytes.len() as i64)?;
+      return Result<Vec<u8>, Failure>::Ok(ev.bytes);
+    }
+    if ev.kind == H3_EV_HEADERS {
+      // Trailers.
+      let fields = decode_block(h, c, &ev.bytes)?;
+      for t in fields.iter() {
+        append(&mut h.trailers, &t.name);
+        push_lit(&mut h.trailers, ": ");
+        append(&mut h.trailers, &t.value);
+        push_lit(&mut h.trailers, "\r\n");
+      }
+      continue;
+    }
+    if ev.kind == H3_EV_RESET {
+      return Result<Vec<u8>, Failure>::Err(reset_failure(h));
+    }
+    if ev.kind == H3_EV_END {
+      h3_stream_done(h, c);
+      return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+    }
+    let _w = pump_or_wait(h, c)?;
+  }
+}
+
+/// After the head of a response that has no body, such as one to HEAD, read to the end of the
+/// stream. A body there is an error for nghttp3 (RFC 9110, 6.4.1), which ends the connection.
+pub fn h3_end_without_body(h : &mut H3, c : &mut Conn) -> Result<i32, Failure> {
+  loop {
+    let ev = request_event(h, c)?;
+    if ev.kind == H3_EV_END || ev.kind == H3_EV_RESET {
+      h3_stream_done(h, c);
+      return Result<i32, Failure>::Ok(0);
+    }
+    if ev.kind == H3_EV_DATA && ev.bytes.len() > 0 {
+      return Result<i32, Failure>::Err(h3_conn_error(h, c, H3_MESSAGE_ERROR));
+    }
+    if ev.kind == H3_EV_NONE {
+      let _w = pump_or_wait(h, c)?;
+    }
+  }
+}
+
+/// Free the request stream once both sides ended it.
+fn h3_stream_done(h : &mut H3, c : &mut Conn) -> void {
+  if h.request >= 0 && h.sent_end {
+    c.stream.quic_free(h.request);
+    h.request = -1;
+  }
+}
+
+/// Whether the connection may carry another request after this one: the stream ended both
+/// ways, and the server neither sent GOAWAY nor closed the connection.
+pub fn h3_reusable(h : &H3) -> bool {
+  return h.started && h.end_stream && h.sent_end && !h.goaway && !h.dead && !h.reset;
+}
+
+/// Whether a connection from the pool can take a new request: what came while it waited is
+/// handled now, and the server did not close it or send GOAWAY.
+pub fn h3_alive(h : &mut H3, c : &mut Conn) -> bool {
+  c.stream.quic_tick();
+  loop {
+    match pump(h, c) {
+      Result<bool, Failure>::Ok(came) => {
+        if !came {
+          return !h.goaway && !h.dead;
+        }
+      },
+      Result<bool, Failure>::Err(_f) => {
+        return false;
+      }
+    }
+  }
+}
+
+/// Whether the server refused the request stream with H3_REQUEST_REJECTED, so that the request
+/// may go again on a new connection (RFC 9114, 4.1.1).
+pub fn h3_refused(h : &H3) -> bool {
+  return h.reset && h.reset_code == H3_REQUEST_REJECTED;
+}
+
+/// After a request whose stream failed, as when the server reset it: whether the connection may
+/// stay for another request, as libcurl keeps it. The stream goes away.
+pub fn h3_stream_failed(h : &mut H3, c : &mut Conn) -> bool {
+  if h.request >= 0 {
+    if !h.sent_end {
+      c.stream.quic_reset(h.request, H3_REQUEST_CANCELLED);
+    }
+    c.stream.quic_free(h.request);
+    h.request = -1;
+  }
+  return h.started && !h.dead && !h.goaway && !h3_refused(h);
+}
