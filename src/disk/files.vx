@@ -54,7 +54,7 @@ pub fn read_file(files : &Files, stdin : &mut Stdin, name : &Vec<u8>) -> Result<
 }
 
 /// All of standard input, until its end. A read error ends it too, as for curl.
-fn read_stdin(stdin : &mut Stdin) -> Vec<u8> {
+pub fn read_stdin(stdin : &mut Stdin) -> Vec<u8> {
   let mut out = Vec<u8>::new();
   let mut chunk = Vec<u8>::with_capacity(16384);
   while chunk.len() < 16384 {

@@ -10,6 +10,8 @@
 import core::mem;
 import core::option;
 import core::time;
+import std::sync::arc;
+import std::sync::mutex;
 import std::time;
 import std::vec;
 import sys::text;
@@ -327,12 +329,12 @@ struct CachedSession {
 /// The TLS sessions of a run, which curl's tool shares between its transfers, as libcurl's
 /// session cache: at most two TLS 1.3 tickets for a peer, each for one connection (RFC 8446,
 /// C.4), or one TLS 1.2 session, which each connection may resume.
-struct TlsSessions {
+struct SessionCache {
   cached : Vec<CachedSession>,
 }
 
-pub fn no_sessions() -> TlsSessions {
-  return TlsSessions {
+fn new_session_cache() -> SessionCache {
+  return SessionCache {
     cached : Vec<CachedSession>::new()
   };
 }
@@ -367,9 +369,9 @@ fn kept_sessions(all : Vec<CachedSession>, keep : |&CachedSession| -> bool) -> V
   return out;
 }
 
-impl TlsSessions {
+impl SessionCache {
   /// Take the oldest session of `peer` out of the cache, as libcurl's `Curl_ssl_scache_take`.
-  pub fn take(self : &mut TlsSessions, peer : &SessionPeer) -> Option<TlsSession> {
+  pub fn take(self : &mut SessionCache, peer : &SessionPeer) -> Option<TlsSession> {
     let mut at = -1;
     let mut i = 0;
     for c in self.cached.iter() {
@@ -415,7 +417,7 @@ impl TlsSessions {
   /// Keep `session` of `peer`, as libcurl's `cf_scache_peer_add_session`: a TLS 1.2 session
   /// takes the place of the others of the peer, and a TLS 1.3 one joins those of TLS 1.3, of
   /// which the peer keeps the last two. A session that the cache has already stays once.
-  pub fn put(self : &mut TlsSessions, peer : &SessionPeer, session : TlsSession) -> void {
+  pub fn put(self : &mut SessionCache, peer : &SessionPeer, session : TlsSession) -> void {
     if session.der.len() == 0 {
       return;
     }
@@ -446,7 +448,7 @@ impl TlsSessions {
 
   /// Give back `session` of `peer` after a connection used it, as libcurl's
   /// `Curl_ssl_scache_return`: a TLS 1.2 session stays, a TLS 1.3 ticket goes.
-  pub fn give_back(self : &mut TlsSessions, peer : &SessionPeer, session : TlsSession) -> void {
+  pub fn give_back(self : &mut SessionCache, peer : &SessionPeer, session : TlsSession) -> void {
     if !session.tls13 {
       self.put(peer, session);
     }
@@ -616,7 +618,7 @@ fn fits(a : &ConnKey, link : &Link, b : &ConnKey) -> bool {
 
 /// The open connections that wait for another request, the oldest first: `links[i]` was
 /// opened for `keys[i]`.
-struct Pool {
+struct PoolState {
   keys : Vec<ConnKey>,
   links : Vec<Link>,
   // curl's number for the next new connection, for `-v`.
@@ -626,8 +628,8 @@ struct Pool {
   last_prune : Instant,
 }
 
-pub fn new_pool() -> Pool {
-  return Pool {
+fn new_pool_state() -> PoolState {
+  return PoolState {
     keys : Vec<ConnKey>::new(),
     links : Vec<Link>::new(),
     next_id : 0,
@@ -647,11 +649,11 @@ fn link_alive(link : &mut Link) -> bool {
   return link.conn.seems_alive();
 }
 
-impl Pool {
+impl PoolState {
   /// Close the connections that died while they waited, as libcurl's `cpool_prune_dead` does
   /// before it looks for one: at the first look, and then at most once a second. With no line
   /// of `-v`, as libcurl closes them for its own easy handle.
-  pub fn prune_dead(self : &mut Pool) -> void {
+  pub fn prune_dead(self : &mut PoolState) -> void {
     if self.pruned && self.last_prune.elapsed().as_millis() < 1000u64 {
       return;
     }
@@ -667,7 +669,7 @@ impl Pool {
     }
   }
 
-  fn alive_at(self : &mut Pool, at : i32) -> bool {
+  fn alive_at(self : &mut PoolState, at : i32) -> bool {
     let mut i = 0;
     for link in self.links.iter_mut() {
       if i == at {
@@ -679,14 +681,14 @@ impl Pool {
   }
 
   /// The number for a new connection.
-  pub fn new_id(self : &mut Pool) -> i32 {
+  pub fn new_id(self : &mut PoolState) -> i32 {
     let id = self.next_id;
     self.next_id = self.next_id + 1;
     return id;
   }
 
   /// Take the oldest connection for `key` out of the pool.
-  pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Link> {
+  pub fn take(self : &mut PoolState, key : &ConnKey) -> Option<Link> {
     let mut at = -1;
     let mut i = 0;
     while i < self.keys.len() && at < 0 {
@@ -703,7 +705,7 @@ impl Pool {
 
   /// Keep `link`, which was opened for `key`, for a later request. When the pool is full, the
   /// oldest connection closes.
-  pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
+  pub fn keep(self : &mut PoolState, key : ConnKey, link : Link) -> void {
     self.keys.push(key);
     self.links.push(link);
     if self.keys.len() > MAX_IDLE {
@@ -712,7 +714,7 @@ impl Pool {
   }
 
   /// Remove the connection at `at`, and its key. The others keep their order.
-  fn remove(self : &mut Pool, at : i32) -> Option<Link> {
+  fn remove(self : &mut PoolState, at : i32) -> Option<Link> {
     let mut keys = Vec<ConnKey>::new();
     let mut links = Vec<Link>::new();
     let mut taken = Option<Link>::None();
@@ -760,5 +762,89 @@ impl Pool {
       }
     }
     return taken;
+  }
+}
+
+/// The pool of the connections of a run, which the transfers of `--parallel` share, as curl's
+/// tool shares one: each call takes the lock of the pool for its own time only.
+struct Pool {
+  shared : Arc<Mutex<PoolState>>,
+}
+
+pub fn new_pool() -> Pool {
+  return Pool {
+    shared : Arc<Mutex<PoolState>>::new(Mutex<PoolState>::new(new_pool_state()))
+  };
+}
+
+impl Pool {
+  /// The same pool, for another transfer that runs at the same time.
+  pub fn share(self : &Pool) -> Pool {
+    return Pool {
+      shared : self.shared.clone()
+    };
+  }
+
+  /// `PoolState::prune_dead`.
+  pub fn prune_dead(self : &mut Pool) -> void {
+    let mut g = self.shared.get().lock();
+    g.get().prune_dead();
+  }
+
+  /// `PoolState::new_id`.
+  pub fn new_id(self : &mut Pool) -> i32 {
+    let mut g = self.shared.get().lock();
+    return g.get().new_id();
+  }
+
+  /// `PoolState::take`.
+  pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Link> {
+    let mut g = self.shared.get().lock();
+    return g.get().take(key);
+  }
+
+  /// `PoolState::keep`.
+  pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
+    let mut g = self.shared.get().lock();
+    g.get().keep(key, link);
+  }
+}
+
+/// The TLS sessions of a run, which the transfers of `--parallel` share, as curl shares its
+/// session cache.
+struct TlsSessions {
+  shared : Arc<Mutex<SessionCache>>,
+}
+
+pub fn no_sessions() -> TlsSessions {
+  return TlsSessions {
+    shared : Arc<Mutex<SessionCache>>::new(Mutex<SessionCache>::new(new_session_cache()))
+  };
+}
+
+impl TlsSessions {
+  /// The same cache, for another transfer that runs at the same time.
+  pub fn share(self : &TlsSessions) -> TlsSessions {
+    return TlsSessions {
+      shared : self.shared.clone()
+    };
+  }
+
+  /// `SessionCache::take`.
+  pub fn take(self : &mut TlsSessions, peer : &SessionPeer) -> Option<TlsSession> {
+    let mut g = self.shared.get().lock();
+    return g.get().take(peer);
+  }
+
+  /// `SessionCache::put`.
+  pub fn put(self : &mut TlsSessions, peer : &SessionPeer, session : TlsSession) -> void {
+    let mut g = self.shared.get().lock();
+    g.get().put(peer, session);
+  }
+
+  /// `SessionCache::give_back`.
+  pub fn give_back(self : &mut TlsSessions, peer : &SessionPeer, session : TlsSession) -> void {
+    let mut g = self.shared.get().lock();
+    g.get().give_back(peer, session);
   }
 }

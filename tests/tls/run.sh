@@ -2317,6 +2317,68 @@ else
   fail=1
 fi
 
+# --parallel: the transfers run at the same time. /late-head sends its head after 1.5 seconds.
+# securl opens a connection for each transfer at once, as curl does with --parallel-immediate:
+# without it, curl holds a transfer until the connection of an earlier one to the same host
+# shows whether it multiplexes. So the checks give it.
+# timed NAME EXIT OUTPUT MIN MAX ARGS...: as check, and the run takes MIN to MAX milliseconds.
+timed() {
+  name=$1
+  want_exit=$2
+  want_out=$3
+  min=$4
+  max=$5
+  shift 5
+  t0=$(date +%s%N)
+  out=$("$curl" "$@" 2> "$work/stderr")
+  got=$?
+  ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+  if [ "$got" -ne "$want_exit" ] || [ "$out" != "$want_out" ] || [ "$ms" -lt "$min" ] \
+     || [ "$ms" -gt "$max" ]; then
+    echo "FAIL $name: exit $got (want $want_exit), output '$out' (want '$want_out')," \
+      "$ms ms (want $min to $max)"
+    sed 's/^/     stderr: /' "$work/stderr" | head -20
+    fail=1
+  else
+    echo "ok   $name"
+  fi
+}
+late="http://127.0.0.1:$http/late-head"
+three="late
+late
+late"
+pz="-Z --parallel-immediate"
+# shellcheck disable=SC2086
+timed "--parallel runs the transfers at the same time" 0 "$three" 1400 2900 -sS $pz \
+  "$late" "$late" "$late"
+# shellcheck disable=SC2086
+timed "  at most --parallel-max at once" 0 "$three" 2900 4400 -sS $pz --parallel-max 2 \
+  "$late" "$late" "$late"
+# shellcheck disable=SC2086
+timed "  and --parallel-max-host to one host" 0 "$three" 4400 5900 -sS $pz \
+  --parallel-max-host 1 "$late" "$late" "$late"
+# shellcheck disable=SC2086
+timed "  which leaves other hosts alone" 0 "$three" 2900 4400 -sS $pz --parallel-max-host 1 \
+  "$late" "$late" "http://localhost:$http/late-head"
+check "  the exit code of the last transfer that failed" 7 "hello over tls" -sS -Z \
+  "http://127.0.0.1:1/" "http://127.0.0.1:$http/"
+check "  and with --fail-early" 7 "" -sS -Z --fail-early "http://127.0.0.1:1/" "$late"
+jar=$work/parallel-jar
+rm -f "$jar"
+check "  one cookie jar for all" 0 "" -sS -Z -c "$jar" "http://127.0.0.1:$http/cookies-50-bad" \
+  "http://localhost:$http/cookies-50-bad"
+file_match "  with the cookie of each" "$jar" "^127\.0\.0\.1	FALSE	/	FALSE	0	ok	1\$"
+file_match "  of both hosts" "$jar" "^localhost	FALSE	/	FALSE	0	ok	1\$"
+# shellcheck disable=SC2086
+"$curl" $pz "$late" "$late" -o /dev/null -o /dev/null 2> "$work/meter"
+if tr '\r' '\n' < "$work/meter" | grep -qE '^-- +-- +0 +0 +2 +2 '; then
+  echo "ok     the meter counts 2 transfers live"
+else
+  echo "FAIL   the meter counts 2 transfers live:"
+  tr '\r' '\n' < "$work/meter" | sed 's/^/     /'
+  fail=1
+fi
+
 # --haproxy-protocol: the PROXY line goes first on a new connection, after any proxy and before
 # TLS, with the two ends of the TCP connection. The server shows N for the source port.
 ca="--cacert $certs/ca.pem"

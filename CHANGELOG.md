@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`--parallel`:** the transfers run at the same time, at most `--parallel-max` of them and
+  `--parallel-max-host` to one host, with curl's meter and exit code.
 - **HTTP/3:** `--http3-only` sends HTTPS requests over QUIC, and `--http3` falls back to TCP
   when QUIC gets no answer within 100 ms, as in curl. An `h3` entry of Alt-Svc moves a transfer
   to HTTP/3. QUIC comes from OpenSSL 3.5; HTTP/3 and QPACK (with no dynamic table) are in Vx.
@@ -32,7 +34,6 @@
 - **TLS versions:** `--tlsv1.0` to `--tlsv1.3`, `--tls-max` and `--proxy-tlsv1`.
 - **`-#`:** curl's progress bar. A Content-Length of 2^63 - 1 is no longer refused.
 - **`--preproxy`:** a SOCKS proxy before the HTTP proxy, as in curl.
-- **`--parallel`:** curl's meter and exit code, with the transfers one after another.
 - **Files:** `-R`, `--create-dirs`, and `-z` with a file. These need Vx after v0.0.6.
 - **Local end:** `--interface`, `--local-port`, `%{local_ip}` and `%{local_port}`, with Vx's new
   `std::net`. `%{remote_ip}` is now the address of the peer, not its name.

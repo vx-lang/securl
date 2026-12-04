@@ -333,15 +333,16 @@ struct ParallelMeter {
   ul_done : i64,
   dl_total_done : i64,
   ul_total_done : i64,
-  // The transfer of now, when `current`, and `live` while a try of it runs. `dl_retry` is the
-  // bytes that its earlier tries kept in the file.
-  current : bool,
-  live : bool,
-  dl_now : i64,
-  dl_total : i64,
-  ul_now : i64,
-  ul_total : i64,
-  dl_retry : i64,
+  // The transfers that run, one slot each: `current` while the transfer runs, and `live` while
+  // a try of it runs. `dl_retry` is the bytes that its earlier tries kept in the file. Without
+  // `--parallel` transfers at once, slot 0 is the only one.
+  current : Vec<bool>,
+  live : Vec<bool>,
+  dl_now : Vec<i64>,
+  dl_total : Vec<i64>,
+  ul_now : Vec<i64>,
+  ul_total : Vec<i64>,
+  dl_retry : Vec<i64>,
   // How many tries of transfers started, as libcurl's `CURLMINFO_XFERS_ADDED`.
   added : i64,
   // The sums of the last 10 lines and their times, for the speed.
@@ -364,13 +365,13 @@ pub fn no_meter() -> ParallelMeter {
     ul_done : 0i64,
     dl_total_done : 0i64,
     ul_total_done : 0i64,
-    current : false,
-    live : false,
-    dl_now : 0i64,
-    dl_total : 0i64,
-    ul_now : 0i64,
-    ul_total : 0i64,
-    dl_retry : 0i64,
+    current : Vec<bool>::new(),
+    live : Vec<bool>::new(),
+    dl_now : Vec<i64>::new(),
+    dl_total : Vec<i64>::new(),
+    ul_now : Vec<i64>::new(),
+    ul_total : Vec<i64>::new(),
+    dl_retry : Vec<i64>::new(),
     added : 0i64,
     speed_dl : Vec<i64>::new(),
     speed_ul : Vec<i64>::new(),
@@ -522,68 +523,99 @@ fn meter_percent(known : bool, now : i64, total : i64) -> Vec<u8> {
 }
 
 impl ParallelMeter {
-  /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
-  pub fn start_try(self : &mut ParallelMeter, kept : i64) -> void {
-    self.current = true;
-    self.live = true;
-    self.dl_retry = kept;
-    self.dl_now = kept;
-    self.dl_total = 0i64;
-    self.ul_now = 0i64;
-    self.ul_total = 0i64;
+  /// Make room for the slot `slot`.
+  fn slot_room(self : &mut ParallelMeter, slot : i32) -> void {
+    while self.current.len() <= slot {
+      self.current.push(false);
+      self.live.push(false);
+      self.dl_now.push(0i64);
+      self.dl_total.push(0i64);
+      self.ul_now.push(0i64);
+      self.ul_total.push(0i64);
+      self.dl_retry.push(0i64);
+    }
+  }
+
+  /// A try of the transfer in `slot` starts, with `kept` bytes of its earlier tries in its file.
+  pub fn start_try(self : &mut ParallelMeter, slot : i32, kept : i64) -> void {
+    self.slot_room(slot);
+    let _c = self.current.set(slot, true);
+    let _l = self.live.set(slot, true);
+    let _r = self.dl_retry.set(slot, kept);
+    let _d = self.dl_now.set(slot, kept);
+    let _t = self.dl_total.set(slot, 0i64);
+    let _u = self.ul_now.set(slot, 0i64);
+    let _v = self.ul_total.set(slot, 0i64);
     self.added = self.added + 1i64;
   }
 
-  /// The counts of the try as libcurl gives them to curl's `xferinfo_cb`, a total of -1 or 0
-  /// for one not known, and then the line when it is time.
-  pub fn counts(self : &mut ParallelMeter, dl_total : i64, dl_now : i64, ul_total : i64,
-  ul_now : i64) -> Vec<u8> {
-    if !self.live {
+  /// The counts of the try in `slot` as libcurl gives them to curl's `xferinfo_cb`, a total of
+  /// -1 or 0 for one not known, and then the line when it is time.
+  pub fn counts(self : &mut ParallelMeter, slot : i32, dl_total : i64, dl_now : i64,
+  ul_total : i64, ul_now : i64) -> Vec<u8> {
+    if slot >= self.live.len() || !self.live.get(slot) {
       return Vec<u8>::new();
     }
-    self.dl_total = 0i64;
+    let retry = self.dl_retry.get(slot);
+    let mut total = 0i64;
     if dl_total > 0i64 {
-      self.dl_total = add_capped(dl_total, self.dl_retry);
+      total = add_capped(dl_total, retry);
     }
-    self.dl_now = add_capped(dl_now, self.dl_retry);
-    self.ul_total = 0i64;
+    let _t = self.dl_total.set(slot, total);
+    let _d = self.dl_now.set(slot, add_capped(dl_now, retry));
+    let mut up_total = 0i64;
     if ul_total > 0i64 {
-      self.ul_total = ul_total;
+      up_total = ul_total;
     }
-    self.ul_now = ul_now;
+    let _v = self.ul_total.set(slot, up_total);
+    let _u = self.ul_now.set(slot, ul_now);
     return self.line(false);
   }
 
   /// The line with the same counts, which curl draws each second while no bytes move.
   pub fn tick(self : &mut ParallelMeter) -> Vec<u8> {
-    if !self.live {
+    if self.live_count() == 0i64 {
       return Vec<u8>::new();
     }
     return self.line(false);
   }
 
-  /// The try failed and the transfer goes again, as curl's `progress_reset_retry`.
-  pub fn retry(self : &mut ParallelMeter) -> void {
-    self.live = false;
-    self.dl_now = self.dl_retry;
-    self.ul_now = 0i64;
-    self.dl_total = 0i64;
-    self.ul_total = 0i64;
+  /// How many tries run now.
+  fn live_count(self : &ParallelMeter) -> i64 {
+    let mut n = 0i64;
+    for l in self.live.iter() {
+      if *l {
+        n = n + 1i64;
+      }
+    }
+    return n;
+  }
+
+  /// The try in `slot` failed and the transfer goes again, as curl's `progress_reset_retry`.
+  pub fn retry(self : &mut ParallelMeter, slot : i32) -> void {
+    if slot >= self.live.len() {
+      return;
+    }
+    let _l = self.live.set(slot, false);
+    let _d = self.dl_now.set(slot, self.dl_retry.get(slot));
+    let _u = self.ul_now.set(slot, 0i64);
+    let _t = self.dl_total.set(slot, 0i64);
+    let _v = self.ul_total.set(slot, 0i64);
     self.speed_index = 0;
     self.wrapped = false;
   }
 
-  /// The transfer ended, as curl's `progress_finalize`.
-  pub fn done(self : &mut ParallelMeter) -> void {
-    if !self.current {
+  /// The transfer in `slot` ended, as curl's `progress_finalize`.
+  pub fn done(self : &mut ParallelMeter, slot : i32) -> void {
+    if slot >= self.current.len() || !self.current.get(slot) {
       return;
     }
-    self.dl_done = add_capped(self.dl_done, self.dl_now);
-    self.ul_done = add_capped(self.ul_done, self.ul_now);
-    self.dl_total_done = add_capped(self.dl_total_done, self.dl_total);
-    self.ul_total_done = add_capped(self.ul_total_done, self.ul_total);
-    self.current = false;
-    self.live = false;
+    self.dl_done = add_capped(self.dl_done, self.dl_now.get(slot));
+    self.ul_done = add_capped(self.ul_done, self.ul_now.get(slot));
+    self.dl_total_done = add_capped(self.dl_total_done, self.dl_total.get(slot));
+    self.ul_total_done = add_capped(self.ul_total_done, self.ul_total.get(slot));
+    let _c = self.current.set(slot, false);
+    let _l = self.live.set(slot, false);
   }
 
   /// The last line, after all the transfers.
@@ -616,19 +648,23 @@ impl ParallelMeter {
     let mut all_ul_total = self.ul_total_done;
     let mut dl_known = true;
     let mut ul_known = true;
-    if self.current {
-      all_dl_now = add_capped(all_dl_now, self.dl_now);
-      all_ul_now = add_capped(all_ul_now, self.ul_now);
-      if self.dl_total == 0i64 {
-        dl_known = false;
-      } else {
-        all_dl_total = add_capped(all_dl_total, self.dl_total);
+    let mut k = 0;
+    while k < self.current.len() {
+      if self.current.get(k) {
+        all_dl_now = add_capped(all_dl_now, self.dl_now.get(k));
+        all_ul_now = add_capped(all_ul_now, self.ul_now.get(k));
+        if self.dl_total.get(k) == 0i64 {
+          dl_known = false;
+        } else {
+          all_dl_total = add_capped(all_dl_total, self.dl_total.get(k));
+        }
+        if self.ul_total.get(k) == 0i64 {
+          ul_known = false;
+        } else {
+          all_ul_total = add_capped(all_ul_total, self.ul_total.get(k));
+        }
       }
-      if self.ul_total == 0i64 {
-        ul_known = false;
-      } else {
-        all_ul_total = add_capped(all_ul_total, self.ul_total);
-      }
+      k = k + 1;
     }
     // The speed: the higher of download and upload, over the last 10 lines.
     let at = self.speed_index;
@@ -664,8 +700,8 @@ impl ParallelMeter {
       time_left = time_text((all_dl_total - all_dl_now) / speed);
     }
     let mut live = 0i64;
-    if self.live && !last {
-      live = 1i64;
+    if !last {
+      live = self.live_count();
     }
     out.push(13u8);
     append(&mut out, &padded_right(&meter_percent(dl_known, all_dl_now, all_dl_total), 3));

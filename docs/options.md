@@ -51,8 +51,11 @@ does not have).
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.
 - **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
-- **`-Z`:** curl's meter and exit code of `--parallel`, but securl runs the transfers one after
-  another. So `--parallel-max` changes nothing, and `--fail-early` stops before the next one.
+- **`-Z`:** the transfers run at the same time, each in a task of its own, with
+  `--parallel-max` and `--parallel-max-host`. They share the cookies, HSTS, TLS sessions and
+  the idle connections. Each opens its own connection at once, as with `--parallel-immediate`:
+  securl does not multiplex transfers on one HTTP/2 connection. `--libcurl`, `--rate`, an
+  upload from standard input, a trace file and `--doh-url` make them run one after another.
 - **`--speed-limit` and `--speed-time`:** curl's check, while securl reads. An upload that
   stops waits for `-m`.
 - **Progress meter and `-#`:** curl's meter and bar, also each second while no bytes come.

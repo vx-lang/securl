@@ -342,8 +342,11 @@ struct Config {
   // `write_linked_location` allows.
   styled_output : bool,
   vte_links : bool,
-  // `--parallel`, which securl runs one transfer after another.
+  // `--parallel`: the transfers run at the same time, at most `parallel_max` of them, and with
+  // `parallel_host` at most that many to one host.
   parallel : bool,
+  parallel_max : i32,
+  parallel_host : i32,
   // `--libcurl FILE`: write the C source of the transfers to FILE. A global option.
   has_libcurl : bool,
   libcurl : Vec<u8>,
@@ -597,6 +600,8 @@ pub fn default_config() -> Config {
     styled_output : true,
     vte_links : true,
     parallel : false,
+    parallel_max : 50,
+    parallel_host : 0,
     has_libcurl : false,
     libcurl : Vec<u8>::new(),
     tls_min : 0,
@@ -2805,8 +2810,11 @@ struct Globals {
   no_progress_meter : bool,
   progress_bar : bool,
   styled_output : bool,
-  // `--parallel`, which securl runs one transfer after another.
+  // `--parallel`: the transfers run at the same time, at most `parallel_max` of them, and with
+  // `parallel_host` at most that many to one host.
   parallel : bool,
+  parallel_max : i32,
+  parallel_host : i32,
   has_libcurl : bool,
   libcurl : Vec<u8>,
   // `--trace-ids` and `--trace-time`, or `ids`, `time` or `all` in `--trace-config`, which
@@ -2884,6 +2892,8 @@ pub fn new_arg_parser() -> ArgParser {
       progress_bar : false,
       styled_output : true,
       parallel : false,
+      parallel_max : 50,
+      parallel_host : 0,
       has_libcurl : false,
       libcurl : Vec<u8>::new(),
       trace_ids : false,
@@ -3131,8 +3141,8 @@ impl ArgParser {
       self.globals.fail_early = enable;
       return done();
     }
-    // `--parallel`: securl runs the transfers one after another, with curl's meter. The number
-    // of transfers at once and `--parallel-immediate` change nothing then.
+    // `--parallel`: the transfers run at the same time. `--parallel-immediate` changes nothing,
+    // as each transfer opens its own connections at once, as curl does with it.
     if id == OPT_PARALLEL {
       self.globals.parallel = enable;
       return done();
@@ -3141,7 +3151,23 @@ impl ArgParser {
       return done();
     }
     if id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST {
-      let _n = unsigned_arg(value, shown)?;
+      // As curl: at most 65535, and below 1 the default, 50 transfers or no limit by host.
+      let n = unsigned_arg(value, shown)?;
+      let mut limit = 65535;
+      if n <= 65535i64 {
+        limit = n as i32;
+      }
+      if id == OPT_PARALLEL_MAX {
+        if n < 1i64 {
+          limit = 50;
+        }
+        self.globals.parallel_max = limit;
+      } else {
+        if n < 1i64 {
+          limit = 0;
+        }
+        self.globals.parallel_host = limit;
+      }
       return done();
     }
     if id == OPT_RATE {
@@ -3533,6 +3559,8 @@ impl ArgParser {
       g.styled_output = self.globals.styled_output;
       g.progress_bar = self.globals.progress_bar;
       g.parallel = self.globals.parallel;
+      g.parallel_max = self.globals.parallel_max;
+      g.parallel_host = self.globals.parallel_host;
       g.has_libcurl = self.globals.has_libcurl;
       g.libcurl = clone_bytes(&self.globals.libcurl);
       g.trace_ids = self.globals.trace_ids;

@@ -36,7 +36,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 874 of 874 |
+| TLS, proxy and limit tests (`make test-tls`) | 884 of 884 |
 | HTTP/2 tests (`make test-h2`) | 71 of 71 |
 | HTTP/3 tests (`make test-h3`) | 78 of 78 |
 | Unit tests (`make unit`) | 23 of 23 |
@@ -60,13 +60,14 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 - **Cookies, HSTS and Alt-Svc:** libcurl's cookie engine, `-b`, `-c`, `--hsts` and
   `--alt-svc`.
 - **Globbing:** `{a,b}` and `[1-9]` in URLs, and `#1` in `-o`.
+- **Parallel transfers:** `-Z`, with `--parallel-max` and `--parallel-max-host`.
 
 [docs/options.md](docs/options.md) lists every option.
 
 ## Not done yet
 
 - `Upgrade: h2c`, and HTTP/2 or HTTP/3 through a proxy.
-- Transfers at the same time: `--parallel` runs them one after another.
+- Several transfers on one HTTP/2 connection with `--parallel`.
 - PKCS#12 certificates.
 
 ## Layout

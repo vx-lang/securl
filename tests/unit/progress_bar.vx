@@ -69,13 +69,13 @@ fn main() -> i32 {
   // The meter of `--parallel`: the head line, then a line for the counts. The columns of the
   // time and the speed depend on the clock, so the checks look at the start and the end.
   let mut meter = new_meter();
-  meter.start_try(0i64);
-  let first_lines = meter.counts(10i64, 0i64, 6i64, 6i64);
+  meter.start_try(0, 0i64);
+  let first_lines = meter.counts(0, 10i64, 0i64, 6i64, 6i64);
   assert(starts_with(&first_lines,
     "DL% UL%  Dled  Uled  Xfers  Live Total     Current  Left    Speed\n\r  0 100     0     6     1     1  "),
     "the head and the first line");
-  assert(meter.counts(10i64, 10i64, 6i64, 6i64).len() == 0, "at most a line each half second");
-  meter.done();
+  assert(meter.counts(0, 10i64, 10i64, 6i64, 6i64).len() == 0, "at most a line each half second");
+  meter.done(0);
   let last = meter.finish();
   assert(starts_with(&last, "\r100 100    10     6     1     0  "), "the last line");
   assert(ends_with(&last, "    \n"), "the last line ends with a newline");
@@ -84,15 +84,15 @@ fn main() -> i32 {
   // A transfer that `-C -` resumes over its tries: the kept bytes count, and each try adds a
   // transfer.
   let mut resumed_meter = new_meter();
-  resumed_meter.start_try(0i64);
-  let _a = resumed_meter.counts(26i64, 5i64, 0i64, 0i64);
-  resumed_meter.retry();
-  resumed_meter.start_try(5i64);
-  let _b = resumed_meter.counts(21i64, 6i64, 0i64, 0i64);
-  resumed_meter.retry();
-  resumed_meter.start_try(11i64);
-  let _c = resumed_meter.counts(15i64, 15i64, 0i64, 0i64);
-  resumed_meter.done();
+  resumed_meter.start_try(0, 0i64);
+  let _a = resumed_meter.counts(0, 26i64, 5i64, 0i64, 0i64);
+  resumed_meter.retry(0);
+  resumed_meter.start_try(0, 5i64);
+  let _b = resumed_meter.counts(0, 21i64, 6i64, 0i64, 0i64);
+  resumed_meter.retry(0);
+  resumed_meter.start_try(0, 11i64);
+  let _c = resumed_meter.counts(0, 15i64, 15i64, 0i64, 0i64);
+  resumed_meter.done(0);
   assert(starts_with(&resumed_meter.finish(), "\r100 --     26     0     3     0  "),
     "the kept bytes of the tries before");
 
@@ -103,18 +103,40 @@ fn main() -> i32 {
   assert(starts_with(&dled_of(209715200i64), "\r--  --   200M "), "200M");
   // No meter with `-s`.
   let mut silent = no_meter();
-  silent.start_try(0i64);
-  assert(silent.counts(10i64, 10i64, 0i64, 0i64).len() == 0 && silent.finish().len() == 0,
+  silent.start_try(0, 0i64);
+  assert(silent.counts(0, 10i64, 10i64, 0i64, 0i64).len() == 0 && silent.finish().len() == 0,
     "no meter");
+  // Two transfers at once, each in its slot: the line counts both as live, and sums them.
+  let mut two = new_meter();
+  two.start_try(0, 0i64);
+  two.start_try(1, 0i64);
+  let both = two.counts(1, 0i64, 7i64, 0i64, 0i64);
+  assert(find_text(&both, "    7     0     2     2"), "two transfers live");
+  two.done(0);
+  two.done(1);
+  assert(find_text(&two.finish(), "    7     0     2     0"), "both done");
   return 0;
+}
+
+/// Whether `text` holds `part`.
+fn find_text(text : &Vec<u8>, part : *const i8) -> bool {
+  let p = lit(part);
+  let mut i = 0;
+  while i + p.len() <= text.len() {
+    if same_bytes(&range_of(text, i, i + p.len()), &p) {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
 }
 
 /// The last line of a meter after a transfer of `bytes` of no known size.
 fn dled_of(bytes : i64) -> Vec<u8> {
   let mut m = new_meter();
-  m.start_try(0i64);
-  let _head = m.counts(0i64, 0i64, 0i64, 0i64);
-  let _more = m.counts(0i64, bytes, 0i64, 0i64);
+  m.start_try(0, 0i64);
+  let _head = m.counts(0, 0i64, 0i64, 0i64, 0i64);
+  let _more = m.counts(0, 0i64, bytes, 0i64, 0i64);
   // The transfer is still live: the size of the download is not known.
   return m.finish();
 }

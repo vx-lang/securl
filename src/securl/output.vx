@@ -68,9 +68,69 @@ struct Console {
   trace_started : bool,
   // `--trace-time`: each line of the trace starts with the local time.
   trace_time : bool,
+  // The slot of the transfer in the meter of `--parallel`: 0, or one for each transfer that
+  // runs at the same time as others.
+  meter_slot : i32,
+}
+
+/// What a transfer of `--parallel` needs to make its own console in its task: the screen that
+/// all of them share, the settings of `-v` and of the trace, and its slot in the meter.
+struct ConsoleSeed {
+  screen : Arc<Mutex<Screen>>,
+  data_notes : bool,
+  trace_ids : bool,
+  transfer_id : i64,
+  dump_type : i32,
+  trace_stdout : bool,
+  trace_started : bool,
+  trace_time : bool,
+  meter_slot : i32,
+}
+
+/// The console of a transfer of `--parallel`, in its task.
+pub fn console_of(seed : ConsoleSeed) -> Console {
+  return Console {
+    screen : seed.screen,
+    data_notes : seed.data_notes,
+    noted_data : false,
+    line_open : false,
+    tls : TlsTrace::new(),
+    tls_anchors : Vec<Vec<u8>>::new(),
+    anchors_loaded : Vec<Vec<u8>>::new(),
+    trace_ids : seed.trace_ids,
+    transfer_id : seed.transfer_id,
+    conn_id : -1i64,
+    dump_type : seed.dump_type,
+    trace_stdout : seed.trace_stdout,
+    trace_file : Option<File>::None(),
+    trace_started : seed.trace_started,
+    trace_time : seed.trace_time,
+    meter_slot : seed.meter_slot
+  };
 }
 
 impl Console {
+  /// The seed of the console of a transfer of `--parallel` in the slot `slot` of the meter. Its
+  /// numbers of `--trace-ids` start after `first`.
+  pub fn seed(self : &Console, slot : i32, first : i64) -> ConsoleSeed {
+    return ConsoleSeed {
+      screen : self.screen.clone(),
+      data_notes : self.data_notes,
+      trace_ids : self.trace_ids,
+      transfer_id : first,
+      dump_type : self.dump_type,
+      trace_stdout : self.trace_stdout,
+      trace_started : self.trace_started,
+      trace_time : self.trace_time,
+      meter_slot : slot
+    };
+  }
+
+  /// Whether a trace goes to a file of its own, which one console writes.
+  pub fn has_trace_file(self : &Console) -> bool {
+    return self.trace_file.is_some();
+  }
+
   /// Write all of `bytes` to standard output. False when the output is closed.
   pub fn to_stdout(self : &mut Console, bytes : &Vec<u8>) -> bool {
     let mut g = self.screen.get().lock();
@@ -560,7 +620,7 @@ impl Console {
     s.to_stderr_if_any(&line);
     let text = s.bar.download(total, now);
     s.to_stderr_if_any(&text);
-    s.meter_counts();
+    s.meter_counts(self.meter_slot);
   }
 
   /// The counts of the upload, as `progress_download`.
@@ -571,7 +631,7 @@ impl Console {
     s.to_stderr_if_any(&line);
     let text = s.bar.upload(total, now);
     s.to_stderr_if_any(&text);
-    s.meter_counts();
+    s.meter_counts(self.meter_slot);
   }
 
   /// Draw the progress meter `m` for the transfer of a URL that starts.
@@ -629,19 +689,19 @@ impl Console {
     let s = g.get();
     s.progress.start_try();
     s.bar.forget_counts();
-    s.meter.start_try(kept);
+    s.meter.start_try(self.meter_slot, kept);
   }
 
   /// The try failed, and the transfer goes again.
   pub fn meter_retry(self : &mut Console) -> void {
     let mut g = self.screen.get().lock();
-    g.get().meter.retry();
+    g.get().meter.retry(self.meter_slot);
   }
 
   /// The transfer ended.
   pub fn meter_done(self : &mut Console) -> void {
     let mut g = self.screen.get().lock();
-    g.get().meter.done();
+    g.get().meter.done(self.meter_slot);
   }
 
   /// The last line of the meter, after all the transfers.

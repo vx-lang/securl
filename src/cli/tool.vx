@@ -16,6 +16,7 @@ import std::net;
 import std::root;
 import std::string;
 import std::sync::arc;
+import std::sync::channel;
 import std::sync::mutex;
 import std::time;
 import std::vec;
@@ -177,7 +178,8 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     trace_stdout : false,
     trace_file : Option<File>::None(),
     trace_started : false,
-    trace_time : false
+    trace_time : false,
+    meter_slot : 0
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -1200,8 +1202,8 @@ groups : &Vec<Config>) -> i32 {
     }
   }
   let mut session = Session {
-    jar : new_jar(false),
-    hsts : new_hsts(),
+    jar : Arc<Mutex<CookieJar>>::new(Mutex<CookieJar>::new(new_jar(false))),
+    hsts : Arc<Mutex<Hsts>>::new(Mutex<Hsts>::new(new_hsts())),
     pool : new_pool(),
     tls_sessions : no_sessions(),
     transfers : 0,
@@ -1523,18 +1525,18 @@ cfg : &Config, session : &mut Session) -> i32 {
 
   // The cookie engine runs for this group when `-b` names a file or `-c` a jar. `main` reads
   // the files with its file right, and the transfers get the jar without that right.
-  session.jar.enabled = cfg.cookie_files.len() > 0 || cfg.has_cookie_jar;
+  let mut cookie_texts = Vec<Vec<u8>>::new();
   for name in cfg.cookie_files.iter() {
     match read_file(files, stdin, name) {
       Result<Vec<u8>, Failure>::Ok(text) => {
-        load_cookie_text(&mut session.jar, &text, cfg.junk_session_cookies);
+        cookie_texts.push(text);
       },
       Result<Vec<u8>, Failure>::Err(_f) => {
         // libcurl ignores a cookie file that it cannot read.
       }
     }
   }
-  start_jar(&mut session.jar);
+  load_jar(&session.jar, cfg, &cookie_texts);
 
   // The file of `--hsts`, which `main` reads and writes with its file right too. libcurl skips a
   // file that it cannot read.
@@ -1544,7 +1546,8 @@ cfg : &Config, session : &mut Session) -> i32 {
   if cfg.hsts.len() > 0 {
     match read_path(files, &cfg.hsts) {
       Result<Vec<u8>, Failure>::Ok(text) => {
-        hsts_too_long = !load_hsts_text(&mut session.hsts, &text);
+        let mut hsts_guard = session.hsts.get().lock();
+        hsts_too_long = !load_hsts_text(hsts_guard.get(), &text);
       },
       Result<Vec<u8>, Failure>::Err(_f) => {}
     }
@@ -1635,7 +1638,7 @@ cfg : &Config, session : &mut Session) -> i32 {
           }
           let code = run_all(network, files, stdin, console, &settings, cfg, &headers,
             &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);
-          save_jar(console, files, cfg, &mut session.jar);
+          save_jar(console, files, cfg, &session.jar);
           save_hsts(files, cfg, &session.hsts);
           return code;
         },
@@ -1703,11 +1706,12 @@ fn may_use_https_proxy(cfg : &Config) -> bool {
 
 /// Write the cookies to the jar file of `-c`, or to standard output for `-`. libcurl only notes
 /// a jar that it cannot write.
-fn save_jar(console : &mut Console, files : &Files, cfg : &Config, jar : &mut CookieJar) -> void {
+fn save_jar(console : &mut Console, files : &Files, cfg : &Config, shared : &Arc<Mutex<CookieJar>>)
+-> void {
   if !cfg.has_cookie_jar {
     return;
   }
-  let text = jar_text(jar);
+  let text = shared_jar_text(shared);
   if eq_lit(&cfg.cookie_jar, "-") {
     let _ok = console.to_stdout(&text);
     return;
@@ -1723,12 +1727,37 @@ fn save_jar(console : &mut Console, files : &Files, cfg : &Config, jar : &mut Co
   }
 }
 
+/// The text of the cookie file of the shared jar.
+fn shared_jar_text(shared : &Arc<Mutex<CookieJar>>) -> Vec<u8> {
+  let mut g = shared.get().lock();
+  return jar_text(g.get());
+}
+
+/// The text of the HSTS file of the shared cache.
+fn shared_hsts_text(shared : &Arc<Mutex<Hsts>>) -> Vec<u8> {
+  let mut g = shared.get().lock();
+  return hsts_text(g.get());
+}
+
+/// Start the cookie engine of a group: on when `-b` names a file or `-c` a jar, with the
+/// cookies of the files that `main` read.
+fn load_jar(shared : &Arc<Mutex<CookieJar>>, cfg : &Config, texts : &Vec<Vec<u8>>) -> void {
+  let mut g = shared.get().lock();
+  let jar = g.get();
+  jar.enabled = cfg.cookie_files.len() > 0 || cfg.has_cookie_jar;
+  for text in texts.iter() {
+    load_cookie_text(jar, text, cfg.junk_session_cookies);
+  }
+  start_jar(jar);
+}
+
 /// Write the HSTS cache to the file of `--hsts`. libcurl says nothing when it cannot.
-fn save_hsts(files : &Files, cfg : &Config, hsts : &Hsts) -> void {
+fn save_hsts(files : &Files, cfg : &Config, shared : &Arc<Mutex<Hsts>>) -> void {
   if cfg.hsts.len() == 0 {
     return;
   }
-  let _written = append_to_file(files, &cfg.hsts, false, &hsts_text(hsts));
+  let text = shared_hsts_text(shared);
+  let _written = append_to_file(files, &cfg.hsts, false, &text);
 }
 
 /// Start the alt-svc cache of a transfer of `url`, as libcurl does when curl sets
@@ -1783,6 +1812,10 @@ fn run_all(network : &Network, files : &Files, stdin : &mut Stdin, console : &mu
 tls : &TlsSettings, cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>,
 query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>,
 session : &mut Session, fail_first : bool) -> i32 {
+  if runs_parallel(console, cfg, session) {
+    return run_parallel(network, files, console, tls, cfg, headers, request_body, query,
+      other_kind, form_boundary, forms, session, fail_first);
+  }
   // As curl's `create_transfer`: for each URL node, each upload file of its `-T` glob, and for
   // each of those, each URL of its URL glob, the last glob changing fastest.
   let mut exit_code = 0;
@@ -1857,9 +1890,14 @@ session : &mut Session, fail_first : bool) -> i32 {
           }
         }
         url_round = url_round + 1;
-        let step = run_url(network, files, stdin, console, tls, cfg, headers, request_body,
+        let mut stdin_body = Vec<u8>::new();
+        if uploads && !cfg.head && is_stdin_upload(&upload_name) {
+          stdin_body = read_stdin(stdin);
+        }
+        let out_glob = glob_output(&node.out, &url_glob, uploads, &up_glob);
+        let step = run_url(network, files, &stdin_body, console, tls, cfg, headers, request_body,
           query, other_kind, form_boundary, forms, session, first && fail_first, first, node,
-          &url_text, uploads, &upload_name, &url_glob, &up_glob);
+          &url_text, uploads, &upload_name, &out_glob);
         first = false;
         if step.code != 0 || !cfg.parallel {
           exit_code = step.code;
@@ -1872,6 +1910,328 @@ session : &mut Session, fail_first : bool) -> i32 {
     }
   }
   return exit_code;
+}
+
+/// Whether the transfers of `cfg` run at the same time: `--parallel` with more than one at
+/// once. A run that writes C source with `--libcurl`, waits with `--rate`, uploads standard
+/// input, traces to a file, or looks names up with `--doh-url` runs them one after another.
+fn runs_parallel(console : &Console, cfg : &Config, session : &Session) -> bool {
+  return cfg.parallel && cfg.parallel_max > 1 && !session.writes_source && cfg.rate_ms == 0i64
+    && !uploads_stdin(cfg) && !console.has_trace_file() && !session.looked_up.uses_doh();
+}
+
+/// One transfer of `--parallel`: the URL node of `cfg` that it is for, its URL, its upload
+/// file, the name of its output after the globs, and the host and port that
+/// `--parallel-max-host` counts.
+struct ParallelJob {
+  node : i32,
+  url : Vec<u8>,
+  uploads : bool,
+  upload_name : Vec<u8>,
+  out_glob : Result<Vec<u8>, GlobError>,
+  host : Vec<u8>,
+}
+
+/// How a transfer of `--parallel` ended.
+struct ParallelDone {
+  index : i32,
+  code : i32,
+  stop : bool,
+  left : SessionLeft,
+}
+
+/// The host and port of the URL `text`, in lower case, or empty when it does not parse.
+fn host_key(text : &Vec<u8>, cfg : &Config) -> Vec<u8> {
+  let mut full = clone_bytes(text);
+  if find_seq(text, &lit("://"), 0) < 0 {
+    full = lit_then("http://", text);
+  }
+  match parse_url(&full, cfg.path_as_is) {
+    Result<Url, Failure>::Ok(u) => {
+      let mut key = to_lower(&u.host);
+      push_lit(&mut key, ":");
+      push_i64(&mut key, u.port as i64);
+      return key;
+    },
+    Result<Url, Failure>::Err(_f) => {
+      return Vec<u8>::new();
+    }
+  }
+}
+
+/// The transfers of the URL nodes of `cfg`, as `run_all` makes them: for each node, each
+/// upload file of its `-T` glob, and for each of those, each URL of its URL glob. A glob that
+/// does not parse fails with curl's message.
+fn parallel_jobs(console : &mut Console, cfg : &Config) -> Result<Vec<ParallelJob>, i32> {
+  let mut jobs = Vec<ParallelJob>::new();
+  let mut index = 0;
+  for node in cfg.nodes.iter() {
+    if !node.has_url {
+      return Result<Vec<ParallelJob>, i32>::Ok(jobs);
+    }
+    let uploads = node.has_upload && node.upload.len() > 0;
+    let mut up_glob = no_glob();
+    if uploads && !cfg.globoff {
+      match parse_glob(&node.upload) {
+        Result<Glob, GlobError>::Ok(g) => {
+          up_glob = g;
+        },
+        Result<Glob, GlobError>::Err(e) => {
+          let f = glob_failure(&e, &node.upload);
+          report(console, cfg, &f);
+          return Result<Vec<ParallelJob>, i32>::Err(f.code);
+        }
+      }
+    }
+    let mut up_round = 0;
+    loop {
+      let mut upload_name = Vec<u8>::new();
+      if up_glob.literal {
+        if up_round > 0 {
+          break;
+        }
+        upload_name = clone_bytes(&node.upload);
+      } else {
+        match up_glob.next_text() {
+          Option<Vec<u8>>::Some(t) => {
+            upload_name = t;
+          },
+          Option<Vec<u8>>::None() => {
+            break;
+          }
+        }
+      }
+      up_round = up_round + 1;
+      let mut url_glob = no_glob();
+      if !cfg.globoff && !node.noglob {
+        match parse_glob(&node.url) {
+          Result<Glob, GlobError>::Ok(g) => {
+            url_glob = g;
+          },
+          Result<Glob, GlobError>::Err(e) => {
+            let f = glob_failure(&e, &node.url);
+            report(console, cfg, &f);
+            return Result<Vec<ParallelJob>, i32>::Err(f.code);
+          }
+        }
+      }
+      let mut url_round = 0;
+      loop {
+        let mut url_text = Vec<u8>::new();
+        if url_glob.literal {
+          if url_round > 0 {
+            break;
+          }
+          url_text = clone_bytes(&node.url);
+        } else {
+          match url_glob.next_text() {
+            Option<Vec<u8>>::Some(t) => {
+              url_text = t;
+            },
+            Option<Vec<u8>>::None() => {
+              break;
+            }
+          }
+        }
+        url_round = url_round + 1;
+        let host = host_key(&url_text, cfg);
+        jobs.push(ParallelJob {
+          node : index,
+          url : url_text,
+          uploads : uploads,
+          upload_name : clone_bytes(&upload_name),
+          out_glob : glob_output(&node.out, &url_glob, uploads, &up_glob),
+          host : host
+        });
+      }
+    }
+    index = index + 1;
+  }
+  return Result<Vec<ParallelJob>, i32>::Ok(jobs);
+}
+
+/// What a task of `--parallel` gets for its transfer: the job and its number, whether it is the
+/// first, the kind of request, the seeds of its console and its session, and where it sends
+/// how it ended.
+struct ParallelInput {
+  job : ParallelJob,
+  index : i32,
+  first : bool,
+  other_kind : i32,
+  console_seed : ConsoleSeed,
+  session_seed : SessionSeed,
+  done : Sender<ParallelDone>,
+}
+
+/// Put `input` on the list that the tasks of `--parallel` take their inputs from.
+fn put_input(inputs : &Mutex<Vec<ParallelInput>>, input : ParallelInput) -> void {
+  let mut g = inputs.lock();
+  g.get().push(input);
+}
+
+/// Take an input from the list. Each task takes one, and each one was put there before the
+/// task started, so the list is never empty then. Which one a task takes does not matter.
+fn take_input(inputs : &Mutex<Vec<ParallelInput>>) -> Option<ParallelInput> {
+  let mut g = inputs.lock();
+  return g.get().pop();
+}
+
+/// One transfer of `--parallel`, in a task of its own, with a console and a session of its
+/// own on what the run shares. Its input comes from `inputs`: the task copies only references
+/// at its `spawn`, as vxc at 6c2d5b1 makes the copy of some structs too small, and a moved
+/// `Receiver` arrives closed.
+fn parallel_task(network : &Network, files : &Files, tls : &TlsSettings, cfg : &Config,
+headers : &Vec<Vec<u8>>, request_body : &Vec<u8>, query : &Vec<u8>, form_boundary : &Vec<u8>,
+forms : &Vec<FormPart>, inputs : &Mutex<Vec<ParallelInput>>) -> void {
+  match take_input(inputs) {
+    Option<ParallelInput>::Some(given) => {
+      let x = given;
+      let mut console = console_of(x.console_seed);
+      let mut session = session_of(x.session_seed);
+      let node = cfg.nodes.get_ref(x.job.node);
+      let no_stdin = Vec<u8>::new();
+      let step = run_url(network, files, &no_stdin, &mut console, tls, cfg, headers,
+        request_body, query, x.other_kind, form_boundary, forms, &mut session, x.first,
+        x.index == 0, node, &x.job.url, x.job.uploads, &x.job.upload_name, &x.job.out_glob);
+      let _sent = x.done.send(ParallelDone {
+        index : x.index,
+        code : step.code,
+        stop : step.stop,
+        left : session.leave()
+      });
+    },
+    Option<ParallelInput>::None() => {}
+  }
+}
+
+/// How many of the transfers that run go to `host`.
+fn running_to(hosts : &Vec<Vec<u8>>, running : &Vec<bool>, host : &Vec<u8>) -> i32 {
+  let mut n = 0;
+  let mut i = 0;
+  while i < hosts.len() {
+    if running.get(i) && same_bytes(hosts.get_ref(i), host) {
+      n = n + 1;
+    }
+    i = i + 1;
+  }
+  return n;
+}
+
+/// `--parallel`: run the transfers of `cfg` at the same time, as curl's `parallel_transfers`
+/// does: at most `--parallel-max` at once, and with `--parallel-max-host` at most that many to
+/// one host. Each one starts in its turn, as soon as there is room for it. The exit code is
+/// the one of the last transfer that failed. `--fail-early` stops the others when one fails.
+fn run_parallel(network : &Network, files : &Files, console : &mut Console, tls : &TlsSettings,
+cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>, query : &Vec<u8>,
+other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>, session : &mut Session,
+fail_first : bool) -> i32 {
+  let mut jobs = Vec<ParallelJob>::new();
+  match parallel_jobs(console, cfg) {
+    Result<Vec<ParallelJob>, i32>::Ok(j) => {
+      jobs = j;
+    },
+    Result<Vec<ParallelJob>, i32>::Err(code) => {
+      return code;
+    }
+  }
+  let count = jobs.len();
+  let mut hosts = Vec<Vec<u8>>::new();
+  let mut running = Vec<bool>::new();
+  for job in jobs.iter() {
+    hosts.push(clone_bytes(&job.host));
+    running.push(false);
+  }
+  let (tx, rx) = channel<ParallelDone>(count as i64 + 1i64);
+  let inputs = Mutex<Vec<ParallelInput>>::new(Vec<ParallelInput>::new());
+  let mut started = Vec<bool>::new();
+  let mut k = 0;
+  while k < count {
+    started.push(false);
+    k = k + 1;
+  }
+  let mut live = 0;
+  let mut ended = 0;
+  let mut exit_code = 0;
+  // The jobs go into the tasks in their order. A job that waits for its host lets the ones
+  // after it start, as libcurl's limit of connections by host does.
+  // Each way out of the block is a `return`, which stops the transfers that still run.
+  tasks {
+    while ended < count {
+      let mut i = 0;
+      while i < count && live < cfg.parallel_max {
+        if !started.get(i) && (cfg.parallel_host == 0
+           || running_to(&hosts, &running, hosts.get_ref(i)) < cfg.parallel_host) {
+          let _s = started.set(i, true);
+          let _r = running.set(i, true);
+          live = live + 1;
+          let job = copy_job(jobs.get_ref(i));
+          let console_seed = console.seed(i, (i as i64) - 1i64);
+          let session_seed = session.seed();
+          let done = tx.clone();
+          put_input(&inputs, ParallelInput {
+            job : job,
+            index : i,
+            first : fail_first && i == 0,
+            other_kind : other_kind,
+            console_seed : console_seed,
+            session_seed : session_seed,
+            done : done
+          });
+          spawn {
+            parallel_task(network, files, tls, cfg, headers, request_body, query, form_boundary,
+              forms, &inputs)
+          };
+        }
+        i = i + 1;
+      }
+      match rx.recv() {
+        Result<ParallelDone, RecvError>::Ok(d) => {
+          live = live - 1;
+          ended = ended + 1;
+          let _r = running.set(d.index, false);
+          session.absorb(d.left);
+          // libcurl writes the alt-svc cache of a transfer when it closes the transfer.
+          save_alt_svc(files, &session.alt_svc);
+          if d.code != 0 {
+            exit_code = d.code;
+          }
+          // `--fail-early`: the first transfer that fails ends the run.
+          if d.stop || (cfg.fail_early && d.code != 0) {
+            return exit_code;
+          }
+        },
+        Result<ParallelDone, RecvError>::Err(_e) => {
+          return exit_code;
+        }
+      }
+    }
+  };
+  return exit_code;
+}
+
+/// A copy of the job `job`, for its task.
+fn copy_job(job : &ParallelJob) -> ParallelJob {
+  let mut out_glob = Result<Vec<u8>, GlobError>::Ok(Vec<u8>::new());
+  match &job.out_glob {
+    Result<Vec<u8>, GlobError>::Ok(name) => {
+      out_glob = Result<Vec<u8>, GlobError>::Ok(clone_bytes(name));
+    },
+    Result<Vec<u8>, GlobError>::Err(e) => {
+      out_glob = Result<Vec<u8>, GlobError>::Err(GlobError {
+        code : e.code,
+        message : clone_bytes(&e.message),
+        pos : e.pos
+      });
+    }
+  }
+  return ParallelJob {
+    node : job.node,
+    url : clone_bytes(&job.url),
+    uploads : job.uploads,
+    upload_name : clone_bytes(&job.upload_name),
+    out_glob : out_glob,
+    host : clone_bytes(&job.host)
+  };
 }
 
 /// `--rate`: wait until the time of the rate has gone since the start of the last transfer, as
@@ -1989,11 +2349,11 @@ struct UrlStep {
 /// The transfer of `url` for the node `node`, which uploads `upload_name` when `uploads`, with
 /// its retries and its `-w` output. `url_glob` and `up_glob` are the globs of the URL and of
 /// the upload now, for the `#1` and `#<name>` of `-o`.
-fn run_url(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
+fn run_url(network : &Network, files : &Files, stdin_body : &Vec<u8>, console : &mut Console,
 tls : &TlsSettings, cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>,
 query : &Vec<u8>, other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>,
 session : &mut Session, fail_first : bool, group_first : bool, node : &UrlNode, url : &Vec<u8>,
-uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> UrlStep {
+uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) -> UrlStep {
   // As curl's `setup_etag_files`: the ETag of `--etag-compare` goes as an `If-None-Match`
   // header after the `-H` headers, and the file of `--etag-save` must open, or the transfer
   // and the rest of its group do not happen.
@@ -2037,12 +2397,12 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   let mut out_name = clone_bytes(&node.out);
   if node.has_out && !node.remote && node.out.len() > 0 && !eq_lit(&node.out, "-")
      && !cfg.globoff {
-    match glob_output(&node.out, url_glob, uploads, up_glob) {
+    match out_glob {
       Result<Vec<u8>, GlobError>::Ok(name) => {
-        out_name = name;
+        out_name = clone_bytes(name);
       },
       Result<Vec<u8>, GlobError>::Err(e) => {
-        let f = glob_failure(&e, &node.out);
+        let f = glob_failure(e, &node.out);
         report(console, cfg, &f);
         return UrlStep {
           code : f.code,
@@ -2135,7 +2495,12 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     if from_stdin {
       source = lit("-");
     }
-    match read_file(files, stdin, &source) {
+    // The caller read standard input, before the transfer, when it is the upload.
+    let mut read = Result<Vec<u8>, Failure>::Ok(clone_bytes(stdin_body));
+    if !from_stdin {
+      read = read_path(files, &source);
+    }
+    match read {
       Result<Vec<u8>, Failure>::Ok(bytes) => {
         upload_body = bytes;
       },

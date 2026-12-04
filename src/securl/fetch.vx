@@ -7,7 +7,9 @@ import core::result;
 import core::time;
 import std::fs;
 import std::net;
+import std::sync::arc;
 import std::sync::channel;
+import std::sync::mutex;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -190,8 +192,10 @@ struct TlsSettings {
 /// What the transfers of a run share: the cookies, the HSTS cache, and the connections that
 /// stay open for a later transfer.
 struct Session {
-  jar : CookieJar,
-  hsts : Hsts,
+  // The cookies and the HSTS cache, which the transfers of `--parallel` share, as curl's tool
+  // shares them: each use takes the lock for its own time only.
+  jar : Arc<Mutex<CookieJar>>,
+  hsts : Arc<Mutex<Hsts>>,
   pool : Pool,
   // The TLS sessions that a later connection to the same server resumes.
   tls_sessions : TlsSessions,
@@ -210,6 +214,96 @@ struct Session {
   // `--alt-svc`: the alt-svc cache of the transfer that runs. As in curl's tool, each transfer
   // has its own, which `main` reads from the file and writes back.
   alt_svc : AltSvc,
+}
+
+/// What a transfer of `--parallel` needs to make its own session in its task: what the
+/// transfers of the run share (the cookies, the HSTS cache, the connections and the TLS
+/// sessions), and a copy of the names looked up so far.
+struct SessionSeed {
+  jar : Arc<Mutex<CookieJar>>,
+  hsts : Arc<Mutex<Hsts>>,
+  pool : Pool,
+  tls_sessions : TlsSessions,
+  looked_up : Vec<Vec<u8>>,
+}
+
+impl Session {
+  /// The seed of the session of a transfer of `--parallel`. A run with `--doh-url` or
+  /// `--libcurl` runs its transfers one after another, so the seed has neither.
+  pub fn seed(self : &Session) -> SessionSeed {
+    let mut keys = Vec<Vec<u8>>::new();
+    for k in self.looked_up.keys.iter() {
+      keys.push(clone_bytes(k));
+    }
+    return SessionSeed {
+      jar : self.jar.clone(),
+      hsts : self.hsts.clone(),
+      pool : self.pool.share(),
+      tls_sessions : self.tls_sessions.share(),
+      looked_up : keys
+    };
+  }
+
+  /// What the session of a transfer of `--parallel` leaves for the run when it ends.
+  pub fn leave(self : Session) -> SessionLeft {
+    let mut keys = Vec<Vec<u8>>::new();
+    for k in self.looked_up.keys.iter() {
+      keys.push(clone_bytes(k));
+    }
+    return SessionLeft {
+      transfers : self.transfers,
+      ran_any : self.ran_any,
+      looked_up : keys,
+      alt_svc : self.alt_svc
+    };
+  }
+
+  /// Take what a transfer of `--parallel` that ended left: its count, the names that it looked
+  /// up, and its alt-svc cache, the last of which `main` writes.
+  pub fn absorb(self : &mut Session, left : SessionLeft) -> void {
+    let done = left;
+    self.transfers = self.transfers + done.transfers;
+    self.ran_any = self.ran_any || done.ran_any;
+    for k in done.looked_up.iter() {
+      let mut known = false;
+      for mine in self.looked_up.keys.iter() {
+        if same_bytes(mine, k) {
+          known = true;
+        }
+      }
+      if !known {
+        self.looked_up.keys.push(clone_bytes(k));
+      }
+    }
+    self.alt_svc = done.alt_svc;
+  }
+}
+
+/// What the session of a transfer of `--parallel` leaves for the run.
+struct SessionLeft {
+  transfers : i32,
+  ran_any : bool,
+  looked_up : Vec<Vec<u8>>,
+  alt_svc : AltSvc,
+}
+
+/// The session of a transfer of `--parallel`, in its task.
+pub fn session_of(seed : SessionSeed) -> Session {
+  let mut looked_up = new_lookups();
+  looked_up.keys = seed.looked_up;
+  return Session {
+    jar : seed.jar,
+    hsts : seed.hsts,
+    pool : seed.pool,
+    tls_sessions : seed.tls_sessions,
+    transfers : 0,
+    ran_any : false,
+    last_start : Instant::now(),
+    writes_source : false,
+    source : new_source(),
+    looked_up : looked_up,
+    alt_svc : new_alt_svc()
+  };
 }
 
 /// Where the bytes of one transfer go.
@@ -1744,7 +1838,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let cookie_path = path_of(&req_path);
   let secure_context = secure || (!proxy.used && (eq_lit_nocase(&cookie_host, "localhost")
     || eq_lit(&cookie_host, "127.0.0.1") || eq_lit(&cookie_host, "::1")));
-  let cookies = cookie_header(&session.jar, &cookie_host, &cookie_path, secure_context);
+  let cookies = jar_header(&session.jar, &cookie_host, &cookie_path, secure_context);
   let sends_body_now = sends_body && !probe;
   let mut body_length = -1i64;
   if sends_body {
@@ -1883,9 +1977,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // libcurl's notes about the cookies and the HSTS header of a head come before their lines.
   let mut notes = head_notes_of(&head);
   // Skip each informational response, such as `100 Continue`. With `-i`, curl shows it.
-  let mut set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
+  let mut set_cookies = take_cookies(&session.jar, &head, &cookie_host, &cookie_path,
     secure_context, 0, &mut notes);
-  take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
+  take_hsts(&session.hsts, &head, u, secure, &mut notes);
   take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, c.is_quic(), &mut notes);
   // The bytes of the heads of this request, for libcurl's limit of all of them.
   let mut request_heads = head.raw.len() as i64;
@@ -1902,9 +1996,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
     request_heads = request_heads + (head.raw.len() as i64);
     notes = head_notes_of(&head);
-    set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
+    set_cookies = take_cookies(&session.jar, &head, &cookie_host, &cookie_path,
       secure_context, set_cookies, &mut notes);
-    take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
+    take_hsts(&session.hsts, &head, u, secure, &mut notes);
     take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, c.is_quic(), &mut notes);
   }
   if head.error_code != 0 {
@@ -2433,7 +2527,20 @@ fn path_of(target : &Vec<u8>) -> Vec<u8> {
 /// Each header goes as libcurl gives it to its cookie engine: from the first byte after the
 /// colon and its blanks, with its line end. libcurl's lines of `-v` about the cookies go to
 /// `notes`.
-fn take_cookies(jar : &mut CookieJar, head : &ResponseHead, host : &Vec<u8>, path : &Vec<u8>,
+/// The Cookie header of a request to `host` and `path` from the shared jar.
+fn jar_header(shared : &Arc<Mutex<CookieJar>>, host : &Vec<u8>, path : &Vec<u8>, secure : bool)
+-> Vec<u8> {
+  let mut g = shared.get().lock();
+  return cookie_header(g.get(), host, path, secure);
+}
+
+fn take_cookies(shared : &Arc<Mutex<CookieJar>>, head : &ResponseHead, host : &Vec<u8>,
+path : &Vec<u8>, secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
+  let mut g = shared.get().lock();
+  return take_cookies_in(g.get(), head, host, path, secure, count, notes);
+}
+
+fn take_cookies_in(jar : &mut CookieJar, head : &ResponseHead, host : &Vec<u8>, path : &Vec<u8>,
 secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
   let mut n = count;
   if !jar.enabled {
@@ -2467,7 +2574,13 @@ secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
 /// Give each `Strict-Transport-Security` header of `head` to the HSTS cache, when the response
 /// came over HTTPS. libcurl skips a header that it cannot read, and says so with `-v`, in
 /// `notes`.
-fn take_hsts(hsts : &mut Hsts, head : &ResponseHead, u : &Url, secure : bool,
+fn take_hsts(shared : &Arc<Mutex<Hsts>>, head : &ResponseHead, u : &Url, secure : bool,
+notes : &mut HeadNotes) -> void {
+  let mut g = shared.get().lock();
+  take_hsts_in(g.get(), head, u, secure, notes);
+}
+
+fn take_hsts_in(hsts : &mut Hsts, head : &ResponseHead, u : &Url, secure : bool,
 notes : &mut HeadNotes) -> void {
   if !secure {
     return;
@@ -2682,7 +2795,13 @@ fn limit_encodings(head : &mut ResponseHead) -> void {
 
 /// `u` over HTTPS when the HSTS cache says that its host must be reached that way, as
 /// libcurl's `hsts_upgrade`. A port that the URL gives stays.
-fn hsts_upgrade(console : &mut Console, cfg : &Config, hsts : &mut Hsts, u : Url) -> Url {
+fn hsts_upgrade(console : &mut Console, cfg : &Config, shared : &Arc<Mutex<Hsts>>, u : Url)
+-> Url {
+  let mut g = shared.get().lock();
+  return hsts_upgrade_in(console, cfg, g.get(), u);
+}
+
+fn hsts_upgrade_in(console : &mut Console, cfg : &Config, hsts : &mut Hsts, u : Url) -> Url {
   if !eq_lit(&u.scheme, "http") || !hsts_applies(hsts, &u.host) {
     return u;
   }
@@ -5498,7 +5617,7 @@ info : &mut TransferInfo,
 opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   let parsed = parse_url(url_text, cfg.path_as_is)?;
   let given_scheme = clone_bytes(&parsed.scheme);
-  let first = hsts_upgrade(console, cfg, &mut session.hsts, parsed);
+  let first = hsts_upgrade(console, cfg, &session.hsts, parsed);
   // The URL of the transfer as libcurl keeps it, for its line when it asks again for the same
   // URL: as given, the HSTS form of it, or the target of the last redirect.
   let mut again_text = clone_bytes(url_text);
@@ -5665,7 +5784,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       referer = url_text_without_login(&u);
     }
     let next_scheme = clone_bytes(&next.scheme);
-    u = hsts_upgrade(console, cfg, &mut session.hsts, next);
+    u = hsts_upgrade(console, cfg, &session.hsts, next);
     again_text = clone_bytes(&next_text);
     if !same_bytes(&next_scheme, &u.scheme) {
       again_text = url_text(&u);
