@@ -15,6 +15,7 @@ import sys::socket;
 import sys::text;
 import sys::tls;
 import securl::address;
+import securl::altsvc;
 import securl::auth;
 import securl::bytes;
 import securl::conn;
@@ -204,6 +205,9 @@ struct Session {
   // The names, with their ports, that the run looked up, for curl's line about its DNS cache,
   // and how `--doh-url` looks them up.
   looked_up : Lookups,
+  // `--alt-svc`: the alt-svc cache of the transfer that runs. As in curl's tool, each transfer
+  // has its own, which `main` reads from the file and writes back.
+  alt_svc : AltSvc,
 }
 
 /// Where the bytes of one transfer go.
@@ -434,11 +438,11 @@ fn port_matches(field : &Vec<u8>, port : i32) -> bool {
   }
 }
 
-/// The address to connect to for `u`, after `--connect-to` and `--resolve`. A rule with a
-/// port that is not a number is an error, as in curl.
-fn connect_address(network : &Network, cfg : &Config, u : &Url, lookups : &mut Lookups,
-deadline : Instant) -> Result<Vec<u8>, Failure> {
-  let target = connect_target(cfg, u)?;
+/// The address to connect to for `u`, after Alt-Svc or `--connect-to`, and `--resolve`. A rule
+/// with a port that is not a number is an error, as in curl.
+fn connect_address(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy,
+lookups : &mut Lookups, deadline : Instant) -> Result<Vec<u8>, Failure> {
+  let target = route_target(cfg, u, proxy)?;
   let host = resolve_rule(cfg, &target.host, target.port)?;
   return Result<Vec<u8>, Failure>::Ok(address_of(&family_host(network, cfg, &host, target.port,
     false, lookups, deadline)?, target.port));
@@ -527,6 +531,36 @@ fn connect_target(cfg : &Config, u : &Url) -> Result<Target, Failure> {
     host : host,
     port : port
   });
+}
+
+/// Whether a `--connect-to` rule sends a request for `u` somewhere, as libcurl's
+/// `parse_connect_to_string` finds one: then Alt-Svc does not apply.
+fn connect_to_matches(cfg : &Config, u : &Url) -> bool {
+  for rule in cfg.connect_to.iter() {
+    let f = colon_fields(rule);
+    if f.len() == 4 {
+      let mut from = clone_bytes(f.get_ref(0));
+      if from.len() > 1 && from.get(0) == 91u8 && from.get(from.len() - 1) == 93u8 {
+        from = range_of(&from, 1, from.len() - 1);
+      }
+      if (from.len() == 0 || eq_nocase(&from, &u.host)) && port_matches(f.get_ref(1), u.port) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// The host and port to connect to for `u`: where Alt-Svc sends the request, or else what
+/// `--connect-to` gives.
+fn route_target(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Target, Failure> {
+  if proxy.alt_used {
+    return Result<Target, Failure>::Ok(Target {
+      host : clone_bytes(&proxy.alt_host),
+      port : proxy.alt_port
+    });
+  }
+  return connect_target(cfg, u);
 }
 
 /// The address that `--resolve HOST:PORT:ADDRESS[,ADDRESS]` gives for `name` and `port`, or
@@ -853,7 +887,7 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
       Result<Conn, Failure>::Ok(c) => {
         let mut conn = c;
         let _t = conn.start_tls(&setup.tls, &u.host, u.ipv6 || parse_ipv4(&u.host).is_some(),
-          true, &TlsTrace::none(), &Vec<u8>::new(), false)?;
+          OFFER_H2_HTTP1, &TlsTrace::none(), &Vec<u8>::new(), false)?;
         return Result<Conn, Failure>::Ok(conn);
       },
       Result<Conn, Failure>::Err(f) => {
@@ -988,7 +1022,7 @@ fn doh_read_exactly(c : &mut Conn, n : i32, body : &mut Vec<u8>) -> Result<i32, 
 fn socks_request(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy,
 console : &mut Console, looked_up : &mut Lookups, deadline : Instant)
 -> Result<SocksRequest, Failure> {
-  return socks_request_to(network, cfg, connect_target(cfg, u)?, proxy.kind, &proxy.url,
+  return socks_request_to(network, cfg, route_target(cfg, u, proxy)?, proxy.kind, &proxy.url,
     &proxy.credential, console, looked_up, deadline);
 }
 
@@ -1575,7 +1609,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if has_referer {
     info.referer = clone_bytes(referer);
   }
-  let proxy = proxy_for(console, cfg, u)?;
+  let mut proxy = proxy_for(console, cfg, u)?;
+  if secure {
+    alt_route(console, cfg, u, &mut proxy, &mut session.alt_svc);
+  }
   let sends_body = req_kind == REQ_POST || req_kind == REQ_PUT;
   // As libcurl's `http_req_set_TE`: a `-H Transfer-Encoding` header decides whether the body
   // goes in chunks, even an empty one, and else an upload from standard input, whose length
@@ -1692,7 +1729,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     unknown_length : unknown_length && sends_body_now,
     held_body : false,
     stopped_body : false,
-    body_sent : 0i64
+    body_sent : 0i64,
+    alt_used : alt_used_of(&proxy)
   };
 
   // `--unix-socket` needs no address: `--connect-to` and `--resolve` do not apply to it.
@@ -1708,9 +1746,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     address = address_of(&family_host(network, cfg, &proxy_host, proxy.url.port, true,
       &mut session.looked_up, deadline)?, proxy.url.port);
   } else if !cfg.has_unix_socket {
-    address = connect_address(network, cfg, u, &mut session.looked_up, deadline)?;
+    address = connect_address(network, cfg, u, &proxy, &mut session.looked_up, deadline)?;
   }
-  let via = via_target(cfg, u)?;
+  let via = via_target(cfg, u, &proxy)?;
   let key = conn_key(cfg, u, &proxy, tunnel, &via, same_host);
   info.expected_size = -1i64;
   let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host,
@@ -1783,6 +1821,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let mut set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
     secure_context, 0, &mut notes);
   take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
+  take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, &mut notes);
   // The bytes of the heads of this request, for libcurl's limit of all of them.
   let mut request_heads = head.raw.len() as i64;
   while head.error_code == 0 && head.status >= 100 && head.status < 200 && head.status != 101 {
@@ -1801,6 +1840,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     set_cookies = take_cookies(&mut session.jar, &head, &cookie_host, &cookie_path,
       secure_context, set_cookies, &mut notes);
     take_hsts(&mut session.hsts, &head, u, secure, &mut notes);
+    take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, &mut notes);
   }
   if head.error_code != 0 {
     // curl shows and writes the lines before the bad one, and stops.
@@ -2367,6 +2407,88 @@ notes : &mut HeadNotes) -> void {
   }
 }
 
+/// Give each `Alt-Svc` header of `head` to the alt-svc cache of the transfer, when the
+/// response came over HTTPS, as libcurl's `http_header_a`. The entries are for the origin of
+/// `u` over the HTTP version of the response. libcurl's lines about them go in `notes`.
+fn take_alt_svc(cache : &mut AltSvc, head : &ResponseHead, u : &Url, secure : bool, h2 : bool,
+notes : &mut HeadNotes) -> void {
+  if !secure || !cache.enabled {
+    return;
+  }
+  let mut alpn = ALT_H1;
+  if h2 {
+    alpn = ALT_H2;
+  }
+  let lines = head_lines(&head.raw);
+  let mut at = 1;
+  while at < lines.len() {
+    let line = lines.get_ref(at);
+    if starts_lit_nocase(line, "Alt-Svc:") {
+      let mut said = Vec<Vec<u8>>::new();
+      alt_svc_header(cache, &rest_from(line, 8), &u.host, u.port, alpn, &mut said);
+      for text in said.iter() {
+        notes.put(at, clone_bytes(text));
+      }
+    }
+    at = at + 1;
+  }
+}
+
+/// Where the alt-svc cache sends a request for the HTTPS URL `u`, as libcurl's
+/// `url_set_via_peer`, unless a `--connect-to` rule sends it somewhere already: `proxy` gets
+/// the place. As libcurl, an entry for another HTTP version switches the rest of the transfer
+/// to it, and an entry for the origin itself makes its version the one that ALPN offers first.
+fn alt_route(console : &mut Console, cfg : &Config, u : &Url, proxy : &mut Proxy,
+cache : &mut AltSvc) -> void {
+  if cache.enabled && !cfg.http10 && !cfg.h2_prior_knowledge && !connect_to_matches(cfg, u) {
+    let mut versions = cache.versions;
+    if versions == ALT_NONE {
+      versions = ALT_H1;
+      if !cfg.no_h2 {
+        versions = ALT_H1 | ALT_H2;
+      }
+    }
+    match alt_svc_lookup(cache, &u.host, u.port, (versions & ALT_H2) != 0,
+      (versions & ALT_H1) != 0) {
+      Option<AltHit>::Some(hit) => {
+        if hit.same_place {
+          cache.preferred = hit.alpn;
+        } else {
+          if hit.alpn != hit.src_alpn {
+            cache.versions = hit.alpn;
+          }
+          if cfg.verbose {
+            let mut m = lit("Alt-svc connecting from [");
+            append(&mut m, &alpn_name(hit.src_alpn));
+            push_lit(&mut m, "]");
+            append(&mut m, &host_port(&u.host, u.port));
+            push_lit(&mut m, " to [");
+            append(&mut m, &alpn_name(hit.alpn));
+            push_lit(&mut m, "]");
+            append(&mut m, &host_port(&hit.host, hit.port));
+            verbose_info(console, &m);
+          }
+          proxy.alt_used = true;
+          proxy.alt_host = hit.host;
+          proxy.alt_port = hit.port;
+        }
+      },
+      Option<AltHit>::None() => {}
+    }
+  }
+  proxy.alt_versions = cache.versions;
+  proxy.alt_preferred = cache.preferred;
+}
+
+/// The value of the `Alt-Used` header of a request that Alt-Svc sent to another place, as
+/// libcurl writes it, or empty.
+fn alt_used_of(proxy : &Proxy) -> Vec<u8> {
+  if !proxy.alt_used {
+    return Vec<u8>::new();
+  }
+  return host_port(&proxy.alt_host, proxy.alt_port);
+}
+
 /// The lines of `-v` that libcurl writes while it reads a response head, each before the line
 /// of the head that it is about. `at` holds the number of that line, 0 for the status line.
 struct HeadNotes {
@@ -2544,10 +2666,10 @@ fn earliest(a : Instant, b : Instant) -> Instant {
   return b;
 }
 
-/// The place that `--connect-to` gives for `u` when it is not the server of `u` itself: curl's
-/// "via peer".
-fn via_target(cfg : &Config, u : &Url) -> Result<Option<Target>, Failure> {
-  let target = connect_target(cfg, u)?;
+/// The place that Alt-Svc or `--connect-to` gives for `u` when it is not the server of `u`
+/// itself: curl's "via peer".
+fn via_target(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Option<Target>, Failure> {
+  let target = route_target(cfg, u, proxy)?;
   if eq_nocase(&target.host, &u.host) && target.port == u.port {
     return Result<Option<Target>, Failure>::Ok(Option<Target>::None());
   }
@@ -2563,7 +2685,7 @@ fn tunnels(cfg : &Config, u : &Url, proxy : &Proxy, secure : bool) -> Result<boo
   if secure || cfg.proxytunnel {
     return Result<bool, Failure>::Ok(true);
   }
-  return Result<bool, Failure>::Ok(via_target(cfg, u)?.is_some());
+  return Result<bool, Failure>::Ok(via_target(cfg, u, proxy)?.is_some());
 }
 
 /// `host:port`, with brackets around an IPv6 address.
@@ -2608,7 +2730,7 @@ fn conn_names(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool) -> Result<
       append(&mut label, &proxy.url.host);
     }
   } else {
-    match via_target(cfg, u)? {
+    match via_target(cfg, u, proxy)? {
       Option<Target>::Some(target) => {
         push_lit(&mut label, " via ");
         append(&mut label, &host_port(&target.host, target.port));
@@ -2634,12 +2756,17 @@ address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline 
 auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
 looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
   // curl's trace: for HTTPS, its filter that picks the HTTP version starts first.
+  let offer = alpn_offer(cfg, proxy);
   if secure {
     console.trc(TRC_HTTPS_CONNECT, &lit("connect, init"));
-    if !cfg.no_h2 && !cfg.http10 {
-      console.trc(TRC_HTTPS_CONNECT, &lit("1st attempt uses h2 from wanted versions"));
+    let mut source = " from wanted versions";
+    if (proxy.alt_preferred & versions_of(cfg, proxy)) != 0 {
+      source = " from preferred version";
+    }
+    if offer == OFFER_HTTP1 {
+      console.trc(TRC_HTTPS_CONNECT, &lit_then("1st attempt uses h1", &lit(source)));
     } else {
-      console.trc(TRC_HTTPS_CONNECT, &lit("1st attempt uses h1 from wanted versions"));
+      console.trc(TRC_HTTPS_CONNECT, &lit_then("1st attempt uses h2", &lit(source)));
     }
   }
   let mut c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info,
@@ -2667,13 +2794,12 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
       server_pin = clone_pinned_key(&tls.server_pin);
     }
     let is_ip = host_is_address(&u.host, u.ipv6);
-    let offer_h2 = !cfg.no_h2 && !cfg.http10;
     let peer = server_peer(cfg, u, first_origin);
     let mut shaken = false;
     if !first_origin {
       match &tls.other_origin {
         Option<TlsConfig>::Some(other) => {
-          let _other = tls_handshake(&mut c, other, &server_pin, &u.host, is_ip, offer_h2, false,
+          let _other = tls_handshake(&mut c, other, &server_pin, &u.host, is_ip, offer, false,
             cfg.verbose, console, sessions, &peer)?;
           shaken = true;
         },
@@ -2681,7 +2807,7 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
       }
     }
     if !shaken {
-      let _tls = tls_handshake(&mut c, &tls.server, &server_pin, &u.host, is_ip, offer_h2, false,
+      let _tls = tls_handshake(&mut c, &tls.server, &server_pin, &u.host, is_ip, offer, false,
         cfg.verbose, console, sessions, &peer)?;
     }
     info.time_appconnect = info.time_appconnect + request_us(info);
@@ -2692,6 +2818,32 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
     verbose_info(console, &established(cfg, u, proxy, &c)?);
   }
   return Result<Conn, Failure>::Ok(c);
+}
+
+/// The HTTP versions that a request may use, a set of ALT_H1 and ALT_H2: those that Alt-Svc
+/// switched the transfer to, or else those of the options.
+fn versions_of(cfg : &Config, proxy : &Proxy) -> i32 {
+  if proxy.alt_versions != ALT_NONE {
+    return proxy.alt_versions;
+  }
+  if cfg.no_h2 || cfg.http10 {
+    return ALT_H1;
+  }
+  return ALT_H1 | ALT_H2;
+}
+
+/// What ALPN offers on a TLS connection to the server, as libcurl's HTTPS connect filter picks
+/// its first attempt: HTTP/2 and HTTP/1.1 unless `--http1.1` or `--http1.0` says no, and after
+/// Alt-Svc the version that it switched the transfer to, or the one it prefers.
+fn alpn_offer(cfg : &Config, proxy : &Proxy) -> i32 {
+  let versions = versions_of(cfg, proxy);
+  if versions == ALT_H2 {
+    return OFFER_H2;
+  }
+  if (versions & ALT_H2) == 0 || (proxy.alt_preferred & versions) == ALT_H1 {
+    return OFFER_HTTP1;
+  }
+  return OFFER_H2_HTTP1;
 }
 
 /// curl's trace once a new connection is up: the setup asks for the protocol that ALPN chose,
@@ -2731,7 +2883,7 @@ console : &mut Console) -> void {
 /// After the handshake comes the check of `pin`, as libcurl's: `-v` shows the hash of the key of
 /// the peer, and a key that does not match fails.
 fn tls_handshake(c : &mut Conn, config : &TlsConfig, pin : &PinnedKey, host : &Vec<u8>,
-host_is_ip : bool, offer_h2 : bool, proxy : bool, verbose : bool, console : &mut Console,
+host_is_ip : bool, offer : i32, proxy : bool, verbose : bool, console : &mut Console,
 sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   // libcurl sets the lists of `--ciphers` and the like first, and says so.
   if verbose {
@@ -2773,12 +2925,12 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   }
   if verbose && !config.has_cert_error {
     if config.offers_alpn() {
-      verbose_info(console, &alpn_offer_line(offer_h2));
+      verbose_info(console, &alpn_offer_line(offer));
     }
     console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
   }
   let trace = console.tls_trace();
-  let started = c.start_tls(config, host, host_is_ip, offer_h2, &trace, &resume, proxy);
+  let started = c.start_tls(config, host, host_is_ip, offer, &trace, &resume, proxy);
   if verbose {
     console.show_tls();
     console.tls_anchors(Vec<u8>::new(), Vec<Vec<u8>>::new());
@@ -2874,7 +3026,7 @@ fn established(cfg : &Config, u : &Url, proxy : &Proxy, c : &Conn) -> Result<Vec
   } else if cfg.has_unix_socket {
     name = clone_bytes(&cfg.unix_socket);
   } else {
-    match via_target(cfg, u)? {
+    match via_target(cfg, u, proxy)? {
       Option<Target>::Some(t) => {
         name = t.host;
       },
@@ -2970,7 +3122,7 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
   // `--proxy-http2`.
   if proxy.used && proxy.kind == PROXY_HTTPS {
     let _proxy_tls = tls_handshake(&mut c, &tls.proxy, &tls.proxy_pin, &proxy.url.host,
-      host_is_address(&proxy.url.host, proxy.url.ipv6), false, true, cfg.verbose, console,
+      host_is_address(&proxy.url.host, proxy.url.ipv6), OFFER_HTTP1, true, cfg.verbose, console,
       sessions, &proxy_peer(cfg, proxy))?;
     if !secure {
       info.time_appconnect = info.time_appconnect + request_us(info);
@@ -2981,7 +3133,7 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
   if proxy.used && is_socks(proxy.kind) {
     if console.traces(TRC_SETUP) {
       let mut to = host_port(&u.host, u.port);
-      match via_target(cfg, u)? {
+      match via_target(cfg, u, proxy)? {
         Option<Target>::Some(t) => {
           to = host_port(&t.host, t.port);
         },
@@ -3275,7 +3427,7 @@ fn peer_zone(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Vec<u8>, Failure
   if proxy.used {
     return Result<Vec<u8>, Failure>::Ok(clone_bytes(&proxy.url.zone));
   }
-  let target = connect_target(cfg, u)?;
+  let target = route_target(cfg, u, proxy)?;
   if !same_bytes(&target.host, &u.host) {
     return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
   }
@@ -3291,7 +3443,7 @@ fn peer_name(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Vec<u8>, Failure
   if proxy.used {
     return Result<Vec<u8>, Failure>::Ok(clone_bytes(&proxy.url.host));
   }
-  let target = connect_target(cfg, u)?;
+  let target = route_target(cfg, u, proxy)?;
   return Result<Vec<u8>, Failure>::Ok(target.host);
 }
 
@@ -4323,7 +4475,12 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
     pre_kind : PROXY_SOCKS4,
     pre_url : clone_url(u),
     pre_credential : no_credential(u),
-    pre_unix_path : Vec<u8>::new()
+    pre_unix_path : Vec<u8>::new(),
+    alt_used : false,
+    alt_host : Vec<u8>::new(),
+    alt_port : 0,
+    alt_versions : ALT_NONE,
+    alt_preferred : ALT_NONE
   };
   // A Unix-domain socket goes to no proxy, and curl reads no proxy variables for it.
   if cfg.has_unix_socket {
@@ -4452,7 +4609,12 @@ fn parse_proxy(cfg : &Config, given : &Vec<u8>, default_kind : i32, for_pre : bo
     pre_kind : PROXY_SOCKS4,
     pre_url : pre_url,
     pre_credential : pre_credential,
-    pre_unix_path : Vec<u8>::new()
+    pre_unix_path : Vec<u8>::new(),
+    alt_used : false,
+    alt_host : Vec<u8>::new(),
+    alt_port : 0,
+    alt_versions : ALT_NONE,
+    alt_preferred : ALT_NONE
   });
 }
 
@@ -4513,7 +4675,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
   let mut target = host_text(u);
   push_lit(&mut target, ":");
   push_u64(&mut target, u.port as u64);
-  match via_target(cfg, u)? {
+  match via_target(cfg, u, proxy)? {
     Option<Target>::Some(t) => {
       target = host_port_text(&t.host, t.port);
     },
@@ -4684,6 +4846,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   if cfg.verbose {
     show_resolve_entries(console, cfg);
   }
+  alt_svc_new_try(&mut session.alt_svc);
   let result = follow_redirects(network, tls, cfg, headers, url_text, body, kind, deadline,
     form_boundary, session, console, sinks, info, opener);
   info.time_total = since_start_us(info);

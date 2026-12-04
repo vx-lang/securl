@@ -454,7 +454,7 @@ fn set_tls_version(src : &mut Source, min : i32, max : i32) -> void {
 
 /// The scheme that curl takes for a URL, to decide whether the HTTP options apply: the one it
 /// has, or `--proto-default`, or the one curl guesses from the host.
-fn scheme_of(cfg : &Config, u : &Vec<u8>) -> Vec<u8> {
+pub fn scheme_of(cfg : &Config, u : &Vec<u8>) -> Vec<u8> {
   let n = scheme_length(u);
   if n > 0 {
     return to_lower(&range_of(u, 0, n));
@@ -671,6 +671,9 @@ forms : &Vec<FormPart>) -> bool {
     }
     set_flag(src, "CURLOPT_TRANSFER_ENCODING", cfg.tr_encoding);
     set_flag(src, "CURLOPT_HTTP09_ALLOWED", cfg.http09);
+    if cfg.has_alt_svc {
+      set_str(src, "CURLOPT_ALTSVC", &cfg.alt_svc);
+    }
     if cfg.expect100_given && cfg.expect100_ms > 0i64 {
       set_long(src, "CURLOPT_EXPECT_100_TIMEOUT_MS", cfg.expect100_ms);
     }

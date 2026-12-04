@@ -1,0 +1,3 @@
+# Your alt-svc cache. https://curl.se/docs/alt-svc.html
+h1 example.com 443 h2 shiny.example.com 8443 "20991231 10:00:00" 1 0
+h2 [::1] 443 h1 [::1] 80 "20991231 10:00:00" 0 0

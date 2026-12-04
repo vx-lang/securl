@@ -44,7 +44,9 @@ that, for `--retry`. `/ranged` and `/no-ranges` send the text of `ENCODED` with 
 Range requests, for `-C`. A path under `/cd/` names its file in a Content-Disposition, for `-J`.
 `/http10` answers with HTTP/1.0, and `/http10-keep` with `Connection: keep-alive` too.
 `/digest` asks for Digest credentials, and answers any request that has some. A POST to
-`/echo-body` answers with the body of the request.
+`/echo-body` answers with the body of the request. `/alt-svc?VALUE` sends an Alt-Svc header for
+each line of the decoded VALUE, for `--alt-svc`, `/alt-svc-to?VALUE` sends them with a redirect
+to `/alt-used`, and `/alt-used` answers with the TLS version and the Alt-Used and Host headers.
 
 It runs until it is killed.
 """
@@ -296,6 +298,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "3")
             self.end_headers()
             self.wfile.write(b"sts")
+        elif self.path.startswith("/alt-svc?") or self.path.startswith("/alt-svc-to?"):
+            # Each line of the query, decoded, is the value of an Alt-Svc header. /alt-svc-to
+            # is a redirect to /alt-used.
+            to = self.path.startswith("/alt-svc-to?")
+            self.send_response(302 if to else 200)
+            for value in urllib.parse.unquote(self.path.split("?", 1)[1]).split("\n"):
+                self.send_header("Alt-Svc", value)
+            if to:
+                self.send_header("Location", "/alt-used")
+            self.send_header("Content-Length", "0" if to else "4")
+            self.end_headers()
+            if not to:
+                self.wfile.write(b"alt\n")
+        elif self.path == "/alt-used":
+            # The TLS version, which tells the HTTPS servers apart, the Alt-Used header and the
+            # Host header.
+            self.send_body(("%s %s %s\n" % (self.connection.version(),
+                            self.headers.get("Alt-Used", "-"),
+                            self.headers.get("Host", ""))).encode())
         elif self.path == "/host":
             self.send_body(self.headers.get("Host", "").encode() + b"\n")
         elif self.path == "/":

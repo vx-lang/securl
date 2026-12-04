@@ -272,6 +272,11 @@ pub fn tls_library_version() -> Vec<u8> {
   return out;
 }
 
+/// What ALPN offers in a handshake (`prepare`): HTTP/1.1, HTTP/2 and then HTTP/1.1, or HTTP/2.
+const OFFER_HTTP1 : i32 = 1;
+const OFFER_H2_HTTP1 : i32 = 2;
+const OFFER_H2 : i32 = 3;
+
 // Values from the OpenSSL headers.
 const SSL_CTRL_SET_MIN_PROTO_VERSION : i32 = 123;
 const SSL_CTRL_SET_MAX_PROTO_VERSION : i32 = 124;
@@ -1350,7 +1355,7 @@ impl NetStream {
   /// TLS already, to an HTTPS proxy, it starts TLS inside that one. When `trace` records, it
   /// gets each message of the connection.
   pub fn start_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
+  offer : i32, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
   -> Result<i32, TlsError> {
     assert(is_null(self.inner as *const i8), "start_tls on a stream with TLS inside TLS already");
     // curl's trace of its TLS filter: SSL, or SSL-PROXY for the connection to an HTTPS proxy.
@@ -1365,7 +1370,7 @@ impl NetStream {
     }
     self.trace.note(part, &lit("cf_connect()"));
     self.trace.note(part, &lit("ossl_connect, step1"));
-    let result = self.begin_tls(config, host, host_is_ip, offer_h2, trace, session, part);
+    let result = self.begin_tls(config, host, host_is_ip, offer, trace, session, part);
     match &result {
       Result<i32, TlsError>::Ok(_v) => {
         self.trace.note(part, &lit("cf_connect() -> 0, done=1"));
@@ -1382,7 +1387,7 @@ impl NetStream {
 
   /// `start_tls`, with `part` the part of curl's trace of the handshake.
   fn begin_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, part : i64) -> Result<i32, TlsError> {
+  offer : i32, trace : &TlsTrace, session : &Vec<u8>, part : i64) -> Result<i32, TlsError> {
     if config.has_cert_error {
       return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
         clone_of(&config.cert_error.message)));
@@ -1392,7 +1397,7 @@ impl NetStream {
         clone_of(&config.ca_error)));
     }
     if self.is_tls() {
-      return self.start_inner_tls(config, host, host_is_ip, offer_h2, trace, session, part);
+      return self.start_inner_tls(config, host, host_is_ip, offer, trace, session, part);
     }
     let ssl = unsafe { SSL_new(config.ctx) };
     if is_null(ssl as *const i8) {
@@ -1406,7 +1411,7 @@ impl NetStream {
     if unsafe { SSL_set_fd(ssl, fd) } != 1 {
       return Result<i32, TlsError>::Err(setup_error("SSL: SSL_set_fd failed"));
     }
-    let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
+    let identity = prepare(ssl, config, host, host_is_ip, offer)?;
     use_session(ssl, session);
     return self.handshake(fd, &identity, config, part);
   }
@@ -1463,7 +1468,7 @@ impl NetStream {
   /// Start TLS inside the TLS connection to an HTTPS proxy, through its tunnel. The handshake
   /// goes through the memory BIOs.
   fn start_inner_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
-  host_is_ip : bool, offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, part : i64)
+  host_is_ip : bool, offer : i32, trace : &TlsTrace, session : &Vec<u8>, part : i64)
   -> Result<i32, TlsError> {
     let ssl = unsafe { SSL_new(config.ctx) };
     if is_null(ssl as *const i8) {
@@ -1489,7 +1494,7 @@ impl NetStream {
     self.inner_in = records_in;
     self.inner_out = records_out;
     trace.attach(ssl);
-    let identity = prepare(ssl, config, host, host_is_ip, offer_h2)?;
+    let identity = prepare(ssl, config, host, host_is_ip, offer)?;
     use_session(ssl, session);
     let mut first = true;
     self.trace.note(part, &lit("ossl_connect, step2"));
@@ -1814,10 +1819,11 @@ impl NetStream {
 
 /// Prepare the connection `ssl` for its handshake with `host`: SNI for a name, so that the
 /// server can pick its certificate (an address gets none), the check of the certificate, and
-/// ALPN. ALPN offers HTTP/1.1, as curl does when it does not use HTTP/2 and for a proxy. With
-/// `offer_h2`, it offers HTTP/2 first, as curl does for HTTPS.
+/// ALPN, which offers what `offer` says: OFFER_HTTP1, as curl does when it does not use
+/// HTTP/2 and for a proxy, OFFER_H2_HTTP1, as curl does for HTTPS, or OFFER_H2, as curl does
+/// after Alt-Svc sent a request to HTTP/2 alone.
 fn prepare(ssl : *mut i8, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
+offer : i32) -> Result<PeerIdentity, TlsError> {
   let mut name = Vec<i8>::new();
   match c_string(&name_to_check(host, host_is_ip)) {
     Option<Vec<i8>>::Some(c) => {
@@ -1847,12 +1853,14 @@ offer_h2 : bool) -> Result<PeerIdentity, TlsError> {
     return Result<PeerIdentity, TlsError>::Ok(identity);
   }
   let mut alpn = Vec<u8>::new();
-  if offer_h2 {
+  if offer != OFFER_HTTP1 {
     alpn.push(2u8);
     push_bytes(&mut alpn, &lit("h2"));
   }
-  alpn.push(8u8);
-  push_bytes(&mut alpn, &lit("http/1.1"));
+  if offer != OFFER_H2 {
+    alpn.push(8u8);
+    push_bytes(&mut alpn, &lit("http/1.1"));
+  }
   // SSL_set_alpn_protos gives 0 when it took the list.
   if unsafe { SSL_set_alpn_protos(ssl, alpn.as_mut_ptr() as *const u8, alpn.len() as u32) } != 0 {
     return Result<PeerIdentity, TlsError>::Err(setup_error("Error setting ALPN"));

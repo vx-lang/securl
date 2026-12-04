@@ -109,8 +109,9 @@ fn main() -> i32 {
   check(&tls_message_line(&message(true, 772, 257, 1i64, 22, 0)), "");
   check(&tls_message_line(&message(true, 0, 22, 5i64, 1, 0)), "");
 
-  check(&alpn_offer_line(true), "ALPN: curl offers h2,http/1.1");
-  check(&alpn_offer_line(false), "ALPN: curl offers http/1.1");
+  check(&alpn_offer_line(OFFER_H2_HTTP1), "ALPN: curl offers h2,http/1.1");
+  check(&alpn_offer_line(OFFER_HTTP1), "ALPN: curl offers http/1.1");
+  check(&alpn_offer_line(OFFER_H2), "ALPN: curl offers h2");
 
   // The lines after a handshake that checked the certificate.
   let lines = handshake_lines(&report(), false, &lit("localhost"), true);

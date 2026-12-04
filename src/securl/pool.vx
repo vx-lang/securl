@@ -14,6 +14,7 @@ import std::time;
 import std::vec;
 import sys::text;
 import sys::tls;
+import securl::altsvc;
 import securl::auth;
 import securl::bytes;
 import securl::conn;
@@ -50,6 +51,16 @@ struct Proxy {
   pre_url : Url,
   pre_credential : Credential,
   pre_unix_path : Vec<u8>,
+  // Alt-Svc (securl::altsvc): the place where the request goes instead of the server of the
+  // URL, when `alt_used`, as curl's "via peer" of an alt-svc entry. `alt_versions` are the HTTP
+  // versions that Alt-Svc left the transfer with, a set of ALT_H1 and ALT_H2, or ALT_NONE for
+  // those of the options, and `alt_preferred` the one that the connection tries first, as
+  // libcurl's preferred version, or ALT_NONE.
+  alt_used : bool,
+  alt_host : Vec<u8>,
+  alt_port : i32,
+  alt_versions : i32,
+  alt_preferred : i32,
 }
 
 /// The TLS settings of one side of a connection: whether it checks the certificate of the
@@ -120,6 +131,8 @@ struct ConnKey {
   // The request may go with HTTP/2: no `--http1.1` and no `--http1.0`. Else a connection on
   // which TLS chose HTTP/2 does not fit, as in libcurl's `url_match_http_version`.
   allows_h2 : bool,
+  // The request may go with HTTP/1.1: Alt-Svc did not switch the transfer to HTTP/2 alone.
+  allows_h1 : bool,
   // TLS to the server, for HTTPS. The settings of a key without TLS are all empty.
   server_tls : TlsKey,
   // TLS to an HTTPS proxy.
@@ -513,7 +526,9 @@ first_origin : bool) -> ConnKey {
     pre_credential : pre_credential,
     tunnel : tunnel,
     h2_prior_knowledge : cfg.h2_prior_knowledge && !secure && !forwards,
-    allows_h2 : !cfg.no_h2 && !cfg.http10,
+    allows_h2 : !cfg.no_h2 && !cfg.http10
+      && (proxy.alt_versions == ALT_NONE || (proxy.alt_versions & ALT_H2) != 0),
+    allows_h1 : proxy.alt_versions == ALT_NONE || (proxy.alt_versions & ALT_H1) != 0,
     server_tls : server_tls,
     proxy_tls : proxy_tls,
     has_bind_interface : cfg.has_bind_interface,
@@ -580,7 +595,7 @@ struct Link {
 /// Whether the connection `link`, opened for the key `a`, may carry a request with the key
 /// `b`.
 fn fits(a : &ConnKey, link : &Link, b : &ConnKey) -> bool {
-  return same_key(a, b) && (b.allows_h2 || !link.h2.started);
+  return same_key(a, b) && (b.allows_h2 || !link.h2.started) && (b.allows_h1 || link.h2.started);
 }
 
 /// The open connections that wait for another request, the oldest first: `links[i]` was

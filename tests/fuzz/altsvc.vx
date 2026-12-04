@@ -1,0 +1,42 @@
+// libFuzzer target: the Alt-Svc header and the alt-svc cache file, securl::altsvc.
+// tools/build-fuzzers.sh builds it, and `make fuzz` runs it. A panic, which stops the program,
+// is a crash for libFuzzer.
+import core::option;
+import std::vec;
+import sys::text;
+import securl::altsvc;
+
+/// The input of libFuzzer as bytes.
+fn input_of(data : *const u8, len : i64) -> Vec<u8> {
+  let mut bytes = Vec<u8>::new();
+  let mut i = 0i64;
+  while i < len {
+    bytes.push(unsafe { data[i] });
+    i = i + 1i64;
+  }
+  return bytes;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  let mut a = alt_svc_for(&lit("altsvc.txt"));
+  let mut notes = Vec<Vec<u8>>::new();
+  alt_svc_header(&mut a, &input, &lit("example.com"), 443, ALT_H2, &mut notes);
+  let _loaded = load_alt_svc_text(&mut a, &input);
+  match alt_svc_lookup(&mut a, &lit("example.com"), 443, true, true) {
+    Option<AltHit>::Some(hit) => {
+      if hit.port < 0 || hit.port > 65535 || hit.host.len() == 0 {
+        panic("an alternative with no host or a bad port");
+      }
+    },
+    Option<AltHit>::None() => {}
+  }
+  // The file that the cache writes reads back as no more entries than it has.
+  let text = alt_svc_text(&a);
+  let mut b = alt_svc_for(&lit("altsvc.txt"));
+  let _again = load_alt_svc_text(&mut b, &text);
+  if alt_svc_count(&b) > alt_svc_count(&a) {
+    panic("the file reads back as more entries than the cache has");
+  }
+  return 0;
+}

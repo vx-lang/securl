@@ -1353,15 +1353,15 @@ impl Conn {
     }
   }
 
-  /// Start TLS for the server `host`, and offer HTTP/2 with ALPN when `offer_h2`. A response
+  /// Start TLS for the server `host`, with what ALPN offers in `offer` (sys::tls). A response
   /// must not be half read. When `trace` records, it gets each message of the connection.
   /// `session`, the DER form of a session, is resumed when it is not empty. `of_proxy` says
   /// that `host` is an HTTPS proxy, for curl's trace.
   pub fn start_tls(self : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
-  offer_h2 : bool, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
+  offer : i32, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
   -> Result<i32, Failure> {
     assert(self.start == self.end, "start_tls with bytes in the read buffer");
-    match self.stream.start_tls(config, host, host_is_ip, offer_h2, trace, session, of_proxy) {
+    match self.stream.start_tls(config, host, host_is_ip, offer, trace, session, of_proxy) {
       Result<i32, TlsError>::Ok(_v) => {
         return Result<i32, Failure>::Ok(0);
       },

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Alt-Svc:** `--alt-svc` reads and writes curl's cache file, and an `Alt-Svc` header of an
+  HTTPS response moves later requests to another host, port or HTTP version, as in curl.
+  libFuzzer on the header and file parser too.
 - **DNS over HTTPS:** `--doh-url`, `--doh-insecure` and `--doh-cert-status`, as in curl, for the
   server, the proxies and the target of a SOCKS proxy. libFuzzer on the DNS answer parser too.
 - **Conditional requests:** `-z` with a date, `--etag-save` and `--etag-compare`, as in curl. A

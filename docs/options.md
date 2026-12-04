@@ -29,7 +29,7 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--local-port` `--haproxy-protocol` `--haproxy-clientip` `--pinnedpubkey` `--crlfile`
 `--cert-status` `--proxy-cert` `--proxy-cert-type` `--proxy-key` `--proxy-key-type` `--proxy-pass`
 `--proxy-ciphers` `--proxy-tls13-ciphers` `--proxy-crlfile` `--proxy-pinnedpubkey` `--doh-url`
-`--doh-insecure` `--doh-cert-status`, and
+`--doh-insecure` `--doh-cert-status` `--alt-svc`, and
 `--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
 does not have).
 
@@ -43,6 +43,8 @@ does not have).
 - **`-4` and `-6`:** securl looks the name up and connects to its first address of that family.
 - **`--doh-url`:** DNS over HTTPS as in curl: AAAA and A over one connection, HTTP/2 when ALPN
   picks it, cached for the run. The two questions go one after the other, not at once.
+- **`--alt-svc`:** curl's cache file and rules. With no HTTP/3, an entry can move a request
+  to another host, port, HTTP/1.1 or HTTP/2.
 - **`-F`:** text, files, `name=@a,b` for several files as multipart/mixed, `type=`,
   `filename=`, `encoder=` and `headers=`, and nested parts with `(` and `)`.
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.

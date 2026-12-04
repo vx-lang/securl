@@ -186,4 +186,19 @@ check "--doh-url over HTTP/2" 0 "hello over h2" -sS $ca --doh-url "$base/dns-que
   --http2-prior-knowledge "http://h2doh.example:$plain/"
 check "  asks on one connection" 0 "1 28 h2doh.example
 3 1 h2doh.example" -sS $ca "$base/dns-log"
+# --alt-svc: an Alt-Svc header of an HTTP/2 response is for the origin over h2, and an entry for
+# HTTP/2 sends the requests for an origin with no server (port 1) to this server, with ALPN h2
+# alone.
+alt=$work/altsvc
+rm -f "$alt"
+check "--alt-svc takes an Alt-Svc header over HTTP/2" 0 "alt over h2" -sS $ca --alt-svc "$alt" \
+  "$base/alt-svc?h1%3D%22%3A1%22"
+has "  for the origin over h2" "h2 localhost $tls h1 localhost 1 " "$alt"
+printf 'h1 localhost 1 h2 localhost %s "20991231 00:00:00" 0 0\n' "$tls" > "$alt"
+"$curl" -sSv $ca --alt-svc "$alt" "https://localhost:1/headers" > "$work/alt-out" 2> "$work/alt-err"
+has "an entry for HTTP/2 sends the request there" "alt-used: localhost:$tls" "$work/alt-out"
+has "  for the origin" ":authority: localhost:1" "$work/alt-out"
+has "  with ALPN h2 alone" "ALPN: curl offers h2" "$work/alt-err"
+check "  and the next transfer on that connection" 0 "stream 1
+stream 3" -sS $ca --alt-svc "$alt" "https://localhost:1/stream" "https://localhost:1/stream"
 exit $fail

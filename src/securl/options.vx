@@ -389,6 +389,10 @@ struct Config {
   doh_url : Vec<u8>,
   doh_insecure : bool,
   doh_cert_status : bool,
+  // `--alt-svc`: the file of the alt-svc cache, which may be empty for a cache in memory only.
+  // Without it, Alt-Svc headers count for nothing.
+  has_alt_svc : bool,
+  alt_svc : Vec<u8>,
   // `--proxy-cert`, `--proxy-cert-type`, `--proxy-key`, `--proxy-key-type` and `--proxy-pass`:
   // the client certificate for an HTTPS proxy. `--proxy-key` and `--proxy-pass` may be empty.
   proxy_cert : Vec<u8>,
@@ -618,6 +622,8 @@ pub fn default_config() -> Config {
     doh_url : Vec<u8>::new(),
     doh_insecure : false,
     doh_cert_status : false,
+    has_alt_svc : false,
+    alt_svc : Vec<u8>::new(),
     proxy_cert : Vec<u8>::new(),
     proxy_cert_type : Vec<u8>::new(),
     has_proxy_key : false,
@@ -850,6 +856,7 @@ const OPT_PROXY_TLS13_CIPHERS : i32 = 183;
 const OPT_DOH_URL : i32 = 184;
 const OPT_DOH_INSECURE : i32 = 185;
 const OPT_DOH_CERT_STATUS : i32 = 186;
+const OPT_ALT_SVC : i32 = 187;
 
 // curl's CURLAUTH_BASIC, for `--socks5-basic`.
 const SOCKS5_AUTH_BASIC : i32 = 1;
@@ -1055,6 +1062,7 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "doh-url") { return OPT_DOH_URL; }
   if eq_lit(name, "doh-insecure") { return OPT_DOH_INSECURE; }
   if eq_lit(name, "doh-cert-status") { return OPT_DOH_CERT_STATUS; }
+  if eq_lit(name, "alt-svc") { return OPT_ALT_SVC; }
   return OPT_UNKNOWN;
 }
 
@@ -1133,7 +1141,7 @@ fn takes_value(id : i32) -> bool {
     || id == OPT_SPEED_LIMIT || id == OPT_SPEED_TIME || id == OPT_PROTO || id == OPT_PROTO_REDIR
     || (id >= OPT_CIPHERS && id <= OPT_SIGALGS) || id == OPT_SSL_SESSIONS
     || id == OPT_AWS_SIGV4 || (id >= OPT_PINNEDPUBKEY && id <= OPT_PROXY_TLS13_CIPHERS
-      && id != OPT_CERT_STATUS) || id == OPT_DOH_URL;
+      && id != OPT_CERT_STATUS) || id == OPT_DOH_URL || id == OPT_ALT_SVC;
 }
 
 /// The long name of an option whose value curl hides from other programs (`ARG_CLEAR`), and
@@ -1821,6 +1829,12 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   // As curl, an empty `--doh-url` goes back to the resolver of the system.
   if id == OPT_DOH_URL {
     cfg.doh_url = clone_bytes(value);
+    return done();
+  }
+  // As curl, only the last `--alt-svc` counts, and it may be empty.
+  if id == OPT_ALT_SVC {
+    cfg.has_alt_svc = true;
+    cfg.alt_svc = clone_bytes(value);
     return done();
   }
   if id == OPT_DOH_INSECURE {

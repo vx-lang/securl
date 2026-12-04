@@ -1,7 +1,7 @@
 // HTTP/1.1 messages: the request that curl sends, and the head of the response.
 //
 // The order of the request headers is the order of libcurl's `http_add_hd`: Host,
-// Authorization, Range, User-Agent, Accept, Referer, Cookie, the `-H` headers, the body
+// Authorization, Range, User-Agent, Accept, Referer, Alt-Used, Cookie, the `-H` headers, the body
 // headers, and Connection. curl's tests compare the request byte for byte, so the order matters.
 import core::option;
 import std::vec;
@@ -194,6 +194,9 @@ struct RequestInfo {
   // after `body_sent` bytes.
   stopped_body : bool,
   body_sent : i64,
+  // The `Alt-Used` header of a request that Alt-Svc sent to another place: `host:port`, or
+  // empty.
+  alt_used : Vec<u8>,
 }
 
 /// The header of the condition `cond` of `-z`.
@@ -378,6 +381,10 @@ pub fn build_request(u : &Url, info : &RequestInfo) -> Vec<u8> {
 
   if info.add_chunked_header {
     push_lit(&mut out, "Transfer-Encoding: chunked\r\n");
+  }
+
+  if info.alt_used.len() > 0 && !has_custom(&info.headers, "Alt-Used") {
+    add_line(&mut out, "Alt-Used: ", &info.alt_used);
   }
 
   // The cookies of the cookie engine, and then those of `-b NAME=VALUE`, unless a `-H` gives

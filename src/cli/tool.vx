@@ -23,6 +23,7 @@ import sys::console;
 import sys::hash;
 import sys::text;
 import sys::tls;
+import securl::altsvc;
 import securl::body;
 import securl::encode;
 import securl::bytes;
@@ -707,7 +708,7 @@ fn print_version(console : &mut Console) -> void {
   append(&mut m, &securl_version());
   push_lit(&mut m, " ");
   append(&mut m, &tls_library_version());
-  push_lit(&mut m, "\nRelease-Date: [unreleased]\nProtocols: http https\nFeatures: brotli HSTS HTTP2 HTTPS-proxy IPv6 Largefile libz SSL UnixSockets zstd\n");
+  push_lit(&mut m, "\nRelease-Date: [unreleased]\nProtocols: http https\nFeatures: alt-svc brotli HSTS HTTP2 HTTPS-proxy IPv6 Largefile libz SSL UnixSockets zstd\n");
   let _ok = console.to_stdout(&m);
 }
 
@@ -1208,7 +1209,8 @@ groups : &Vec<Config>) -> i32 {
     last_start : Instant::now(),
     writes_source : first.has_libcurl,
     source : new_source(),
-    looked_up : new_lookups()
+    looked_up : new_lookups(),
+    alt_svc : new_alt_svc()
   };
   // `--parallel`: curl's meter of all the transfers, on standard error.
   if first.parallel && !first.no_progress_meter && !first.silent {
@@ -1227,6 +1229,8 @@ groups : &Vec<Config>) -> i32 {
       break;
     }
   }
+  // The alt-svc cache of the last transfer, which curl writes when it closes that transfer.
+  save_alt_svc(files, &session.alt_svc);
   console.meter_end();
   if first.has_libcurl {
     write_source(console, files, first, &mut session.source);
@@ -1727,6 +1731,41 @@ fn save_hsts(files : &Files, cfg : &Config, hsts : &Hsts) -> void {
   let _written = append_to_file(files, &cfg.hsts, false, &hsts_text(hsts));
 }
 
+/// Start the alt-svc cache of a transfer of `url`, as libcurl does when curl sets
+/// CURLOPT_ALTSVC, which curl does for HTTP and HTTPS: with `--alt-svc`, read its file. Then
+/// write the cache of the transfer before to its file, as curl's tool closes that transfer only
+/// after it set up this one: a transfer does not see what the one just before it added. False
+/// when a line of the file is too long, which fails the transfer before it starts.
+fn start_alt_svc(files : &Files, cfg : &Config, url : &Vec<u8>, session : &mut Session) -> bool {
+  let mut fresh = new_alt_svc();
+  let mut ok = true;
+  let scheme = scheme_of(cfg, url);
+  if cfg.has_alt_svc && (eq_lit(&scheme, "http") || eq_lit(&scheme, "https")) {
+    fresh = alt_svc_for(&cfg.alt_svc);
+    // libcurl skips a file that it cannot read.
+    if cfg.alt_svc.len() > 0 {
+      match read_path(files, &cfg.alt_svc) {
+        Result<Vec<u8>, Failure>::Ok(text) => {
+          ok = load_alt_svc_text(&mut fresh, &text);
+        },
+        Result<Vec<u8>, Failure>::Err(_f) => {}
+      }
+    }
+  }
+  save_alt_svc(files, &session.alt_svc);
+  session.alt_svc = fresh;
+  return ok;
+}
+
+/// Write the alt-svc cache of a transfer to the file of its `--alt-svc`, changed or not, as
+/// libcurl does when it closes the transfer. libcurl says nothing when it cannot.
+fn save_alt_svc(files : &Files, cache : &AltSvc) -> void {
+  if !cache.enabled || cache.file.len() == 0 {
+    return;
+  }
+  let _written = append_to_file(files, &cache.file, false, &alt_svc_text(cache));
+}
+
 /// The URL that `%{url_effective}` shows for `text` before a transfer starts.
 fn effective_url(text : &Vec<u8>, path_as_is : bool) -> Vec<u8> {
   match parse_url(text, path_as_is) {
@@ -2039,6 +2078,8 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       stop : true
     };
   }
+  // `--alt-svc`: the cache of this transfer, which libcurl reads when curl sets the options.
+  let alt_svc_ok = start_alt_svc(files, cfg, url, session);
   // `--libcurl`: the options of the transfer, which curl sets before it looks at
   // `--skip-existing` and opens the upload.
   let form_post = other_kind == REQ_POST && !uploads && forms.len() > 0;
@@ -2064,7 +2105,8 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       stop : true
     };
   }
-  if cfg.skip_existing && !plan.to_stdout && !plan.null && file_exists(files, &plan.path) {
+  if alt_svc_ok && cfg.skip_existing && !plan.to_stdout && !plan.null
+     && file_exists(files, &plan.path) {
     // As curl's `setup_outfile`: the transfer counts, but does not run.
     if (cfg.verbose || cfg.has_trace) && !cfg.silent {
       let mut m = lit("skips transfer, \"");
@@ -2154,7 +2196,7 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
   console.note_data(cfg.verbose && !to_terminal);
   console.trace_tls(cfg.verbose);
   console.show_ids(cfg.trace_ids);
-  if !cfg.no_progress_meter && !cfg.silent && !cfg.parallel && !to_terminal {
+  if !cfg.no_progress_meter && !cfg.silent && !cfg.parallel && !to_terminal && alt_svc_ok {
     if cfg.progress_bar {
       console.bar_start(new_bar(cfg.columns, first_resume));
     } else {
@@ -2189,7 +2231,12 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       }
     }
     console.meter_try(kept);
-    if fail_first {
+    if !alt_svc_ok {
+      // As curl: the option fails, so the transfer never starts, and no retry follows.
+      info.url_effective = effective_url(&url_text, cfg.path_as_is);
+      result = Result<i32, Failure>::Err(fail_lit(TOO_LARGE,
+        "A value or data field grew larger than allowed"));
+    } else if fail_first {
       info.url_effective = effective_url(&url_text, cfg.path_as_is);
       result = Result<i32, Failure>::Err(fail_lit(TOO_LARGE,
         "A value or data field grew larger than allowed"));
@@ -2221,7 +2268,8 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
       }
     }
     let elapsed = retry_start.elapsed().as_millis() as i64;
-    if retry_left > 0i64 && (cfg.retry_max_time_ms == 0i64 || elapsed < cfg.retry_max_time_ms) {
+    if alt_svc_ok && retry_left > 0i64
+       && (cfg.retry_max_time_ms == 0i64 || elapsed < cfg.retry_max_time_ms) {
       let wait = retry_wait(console, cfg, code, refused, &info, &mut retry_sleep, retry_left,
         elapsed);
       if wait >= 0i64 {
@@ -2274,10 +2322,10 @@ uploads : bool, upload_name : &Vec<u8>, url_glob : &Glob, up_glob : &Glob) -> Ur
     }
     write_pieces(console, files, &pieces);
   }
-  // As curl: a fatal error stops the rest.
+  // As curl: a fatal error stops the rest, and so does a transfer that could not start.
   return UrlStep {
     code : code,
-    stop : code == FAILED_INIT
+    stop : code == FAILED_INIT || !alt_svc_ok
   };
 }
 

@@ -33,10 +33,10 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 | Tests | Passed |
 |---|---|
-| curl's HTTP tests, from curl 2f5c657 (`make test`) | 762 of 762 |
+| curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 796 of 796 |
-| HTTP/2 tests (`make test-h2`) | 65 of 65 |
+| TLS, proxy and limit tests (`make test-tls`) | 852 of 852 |
+| HTTP/2 tests (`make test-h2`) | 71 of 71 |
 | Unit tests (`make unit`) | 22 of 22 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
 | curl's 239 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 53 checked, 4 found and fixed |
@@ -51,7 +51,8 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 - **Connection reuse:** as libcurl, for HTTP/1.1 and HTTP/2, with up to 5 idle connections.
 - **Compression:** gzip, deflate, brotli and zstd, all decoded in Vx.
 - **Authentication:** Basic and Digest, for servers and proxies.
-- **Cookies and HSTS:** libcurl's cookie engine, `-b`, `-c` and `--hsts`.
+- **Cookies, HSTS and Alt-Svc:** libcurl's cookie engine, `-b`, `-c`, `--hsts` and
+  `--alt-svc`.
 - **Globbing:** `{a,b}` and `[1-9]` in URLs, and `#1` in `-o`.
 
 [docs/options.md](docs/options.md) lists every option.

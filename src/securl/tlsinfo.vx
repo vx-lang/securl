@@ -275,10 +275,13 @@ pub fn tls_message_line(m : &TlsMessage) -> Vec<u8> {
   return line;
 }
 
-/// curl's line before a TLS handshake: the protocols that ALPN offers.
-pub fn alpn_offer_line(offer_h2 : bool) -> Vec<u8> {
-  if offer_h2 {
+/// curl's line before a TLS handshake: the protocols that ALPN offers (sys::tls).
+pub fn alpn_offer_line(offer : i32) -> Vec<u8> {
+  if offer == OFFER_H2_HTTP1 {
     return lit("ALPN: curl offers h2,http/1.1");
+  }
+  if offer == OFFER_H2 {
+    return lit("ALPN: curl offers h2");
   }
   return lit("ALPN: curl offers http/1.1");
 }

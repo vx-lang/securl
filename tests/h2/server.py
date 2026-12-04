@@ -26,6 +26,7 @@ of 127.0.0.1, and writes them to PORT_FILE as "tls plain". The paths:
   /dns-query      DNS over HTTPS: a POST of a DNS query answers A 127.0.0.1 for a name under
                   .example. Each question is kept as "STREAM TYPE NAME".
   /dns-log        the questions that /dns-query kept, one per line, which it then forgets
+  /alt-svc?VALUE  an Alt-Svc header with the value VALUE, decoded
   /endless-continuation  a header block whose CONTINUATION frames never end: 4 MiB of them,
                   and then the server waits
   /window-zero-conn, /window-zero-stream, /window-overflow-conn, /window-overflow-stream
@@ -38,6 +39,7 @@ import os
 import socket
 import ssl
 import sys
+import urllib.parse
 import threading
 import time
 
@@ -193,6 +195,9 @@ def serve(conn, sock, stream, head, body):
         cookie = head.get("cookie", "none")
         respond(conn, sock, stream, 200, [("set-cookie", "h2=yes; path=/")],
                 ("cookie: %s\n" % cookie).encode())
+    elif path.startswith("/alt-svc?"):
+        respond(conn, sock, stream, 200,
+                [("alt-svc", urllib.parse.unquote(path.split("?", 1)[1]))], b"alt over h2\n")
     elif path == "/headers":
         text = "".join("%s: %s\n" % (k, v) for k, v in head["_list"])
         respond(conn, sock, stream, 200, [], text.encode())
