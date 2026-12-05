@@ -131,7 +131,7 @@ sockopts() {
   fi
   timeout 20 strace -f -qq -e trace=setsockopt -o "$work/strace" "$curl" "$@" \
     > /dev/null 2> "$work/stderr"
-  got=$(sed -n 's/.*setsockopt([0-9]*, SOL_[A-Z]*, \([A-Z_]*\), \[\([0-9]*\)\].*/\1=\2/p' \
+  got=$(sed -n 's/.*setsockopt([0-9]*, SOL_[A-Z0-9]*, \([A-Z0-9_]*\), \[\([0-9]*\)\].*/\1=\2/p' \
     "$work/strace" | grep -v IP_RECVERR | tr '\n' ' ' | sed 's/ $//')
   if [ "$got" != "$want" ]; then
     echo "FAIL $name: '$got' (want '$want')"
@@ -1298,6 +1298,46 @@ sockopts "--no-keepalive" "TCP_NODELAY=1" -s --no-keepalive "http://127.0.0.1:$h
 sockopts "the same options over TLS" \
   "TCP_NODELAY=1 SO_KEEPALIVE=1 TCP_KEEPIDLE=60 TCP_KEEPINTVL=60 TCP_KEEPCNT=9" \
   -s --cacert "$certs/ca.pem" --resolve "localhost:$https:127.0.0.1" "https://localhost:$https/"
+# --ip-tos and --vlan-priority: curl sets them in its socket option callback, after its own
+# options and before the connect. securl sets them after the connect, in the same order.
+sockopts "--ip-tos and --vlan-priority after the TCP options" \
+  "TCP_NODELAY=1 SO_KEEPALIVE=1 TCP_KEEPIDLE=60 TCP_KEEPINTVL=60 TCP_KEEPCNT=9 IP_TOS=184 SO_PRIORITY=3" \
+  -s --ip-tos EF --vlan-priority 3 "http://127.0.0.1:$http/"
+sockopts "  a number for --ip-tos" "TCP_NODELAY=1 IP_TOS=8" \
+  -s --no-keepalive --ip-tos 8 "http://127.0.0.1:$http/"
+sockopts "  0 sets neither" "TCP_NODELAY=1" \
+  -s --no-keepalive --ip-tos CS0 --vlan-priority 0 "http://127.0.0.1:$http/"
+sockopts "  a Unix socket gets the priority alone" "SO_PRIORITY=3" \
+  -s --ip-tos EF --vlan-priority 3 --unix-socket "$usock" "http://example.com/"
+# Without CAP_NET_ADMIN, Linux refuses a priority above 6, and curl warns.
+if [ "$(id -u)" -ne 0 ]; then
+  check "--vlan-priority 7 without CAP_NET_ADMIN" 0 "hello over tls" -v --no-progress-meter \
+    --vlan-priority 7 "http://127.0.0.1:$http/"
+  stderr_order "  warns after the try and before the connection" "Trying 127.0.0.1:$http..." \
+    "Warning: VLAN priority 7 failed with errno 1: Operation not permitted" \
+    "Established connection to 127.0.0.1 (127.0.0.1 port $http)"
+  check "  once for a connection used twice" 0 "hello over tls
+hello over tls" --no-progress-meter --vlan-priority 7 "http://127.0.0.1:$http/" \
+    "http://127.0.0.1:$http/"
+  if [ "$(grep -c "^Warning: VLAN priority 7" "$work/stderr")" -eq 1 ]; then
+    echo "ok     one warning"
+  else
+    echo "FAIL   not one warning:"
+    sed 's/^/     /' "$work/stderr"
+    fail=1
+  fi
+  check "  and none with -s" 0 "hello over tls" -s --vlan-priority 7 "http://127.0.0.1:$http/"
+  stderr_lacks "  no warning" "Warning"
+fi
+"$curl" -s --ip-tos EF --libcurl "$work/libcurl.c" -o /dev/null "http://127.0.0.1:$http/"
+file_order "--libcurl names the socket option callback, as curl" "$work/libcurl.c" \
+  "CURLOPT_STDERR was set to an object pointer" \
+  "CURLOPT_SOCKOPTFUNCTION was set to a function pointer" \
+  "CURLOPT_SOCKOPTDATA was set to an object pointer"
+check "--ip-tos with a name in lower case" 2 "" -sS --ip-tos ef "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: option --ip-tos: expected a proper numerical parameter"
+check "--vlan-priority 8" 2 "" -sS --vlan-priority 8 "http://127.0.0.1:$http/"
+stderr_has "  with curl's message" "curl: option --vlan-priority: too large number"
 
 # --unix-socket: the request names the host of the URL, and goes to the socket file. A proxy,
 # --connect-to and --resolve do not apply to it, as in curl.
@@ -1916,8 +1956,11 @@ if command -v openssl > /dev/null 2>&1 \
     "https://localhost:$rhttps/"
   check "  nor over plain HTTP" 0 "hello over tls" -sS --crlfile "$rev/ca.pem" \
     "http://127.0.0.1:$http/"
+  # Wide lines, so that curl does not cut the long path.
+  curl_env="COLUMNS=1000"
   check "  a file that is not there" 2 "" -sS --crlfile "$work/no-such-file" \
     "https://localhost:$rhttps/"
+  curl_env=
   stderr_has "  with curl's message" "provided to --crlfile does not exist"
   check "  an empty name" 2 "" -sS --crlfile '' "https://localhost:$rhttps/"
   stderr_has "  with curl's message" "curl: The file '' provided to --crlfile does not exist"
@@ -1945,8 +1988,10 @@ if command -v openssl > /dev/null 2>&1 \
   check "  a file that holds no CRL" 82 "" -sS $rp --proxy-crlfile "$rev/ca.pem" \
     -x "https://localhost:$rtlsproxy" "http://127.0.0.1:$http/"
   stderr_has "  with curl's message" "curl: (82) error loading CRL file: $rev/ca.pem"
+  curl_env="COLUMNS=1000"
   check "  a file that is not there" 2 "" -sS --proxy-crlfile "$work/no-such-file" \
     -x "https://localhost:$rtlsproxy" "https://localhost:$https/"
+  curl_env=
   stderr_has "  with curl's message" "provided to --proxy-crlfile does not exist"
 
   # --cert-status: the server staples an OCSP response, which must say that its certificate is
@@ -2363,6 +2408,8 @@ timed "  which leaves other hosts alone" 0 "$three" 2900 4400 -sS $pz --parallel
 check "  the exit code of the last transfer that failed" 7 "hello over tls" -sS -Z \
   "http://127.0.0.1:1/" "http://127.0.0.1:$http/"
 check "  and with --fail-early" 7 "" -sS -Z --fail-early "http://127.0.0.1:1/" "$late"
+stderr_has "  which stops the other transfer, with curl's line" \
+  "curl: (42) Transfer aborted due to critical error in another transfer"
 jar=$work/parallel-jar
 rm -f "$jar"
 check "  one cookie jar for all" 0 "" -sS -Z -c "$jar" "http://127.0.0.1:$http/cookies-50-bad" \

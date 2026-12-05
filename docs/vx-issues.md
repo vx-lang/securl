@@ -25,6 +25,9 @@ Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
+- [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed on Vx main after the Vx that securl uses: a channel end moved into a task in a loop could be the end of a later pass.
+- [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so `-Z` hands its tasks their inputs through a shared list, and `make task-blocks` checks each block.
+- [#4634](https://github.com/vx-lang/Vx/issues/4634): `std::net` sets no socket option before the connect, so `--ip-tos` and `--vlan-priority` come after it, and there is no `--tcp-fastopen` or `--mptcp`.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
 - `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.
 - A raw pointer casts only to the same type or from a number, so `src/sys/tls.vx` keeps the address of its TLS trace as a number, from OpenSSL's allocator.

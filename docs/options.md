@@ -30,7 +30,8 @@ securl takes these options of curl, with curl's syntax, messages and exit codes:
 `--local-port` `--haproxy-protocol` `--haproxy-clientip` `--pinnedpubkey` `--crlfile`
 `--cert-status` `--proxy-cert` `--proxy-cert-type` `--proxy-key` `--proxy-key-type` `--proxy-pass`
 `--proxy-ciphers` `--proxy-tls13-ciphers` `--proxy-crlfile` `--proxy-pinnedpubkey` `--doh-url`
-`--doh-insecure` `--doh-cert-status` `--alt-svc` `--happy-eyeballs-timeout-ms`, and
+`--doh-insecure` `--doh-cert-status` `--alt-svc` `--happy-eyeballs-timeout-ms` `--ip-tos`
+`--vlan-priority`, and
 `--proxy-service-name` `--socks5-gssapi-service` `--service-name` (for GSS-API, which securl
 does not have).
 
@@ -56,6 +57,10 @@ does not have).
   the idle connections. Each opens its own connection at once, as with `--parallel-immediate`:
   securl does not multiplex transfers on one HTTP/2 connection. `--libcurl`, `--rate`, an
   upload from standard input, a trace file and `--doh-url` make them run one after another.
+- **`--ip-tos` and `--vlan-priority`:** curl sets them before the connect. Over TCP, securl
+  sets them after it, because Vx's `std::net` connects in one call (Vx #4634). So the
+  handshake goes without them, and only the connection that securl keeps can warn. Over
+  HTTP/3, they come before the connect, as in curl.
 - **`--speed-limit` and `--speed-time`:** curl's check, while securl reads. An upload that
   stops waits for `-m`.
 - **Progress meter and `-#`:** curl's meter and bar, also each second while no bytes come.

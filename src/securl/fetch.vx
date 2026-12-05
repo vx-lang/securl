@@ -983,7 +983,9 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
     count : 9,
     bind : no_bind(),
     scope_id : 0u32,
-    zone_scope : 0u32
+    zone_scope : 0u32,
+    tos : 0,
+    priority : 0
   };
   let mut conn = race_quietly(network, &candidates, &names, &options, cfg.happy_eyeballs_ms,
     deadline)?;
@@ -1032,8 +1034,9 @@ options : &SocketOptions, delay_ms : i64, deadline : Instant) -> Result<Conn, Fa
             continue;
           }
           let mut notes = Vec<Vec<u8>>::new();
+          let mut warnings = Vec<Vec<u8>>::new();
           match finish_dial(d.stream, &d.target, candidates.get_ref(d.index), names, deadline,
-            options, &started, &mut notes) {
+            options, &started, &mut notes, &mut warnings) {
             Result<Conn, Failure>::Ok(conn) => {
               return Result<Conn, Failure>::Ok(conn);
             },
@@ -1042,8 +1045,8 @@ options : &SocketOptions, delay_ms : i64, deadline : Instant) -> Result<Conn, Fa
             }
           }
         },
-        Result<DialDone, RecvError>::Err(_e) => {
-          if past_deadline(deadline) {
+        Result<DialDone, RecvError>::Err(e) => {
+          if past_deadline(deadline) || is_cancel(e) {
             return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
               "Operation timed out"));
           }
@@ -2849,7 +2852,9 @@ fn socket_options(cfg : &Config) -> SocketOptions {
     count : int_of(count),
     bind : no_bind(),
     scope_id : 0u32,
-    zone_scope : 0u32
+    zone_scope : 0u32,
+    tos : cfg.ip_tos as i32,
+    priority : cfg.vlan_priority as i32
   };
 }
 
@@ -3505,11 +3510,17 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
             continue;
           }
           let mut notes = d.notes;
+          let mut warnings = Vec<Vec<u8>>::new();
           let opened = finish_dial(d.stream, &d.target, candidates.get_ref(d.index), names,
-            deadline, options, &started, &mut notes);
+            deadline, options, &started, &mut notes, &mut warnings);
           if cfg.verbose {
             for note in notes.iter() {
               verbose_info(console, note);
+            }
+          }
+          if !cfg.silent {
+            for w in warnings.iter() {
+              console.to_stderr(&message_lines("Warning: ", w, cfg.columns));
             }
           }
           match opened {
@@ -3528,8 +3539,9 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
             }
           }
         },
-        Result<DialDone, RecvError>::Err(_e) => {
-          if past_deadline(deadline) {
+        Result<DialDone, RecvError>::Err(e) => {
+          // A cancel comes from `-Z` with `--fail-early`, which stops this transfer.
+          if past_deadline(deadline) || is_cancel(e) {
             // The caller words the message.
             return Result<Conn, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
               "Operation timed out"));
@@ -3539,6 +3551,18 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
     }
   };
   return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
+}
+
+/// Whether a wait ended because the `tasks` block of the task was cancelled.
+fn is_cancel(e : RecvError) -> bool {
+  match e {
+    RecvError::Cancelled() => {
+      return true;
+    },
+    _ => {
+      return false;
+    }
+  }
 }
 
 /// As libcurl's ngtcp2 filter, a QUIC handshake gives up after this long, unless
@@ -3609,45 +3633,19 @@ fn origin_config(tls : &TlsSettings, first_origin : bool) -> &TlsConfig {
   return &tls.server;
 }
 
-/// What the QUIC connects of a request tell the task that waits for them: a line of `-v`, the
-/// time to show the trust anchors, or with `done` the connection or the failure.
-struct QuicNews {
-  line : Vec<u8>,
-  anchors : bool,
-  done : bool,
-  link : Result<QuicLink, Failure>,
-}
-
-fn quic_news(news : &Sender<QuicNews>, line : Vec<u8>, anchors : bool) -> void {
-  let _sent = news.send(QuicNews {
-    line : line,
-    anchors : anchors,
-    done : false,
-    link : Result<QuicLink, Failure>::Err(fail_lit(0, ""))
-  });
-}
-
-fn quic_end(news : &Sender<QuicNews>, link : Result<QuicLink, Failure>) -> void {
-  let _sent = news.send(QuicNews {
-    line : Vec<u8>::new(),
-    anchors : false,
-    done : true,
-    link : link
-  });
-}
-
 /// The QUIC connects of a request in a task of their own, as libcurl's happy eyeballs do them
 /// for HTTP/3: each address in a task, in the order of `peer.candidates`, the next one when
 /// the ones before failed or after `he_ms`. Each handshake gives up after `handshake_ms`, and
-/// all of them at `deadline`. `news` gets the lines of `-v` and then the end.
+/// all of them at `deadline`. Each socket gets the type of service `tos` and the priority
+/// `priority` when they are above 0. `news` gets the lines of `-v` and curl's warnings, and
+/// then the end.
 fn quic_race_task(network : &Network, config : &TlsConfig, host : Vec<u8>, host_is_ip : bool,
-peer : QuicPeer, he_ms : i64, handshake_ms : i64, deadline : Instant, news : Sender<QuicNews>)
--> void {
+peer : QuicPeer, he_ms : i64, handshake_ms : i64, deadline : Instant, tos : i32, priority : i32,
+news : Sender<QuicNews>) -> void {
   let started = Instant::now();
   let (tx, rx) = channel<QuicDone>(peer.candidates.len() as i64);
   let mut race = Eyeballs::new(peer.candidates.len(), he_ms);
   let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
-  let mut first = true;
   // Each way out of the block is a `return`, which stops the connects that still run.
   tasks {
     while true {
@@ -3675,17 +3673,15 @@ peer : QuicPeer, he_ms : i64, handshake_ms : i64, deadline : Instant, news : Sen
         }
         push_lit(&mut m, "...");
         quic_news(&news, m, false);
-        if first {
-          first = false;
-          quic_news(&news, Vec<u8>::new(), true);
-        }
         let until = earliest(deadline,
           deadline_after(Duration::from_millis(handshake_ms as u64)));
         let target = clone_bytes(candidate);
         let peer_host = clone_bytes(&host);
         let done = tx.clone();
+        let heard = news.clone();
         spawn {
-          quic_dial_task(network, k, target, scope, config, peer_host, host_is_ip, until, done)
+          quic_dial_task(network, k, target, scope, config, peer_host, host_is_ip, until, tos,
+            priority, heard, done)
         };
         continue;
       }
@@ -3745,7 +3741,11 @@ fn quic_heard(n : QuicNews, tls : &TlsSettings, config : &TlsConfig,
 cfg : &Config, u : &Url, proxy : &Proxy, first_origin : bool, deadline : Instant,
 info : &mut TransferInfo, console : &mut Console) -> Option<Result<Conn, Failure>> {
   if !n.done {
-    if cfg.verbose && n.anchors {
+    if n.warning {
+      if !cfg.silent {
+        console.to_stderr(&message_lines("Warning: ", &n.line, cfg.columns));
+      }
+    } else if cfg.verbose && n.anchors {
       console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
       console.show_anchors_now();
     } else if cfg.verbose {
@@ -3819,14 +3819,17 @@ address : &Vec<u8>, first_origin : bool, deadline : Instant, info : &mut Transfe
 console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
   let peer = quic_lookup(network, cfg, u, proxy, address, deadline, info, console, looked_up)?;
   let config = origin_config(tls, first_origin);
-  let (tx, rx) = channel<QuicNews>((peer.candidates.len() as i64) * 4i64 + 8i64);
+  let (tx, rx) = channel<QuicNews>((peer.candidates.len() as i64) * 6i64 + 8i64);
   let host = clone_bytes(&u.host);
   let is_ip = host_is_address(&u.host, u.ipv6);
   let he_ms = cfg.happy_eyeballs_ms;
   let handshake_ms = handshake_limit_ms(cfg);
+  let tos = cfg.ip_tos as i32;
+  let priority = cfg.vlan_priority as i32;
   tasks {
     spawn {
-      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tx)
+      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tos,
+        priority, tx)
     };
     while true {
       match rx.recv() {
@@ -3865,15 +3868,18 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
   let mut options = socket_options(cfg);
   options.bind = local_bind(network, cfg)?;
   options.zone_scope = peer.zone_scope;
-  let (tx, rx) = channel<QuicNews>((peer.candidates.len() as i64) * 4i64 + 8i64);
+  let (tx, rx) = channel<QuicNews>((peer.candidates.len() as i64) * 6i64 + 8i64);
   let host = clone_bytes(&u.host);
   let is_ip = host_is_address(&u.host, u.ipv6);
   let he_ms = cfg.happy_eyeballs_ms;
   let handshake_ms = handshake_limit_ms(cfg);
+  let tos = cfg.ip_tos as i32;
+  let priority = cfg.vlan_priority as i32;
   let soft = earliest(deadline, deadline_after(Duration::from_millis((he_ms / 2i64) as u64)));
   tasks {
     spawn {
-      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tx)
+      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tos,
+        priority, tx)
     };
     let mut quic_failure = Option<Failure>::None();
     while quic_failure.is_none() {
@@ -4443,6 +4449,18 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
     verbose_info(console, &m);
   }
   let mut c = open_unix_conn(network, path, names, deadline)?;
+  // As curl's socket option callback, after the connect here: the priority, and no type of
+  // service, which a Unix socket does not have.
+  let mut warnings = Vec<Vec<u8>>::new();
+  if cfg.vlan_priority > 0i64 {
+    let priority = cfg.vlan_priority as i32;
+    push_priority_warning(&mut warnings, priority, set_priority(c.fd(), priority));
+  }
+  if !cfg.silent {
+    for w in warnings.iter() {
+      console.to_stderr(&message_lines("Warning: ", w, cfg.columns));
+    }
+  }
   push_lit(&mut shown, ":-1");
   c.remote_address = clone_bytes(&shown);
   info.remote_address = shown;

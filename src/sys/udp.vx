@@ -18,6 +18,7 @@ import std::sync::select;
 import std::sync::wait;
 import std::time;
 import std::vec;
+import sys::socket;
 
 extern "C" {
   fn socket(domain : i32, kind : i32, protocol : i32) -> i32;
@@ -42,6 +43,9 @@ struct UdpConn {
   fd : i32,
   // `is_ready` is true from this time on, so that a `select` wakes then.
   wake_at : Instant,
+  // The error numbers of the type of service and the priority that `udp_connect` set, or 0.
+  tos_errno : i32,
+  priority_errno : i32,
 
   invariant fd >= 0,
 }
@@ -105,10 +109,12 @@ fn sockaddr_of(ip : &Vec<u8>, port : i32, scope : u32) -> Vec<u8> {
 }
 
 /// A UDP socket connected to `ip` and `port`, with the scope id `scope` for an IPv6 address.
-/// When `local_ip` is not empty or `local_port` is not 0, it binds to them first. Making the
-/// socket needs the right to use the network.
+/// When `local_ip` is not empty or `local_port` is not 0, it binds to them first. Before that,
+/// a `tos` or `priority` above 0 sets the type of service or the priority of the socket, as
+/// curl's `--ip-tos` and `--vlan-priority` do; a failure only gives its error number. Making
+/// the socket needs the right to use the network.
 pub fn udp_connect(_network : &Network, ip : &Vec<u8>, port : i32, scope : u32,
-local_ip : &Vec<u8>, local_port : i32) -> Result<UdpConn, UdpError> {
+local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpConn, UdpError> {
   let mut family = UDP_AF_INET;
   if ip.len() == 16 {
     family = UDP_AF_INET6;
@@ -121,10 +127,18 @@ local_ip : &Vec<u8>, local_port : i32) -> Result<UdpConn, UdpError> {
     });
   }
   // From here, the drop of `conn` closes the socket.
-  let conn = UdpConn {
+  let mut conn = UdpConn {
     fd : fd,
-    wake_at : Instant::never()
+    wake_at : Instant::never(),
+    tos_errno : 0,
+    priority_errno : 0
   };
+  if tos > 0 {
+    conn.tos_errno = set_tos(fd, tos);
+  }
+  if priority > 0 {
+    conn.priority_errno = set_priority(fd, priority);
+  }
   if local_ip.len() > 0 || local_port != 0 {
     let mut any = Vec<u8>::new();
     let mut size = 4;
@@ -162,6 +176,16 @@ impl UdpConn {
   /// The file descriptor, for OpenSSL.
   pub fn fd(self : &UdpConn) -> i32 {
     return self.fd;
+  }
+
+  /// The error number of the type of service that `udp_connect` set, or 0.
+  pub fn tos_errno(self : &UdpConn) -> i32 {
+    return self.tos_errno;
+  }
+
+  /// The error number of the priority that `udp_connect` set, or 0.
+  pub fn priority_errno(self : &UdpConn) -> i32 {
+    return self.priority_errno;
   }
 
   /// The local end: its address (4 or 16 bytes) and then its port in 2 bytes, in network

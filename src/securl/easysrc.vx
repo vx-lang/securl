@@ -843,6 +843,11 @@ forms : &Vec<FormPart>) -> bool {
     set_long(src, "CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS", cfg.happy_eyeballs_ms);
   }
   set_flag(src, "CURLOPT_DISALLOW_USERNAME_IN_URL", cfg.disallow_username);
+  // curl sets `--ip-tos` and `--vlan-priority` in a socket option callback.
+  if cfg.ip_tos > 0i64 || cfg.vlan_priority > 0i64 {
+    set_ptr(src, "CURLOPT_SOCKOPTFUNCTION", true);
+    set_ptr(src, "CURLOPT_SOCKOPTDATA", false);
+  }
   return true;
 }
 

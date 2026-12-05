@@ -107,6 +107,32 @@ fn main() -> i32 {
   assert(eq_lit(&error_of(&words("--keepalive-time", "", "a", "b", "c")),
     "option --keepalive-time: expected a proper numerical parameter"), "no number");
 
+  // `--ip-tos`: a name of curl's table, with its case, or a number up to 255. `--vlan-priority`:
+  // 0 to 7.
+  assert(d.ip_tos == 0i64 && d.vlan_priority == 0i64, "no type of service and no priority");
+  let t = parsed(&words("--ip-tos", "EF", "--vlan-priority", "7", "-s"));
+  assert(t.ip_tos == 184i64 && t.vlan_priority == 7i64, "EF and 7");
+  assert(parsed(&words("--ip-tos", "VOICE-ADMIT", "-s", "-s", "-s")).ip_tos == 176i64,
+    "VOICE-ADMIT");
+  assert(parsed(&words("--ip-tos", "LOWDELAY", "-s", "-s", "-s")).ip_tos == 16i64, "LOWDELAY");
+  assert(parsed(&words("--ip-tos", "AF11", "-s", "-s", "-s")).ip_tos == 40i64, "AF11");
+  assert(parsed(&words("--ip-tos", "CS0", "-s", "-s", "-s")).ip_tos == 0i64, "CS0");
+  assert(parsed(&words("--ip-tos", "255", "-s", "-s", "-s")).ip_tos == 255i64, "255");
+  assert(eq_lit(&error_of(&words("--ip-tos", "ef", "a", "b", "c")),
+    "option --ip-tos: expected a proper numerical parameter"), "a name in lower case");
+  assert(eq_lit(&error_of(&words("--ip-tos", "256", "a", "b", "c")),
+    "option --ip-tos: too large number"), "256");
+  assert(eq_lit(&error_of(&words("--ip-tos", "-1", "a", "b", "c")),
+    "option --ip-tos: expected a positive numerical parameter"), "a negative type of service");
+  assert(eq_lit(&error_of(&words("--ip-tos", "0x10", "a", "b", "c")),
+    "option --ip-tos: expected a proper numerical parameter"), "a hexadecimal number");
+  assert(eq_lit(&error_of(&words("--vlan-priority", "8", "a", "b", "c")),
+    "option --vlan-priority: too large number"), "a priority of 8");
+  assert(eq_lit(&error_of(&words("--vlan-priority", "x", "a", "b", "c")),
+    "option --vlan-priority: expected a proper numerical parameter"), "no number");
+  assert(eq_lit(&error_of(&words("--vlan-priority", "99999999999999999999", "a", "b", "c")),
+    "option --vlan-priority: expected a proper numerical parameter"), "past 64 bits");
+
   // `--local-port` as curl's parse_localport: N, or N-M with one blank on each side of the
   // dash. 0 turns it off.
   let lp = parsed(&words("--local-port", "4000 - 4010", "--interface", "host!h", "-s"));

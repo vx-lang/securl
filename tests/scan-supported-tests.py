@@ -37,7 +37,8 @@ ipv4 ipv6 out-null skip-existing clobber rate trace-config libcurl
 tlsv1 tlsv1.0 tlsv1.1 tlsv1.2 tlsv1.3 tls-max proxy-tlsv1 proxy-service-name
 socks5-gssapi-service service-name preproxy parallel parallel-immediate parallel-max
 parallel-max-host remote-time create-dirs interface local-port haproxy-protocol haproxy-clientip
-styled-output speed-limit speed-time proto proto-redir socks5-basic crlf trace-ids
+styled-output speed-limit speed-time proto proto-redir socks5-basic crlf trace-ids ip-tos
+vlan-priority
 ciphers tls13-ciphers curves sigalgs alpn sessionid
 pinnedpubkey crlfile cert-status proxy-cert proxy-cert-type proxy-key proxy-key-type proxy-pass
 proxy-ciphers proxy-tls13-ciphers proxy-crlfile proxy-pinnedpubkey

@@ -62,6 +62,25 @@ has() {
     fail=1
   fi
 }
+# in_order NAME FILE TEXT...: FILE has lines that hold these texts, in this order.
+in_order() {
+  name=$1
+  file=$2
+  shift 2
+  at=0
+  for text in "$@"; do
+    found=$(T="$text" awk -v from="$at" 'NR > from && index($0, ENVIRON["T"]) { print NR; exit }' \
+      "$file")
+    if [ -z "$found" ]; then
+      echo "FAIL $name: no '$text' after line $at of:"
+      sed 's/^/     /' "$file" | head -40
+      fail=1
+      return
+    fi
+    at=$found
+  done
+  echo "ok   $name"
+}
 # lacks NAME TEXT FILE: FILE does not hold TEXT.
 lacks() {
   if grep -qF -- "$2" "$3"; then
@@ -203,6 +222,33 @@ has "an entry for HTTP/3 sends the request there" "alt-used: localhost:$port" "$
 has "  for the origin" ":authority: localhost:1" "$work/alt-out"
 has "  as curl says" "Alt-svc connecting from [h1]localhost:1 to [h3]localhost:$port" \
   "$work/alt-err"
+# --ip-tos and --vlan-priority: as curl, on each UDP socket before its connect, IPV6_TCLASS for
+# ::1, where nothing listens, and IP_TOS for 127.0.0.1.
+if command -v strace > /dev/null 2>&1; then
+  timeout 60 strace -f -qq -e trace=setsockopt -o "$work/strace" "$curl" -s $ca $h3 --ip-tos EF \
+    --vlan-priority 3 "$base/" > /dev/null 2>&1
+  got=$(sed -n 's/.*setsockopt([0-9]*, SOL_[A-Z0-9]*, \([A-Z0-9_]*\), \[\([0-9]*\)\].*/\1=\2/p' \
+    "$work/strace" | grep -E '^(IP_TOS|IPV6_TCLASS|SO_PRIORITY)=' | tr '\n' ' ' | sed 's/ $//')
+  if [ "$got" = "IPV6_TCLASS=184 SO_PRIORITY=3 IP_TOS=184 SO_PRIORITY=3" ]; then
+    echo "ok   --ip-tos and --vlan-priority on each UDP socket"
+  else
+    echo "FAIL --ip-tos and --vlan-priority on each UDP socket: '$got'"
+    fail=1
+  fi
+else
+  echo "skip --ip-tos and --vlan-priority on each UDP socket: no strace"
+fi
+# Without CAP_NET_ADMIN, Linux refuses a priority above 6, and curl warns for each socket, after
+# its try and before the trust anchors.
+if [ "$(id -u)" -ne 0 ]; then
+  check "--vlan-priority 7 without CAP_NET_ADMIN" 0 "hello over h3" -v --no-progress-meter $ca \
+    $h3 --vlan-priority 7 "$base/"
+  in_order "  warns for each socket" "$work/stderr" "Trying [::1]:$port..." \
+    "Warning: VLAN priority 7 failed with errno 1: Operation not permitted" "CAfile:" \
+    "QUIC: connection to ::1 port $port refused" "Trying 127.0.0.1:$port..." \
+    "Warning: VLAN priority 7 failed with errno 1: Operation not permitted" \
+    "Established connection to localhost (127.0.0.1 port $port)"
+fi
 "$curl" -sS $h3 --libcurl "$work/libcurl.c" $ca "$ip/" > /dev/null 2>&1
 has "--libcurl" "CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_3ONLY);" "$work/libcurl.c"
 "$curl" -V > "$work/version"

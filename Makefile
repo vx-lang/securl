@@ -2,6 +2,7 @@
 #
 #   make            build build/securl
 #   make audit      list each use of trusted code (unsafe, extern) in the program
+#   make task-blocks  check the heap block of each task against Vx #4633 (as long as a build)
 #   make unit       run the unit tests in tests/unit
 #   make test       run curl's own test suite against build/securl (see docs/testing.md)
 #   make test-supported   only the curl tests that use options securl has
@@ -63,6 +64,10 @@ build/securl: $(SRCS) $(TLS_DEPS)
 # The trusted code of the program, the check that the code with no trusted code makes no raw
 # pointer (tools/check-no-pointers.sh), and the check that only auth.vx sends a password
 # (tools/check-secrets.sh).
+# The size of the heap block of each task, which Vx can make too small (Vx #4633).
+task-blocks:
+	VXC="$(VXC)" PKGS="$(PKGS)" LLVM_BIN="$(LLVM_BIN)" tools/check-task-blocks.sh
+
 audit:
 	tools/check-no-pointers.sh
 	tools/check-secrets.sh
@@ -124,4 +129,4 @@ clean:
 distclean:
 	rm -rf build
 
-.PHONY: all audit unit test test-supported test-tls test-h2 test-h3 fuzz clean distclean openssl openssl-dev
+.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz clean distclean openssl openssl-dev

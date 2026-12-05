@@ -30,6 +30,12 @@ depends on timing, and passes in some runs.
 `CURL=/path/to/curl tests/tls/run.sh` runs the same checks against another curl; curl 8.23
 passes them too, and a curl built with ngtcp2 passes `tests/h3/run.sh`.
 
+## Task blocks
+
+Until Vx #4633 is fixed, vxc can give a task a heap block that is too small for its values.
+`make task-blocks` compiles securl to LLVM IR and checks each block against the layout of the
+machine. It takes as long as a build. Run it after a change to the values that a `spawn` takes.
+
 ## Fuzzing
 
 `make fuzz FUZZ_TIME=60` runs libFuzzer on 16 parsers. vxc has no fuzzer option, so

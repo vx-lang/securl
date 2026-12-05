@@ -182,6 +182,9 @@ struct SocketOptions {
   scope_id : u32,
   // The scope id of the zone of the URL alone, which the address of `--interface` must have.
   zone_scope : u32,
+  // `--ip-tos` and `--vlan-priority`, or 0 to leave the ones of the system.
+  tos : i32,
+  priority : i32,
 }
 
 /// Where `--interface` and `--local-port` bind the socket before the connect, as libcurl's
@@ -1065,10 +1068,15 @@ bind : &LocalBind, zone_scope : u32, done : Sender<DialDone>) -> void {
 /// the socket options `options`, or curl's failure for it. `names` and `target`, the text of
 /// `address`, are for the messages, and `started` is the time that the connects began. Each
 /// wait of the connection gives up at `deadline`, which `Instant::never()` turns off. curl's
-/// lines of `-v` about a failed connect go to `notes`.
+/// lines of `-v` about a failed connect go to `notes`, and its warnings about the options that
+/// the system refused go to `warnings`.
+///
+/// curl sets the type of service and the priority before the connect. `std::net` connects in
+/// one call, so securl sets them after it: the packets of the handshake go without them.
 pub fn finish_dial(dialed : Result<TcpStream, ConnectFailure>, target : &String,
 address : &Vec<u8>, names : &ConnNames, deadline : Instant, options : &SocketOptions,
-started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
+started : &Instant, notes : &mut Vec<Vec<u8>>, warnings : &mut Vec<Vec<u8>>)
+-> Result<Conn, Failure> {
   match dialed {
     Result<TcpStream, ConnectFailure>::Ok(stream) => {
       if options.nodelay {
@@ -1076,6 +1084,13 @@ started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
       }
       if options.keepalive {
         set_keepalive(&stream, options.idle, options.interval, options.count);
+      }
+      if options.tos > 0 {
+        push_tos_warning(warnings, options.tos, set_tos(stream.fd(), options.tos));
+      }
+      if options.priority > 0 {
+        push_priority_warning(warnings, options.priority,
+          set_priority(stream.fd(), options.priority));
       }
       let local = end_of(&stream, false);
       let mut peer = end_of(&stream, true);
@@ -1127,12 +1142,83 @@ started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<Conn, Failure> {
   }
 }
 
+/// What the QUIC connects of a request tell the task that waits for them: a line of `-v`, a
+/// warning of curl with `warning`, the time to show the trust anchors, or with `done` the
+/// connection or the failure.
+struct QuicNews {
+  line : Vec<u8>,
+  warning : bool,
+  anchors : bool,
+  done : bool,
+  link : Result<QuicLink, Failure>,
+}
+
+pub fn quic_news(news : &Sender<QuicNews>, line : Vec<u8>, anchors : bool) -> void {
+  let _sent = news.send(QuicNews {
+    line : line,
+    warning : false,
+    anchors : anchors,
+    done : false,
+    link : Result<QuicLink, Failure>::Err(fail_lit(0, ""))
+  });
+}
+
+pub fn quic_warning(news : &Sender<QuicNews>, line : Vec<u8>) -> void {
+  let _sent = news.send(QuicNews {
+    line : line,
+    warning : true,
+    anchors : false,
+    done : false,
+    link : Result<QuicLink, Failure>::Err(fail_lit(0, ""))
+  });
+}
+
+pub fn quic_end(news : &Sender<QuicNews>, link : Result<QuicLink, Failure>) -> void {
+  let _sent = news.send(QuicNews {
+    line : Vec<u8>::new(),
+    warning : false,
+    anchors : false,
+    done : true,
+    link : link
+  });
+}
+
 /// The end of one QUIC connect of `quic_dial_task`: the connection after its handshake, or why
 /// it failed.
 struct QuicDone {
   index : i32,
   // The connection, or the code of curl's error.
   stream : Result<NetStream, i32>,
+}
+
+/// curl's warning when the system refused the type of service `tos` with the error `errno`,
+/// into `warnings`. Nothing for an `errno` of 0.
+pub fn push_tos_warning(warnings : &mut Vec<Vec<u8>>, tos : i32, errno : i32) -> void {
+  if errno == 0 {
+    return;
+  }
+  let mut m = lit("Setting type of service to ");
+  push_i64(&mut m, tos as i64);
+  push_lit(&mut m, " failed with errno ");
+  push_i64(&mut m, errno as i64);
+  push_lit(&mut m, ": ");
+  append(&mut m, &connect_error_text(NetError::Os(errno)));
+  warnings.push(m);
+}
+
+/// curl's warning when the system refused the priority `priority` with the error `errno`, into
+/// `warnings`. Nothing for an `errno` of 0.
+pub fn push_priority_warning(warnings : &mut Vec<Vec<u8>>, priority : i32, errno : i32) -> void {
+  if errno == 0 {
+    return;
+  }
+  let mut m = lit("VLAN priority ");
+  push_i64(&mut m, priority as i64);
+  push_lit(&mut m, " failed with errno ");
+  push_i64(&mut m, errno as i64);
+  push_lit(&mut m, ": ");
+  append(&mut m, &connect_error_text(NetError::Os(errno)));
+  warnings.push(m);
 }
 
 /// The address of 4 or 16 bytes and the port of the text `address`, `ip:port` or `[ip]:port`,
@@ -1167,16 +1253,34 @@ fn port_number(address : &Vec<u8>) -> i32 {
 }
 
 /// One QUIC connect of HTTP/3 to `address`, with the scope id `scope` for IPv6, in a task of
-/// its own: the UDP socket, and the handshake with `host` as `config` says, which gives up at
-/// `until`. It sends the result on `done`.
+/// its own: the UDP socket, with the type of service `tos` and the priority `priority` when
+/// they are above 0, and the handshake with `host` as `config` says, which gives up at
+/// `until`. As in curl, `news` gets the warnings about the options of the socket, and then, for
+/// the first connect of the request, number 0, the time to show the trust anchors. It sends
+/// the result on `done`.
+///
+/// The task takes no more small values than these: with a `bool` after `until`, its heap block
+/// was too small (Vx #4633).
 pub fn quic_dial_task(network : &Network, index : i32, address : Vec<u8>, scope : u32,
-config : &TlsConfig, host : Vec<u8>, host_is_ip : bool, until : Instant,
-done : Sender<QuicDone>) -> void {
+config : &TlsConfig, host : Vec<u8>, host_is_ip : bool, until : Instant, tos : i32,
+priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
   let ip = address_bytes(&address);
   let mut result = Result<NetStream, i32>::Err(COULDNT_CONNECT);
+  let mut anchors = index == 0;
   if ip.len() > 0 {
-    match udp_connect(network, &ip, port_number(&address), scope, &Vec<u8>::new(), 0) {
+    match udp_connect(network, &ip, port_number(&address), scope, &Vec<u8>::new(), 0, tos,
+      priority) {
       Result<UdpConn, UdpError>::Ok(udp) => {
+        let mut warnings = Vec<Vec<u8>>::new();
+        push_tos_warning(&mut warnings, tos, udp.tos_errno());
+        push_priority_warning(&mut warnings, priority, udp.priority_errno());
+        for w in warnings.iter() {
+          quic_warning(&news, clone_bytes(w));
+        }
+        if anchors {
+          anchors = false;
+          quic_news(&news, Vec<u8>::new(), true);
+        }
         let mut s = NetStream::quic(udp);
         match s.start_quic(config, &host, host_is_ip, until) {
           Result<i32, TlsError>::Ok(_ready) => {
@@ -1189,6 +1293,9 @@ done : Sender<QuicDone>) -> void {
       },
       Result<UdpConn, UdpError>::Err(_e) => {}
     }
+  }
+  if anchors {
+    quic_news(&news, Vec<u8>::new(), true);
   }
   let _sent = done.send(QuicDone {
     index : index,

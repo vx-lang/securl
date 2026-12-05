@@ -2,8 +2,12 @@
 
 ## Unreleased
 
+- **`--ip-tos` and `--vlan-priority`:** the type of service and the priority of the packets,
+  with curl's names and warnings. Over TCP they are set after the connect, so the handshake
+  goes without them (Vx #4634).
 - **`--parallel`:** the transfers run at the same time, at most `--parallel-max` of them and
-  `--parallel-max-host` to one host, with curl's meter and exit code.
+  `--parallel-max-host` to one host, with curl's meter and exit code. `--fail-early` stops the
+  others, each with curl's error 42.
 - **HTTP/3:** `--http3-only` sends HTTPS requests over QUIC, and `--http3` falls back to TCP
   when QUIC gets no answer within 100 ms, as in curl. An `h3` entry of Alt-Svc moves a transfer
   to HTTP/3. QUIC comes from OpenSSL 3.5; HTTP/3 and QPACK (with no dynamic table) are in Vx.

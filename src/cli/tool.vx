@@ -18,6 +18,7 @@ import std::string;
 import std::sync::arc;
 import std::sync::channel;
 import std::sync::mutex;
+import std::sync::wait;
 import std::time;
 import std::vec;
 import sys::console;
@@ -683,9 +684,14 @@ fn lit_then_lit(a : &Vec<u8>, s : *const i8) -> Vec<u8> {
 }
 
 /// Print `curl: (code) message` unless `-s` asks for silence and `-S` does not bring errors
-/// back.
+/// back. A transfer of `-Z` that `--fail-early` stopped gets curl's line for that.
 fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
   if cfg.silent && !cfg.show_error {
+    return;
+  }
+  if cancelled() {
+    console.to_stderr(&lit(
+      "curl: (42) Transfer aborted due to critical error in another transfer\n"));
     return;
   }
   let mut m = lit("curl: (");

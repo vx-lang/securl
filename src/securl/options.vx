@@ -179,6 +179,12 @@ struct Config {
   // `--happy-eyeballs-timeout-ms`: the milliseconds before a connect tries the next address
   // while the one before it still connects, 200 as in libcurl.
   happy_eyeballs_ms : i64,
+  // `--ip-tos`: the type of service of the IP packets (IP_TOS, or IPV6_TCLASS for IPv6), or 0
+  // to leave the one of the system.
+  ip_tos : i64,
+  // `--vlan-priority`: the priority of the packets of the socket (SO_PRIORITY), 0 to 7, or 0
+  // to leave the one of the system.
+  vlan_priority : i64,
   // `--speed-limit` and `--speed-time`: a transfer slower than this many bytes per second for
   // this many seconds stops, as in curl. 0 and 0 when not given.
   speed_limit : i64,
@@ -509,6 +515,8 @@ pub fn default_config() -> Config {
     keepalive_time : 0i64,
     keepalive_cnt : 0i64,
     happy_eyeballs_ms : 200i64,
+    ip_tos : 0i64,
+    vlan_priority : 0i64,
     speed_limit : 0i64,
     speed_time : 0i64,
     crlf : false,
@@ -870,6 +878,8 @@ const OPT_ALT_SVC : i32 = 187;
 const OPT_HAPPY_EYEBALLS : i32 = 188;
 const OPT_HTTP3 : i32 = 189;
 const OPT_HTTP3_ONLY : i32 = 190;
+const OPT_IP_TOS : i32 = 191;
+const OPT_VLAN_PRIORITY : i32 = 192;
 
 // curl's CURLAUTH_BASIC, for `--socks5-basic`.
 const SOCKS5_AUTH_BASIC : i32 = 1;
@@ -1079,6 +1089,8 @@ fn long_option(name : &Vec<u8>) -> i32 {
   if eq_lit(name, "doh-cert-status") { return OPT_DOH_CERT_STATUS; }
   if eq_lit(name, "alt-svc") { return OPT_ALT_SVC; }
   if eq_lit(name, "happy-eyeballs-timeout-ms") { return OPT_HAPPY_EYEBALLS; }
+  if eq_lit(name, "ip-tos") { return OPT_IP_TOS; }
+  if eq_lit(name, "vlan-priority") { return OPT_VLAN_PRIORITY; }
   return OPT_UNKNOWN;
 }
 
@@ -1158,7 +1170,7 @@ fn takes_value(id : i32) -> bool {
     || (id >= OPT_CIPHERS && id <= OPT_SIGALGS) || id == OPT_SSL_SESSIONS
     || id == OPT_AWS_SIGV4 || (id >= OPT_PINNEDPUBKEY && id <= OPT_PROXY_TLS13_CIPHERS
       && id != OPT_CERT_STATUS) || id == OPT_DOH_URL || id == OPT_ALT_SVC
-    || id == OPT_HAPPY_EYEBALLS;
+    || id == OPT_HAPPY_EYEBALLS || id == OPT_IP_TOS || id == OPT_VLAN_PRIORITY;
 }
 
 /// The long name of an option whose value curl hides from other programs (`ARG_CLEAR`), and
@@ -1491,6 +1503,57 @@ fn unsigned_arg(value : &Vec<u8>, shown : &Vec<u8>) -> Result<i64, Failure> {
 }
 
 const I64_MAX : i64 = 9223372036854775807i64;
+
+/// The value of `--ip-tos`, as curl reads it: one of the names of its table, with the same
+/// case, or a number from 0 to 255.
+fn tos_arg(value : &Vec<u8>, shown : &Vec<u8>) -> Result<i64, Failure> {
+  let named = tos_of_name(value);
+  if named >= 0 {
+    return Result<i64, Failure>::Ok(named as i64);
+  }
+  let n = unsigned_arg(value, shown)?;
+  if n > 255i64 {
+    return Result<i64, Failure>::Err(option_error(shown, "too large number"));
+  }
+  return Result<i64, Failure>::Ok(n);
+}
+
+/// The type of service that curl's table gives the name `name`, or -1: the classes of
+/// Differentiated Services, their ECN bits, and the old names of RFC 1349.
+fn tos_of_name(name : &Vec<u8>) -> i32 {
+  if eq_lit(name, "AF11") { return 40; }
+  if eq_lit(name, "AF12") { return 48; }
+  if eq_lit(name, "AF13") { return 56; }
+  if eq_lit(name, "AF21") { return 72; }
+  if eq_lit(name, "AF22") { return 80; }
+  if eq_lit(name, "AF23") { return 88; }
+  if eq_lit(name, "AF31") { return 104; }
+  if eq_lit(name, "AF32") { return 112; }
+  if eq_lit(name, "AF33") { return 120; }
+  if eq_lit(name, "AF41") { return 136; }
+  if eq_lit(name, "AF42") { return 144; }
+  if eq_lit(name, "AF43") { return 152; }
+  if eq_lit(name, "CE") { return 3; }
+  if eq_lit(name, "CS0") { return 0; }
+  if eq_lit(name, "CS1") { return 32; }
+  if eq_lit(name, "CS2") { return 64; }
+  if eq_lit(name, "CS3") { return 96; }
+  if eq_lit(name, "CS4") { return 128; }
+  if eq_lit(name, "CS5") { return 160; }
+  if eq_lit(name, "CS6") { return 192; }
+  if eq_lit(name, "CS7") { return 224; }
+  if eq_lit(name, "ECT0") { return 2; }
+  if eq_lit(name, "ECT1") { return 1; }
+  if eq_lit(name, "EF") { return 184; }
+  if eq_lit(name, "LE") { return 4; }
+  if eq_lit(name, "LOWCOST") { return 2; }
+  if eq_lit(name, "LOWDELAY") { return 16; }
+  if eq_lit(name, "MINCOST") { return 2; }
+  if eq_lit(name, "RELIABILITY") { return 4; }
+  if eq_lit(name, "THROUGHPUT") { return 8; }
+  if eq_lit(name, "VOICE-ADMIT") { return 176; }
+  return -1;
+}
 
 /// The decimal number at `at` of `s`, as curl's `curlx_str_number` reads it: digits only. Gives
 /// the index after it and puts the number in `out`, or -1 for no digits and -2 for a number
@@ -2461,6 +2524,18 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
   }
   if id == OPT_HAPPY_EYEBALLS {
     cfg.happy_eyeballs_ms = unsigned_arg(value, shown)?;
+    return done();
+  }
+  if id == OPT_IP_TOS {
+    cfg.ip_tos = tos_arg(value, shown)?;
+    return done();
+  }
+  if id == OPT_VLAN_PRIORITY {
+    let priority = unsigned_arg(value, shown)?;
+    if priority > 7i64 {
+      return Result<i32, Failure>::Err(option_error(shown, "too large number"));
+    }
+    cfg.vlan_priority = priority;
     return done();
   }
   // As curl: either option alone gives the other its default, a second or 1 byte per second.
