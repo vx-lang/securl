@@ -1,6 +1,9 @@
 # Changes
 
-## Unreleased
+## 0.7.0 (2026-12-05)
+
+HTTP/3, happy eyeballs, transfers in parallel, DNS over HTTPS, Alt-Svc, and many more of
+curl's options, messages and lines of `-v`.
 
 - **`--ip-tos` and `--vlan-priority`:** the type of service and the priority of the packets,
   with curl's names and warnings. Over TCP they are set after the connect, so the handshake

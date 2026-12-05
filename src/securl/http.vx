@@ -16,7 +16,7 @@ import securl::url;
 
 /// The text that securl gives as its version, and sends in `User-Agent`.
 pub fn securl_version() -> Vec<u8> {
-  return lit("0.1.0-securl");
+  return lit("0.7.0-securl");
 }
 
 // The kinds of request: no body, a POST body, an upload with PUT, or HEAD.
