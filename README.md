@@ -7,7 +7,7 @@ Vx.
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 435 trusted items left, 387 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 456 trusted items left, 398 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -75,7 +75,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 ```
 src/securl/   the protocol code, with no trusted code
 src/cli/      the tool, and src/disk/ its files
-src/sys/      the trusted code: OpenSSL, UDP and TCP sockets, interfaces, string literals
+src/sys/      the trusted code: OpenSSL, UDP and TCP sockets, interfaces, string literals, byte copies
 tests/        unit, TLS, HTTP/2, HTTP/3 and fuzz tests, and the curl test runner
 tools/        build checks and fuzz scripts
 ```

@@ -9,8 +9,11 @@
 - **`make bench`:** times securl against a curl on the same transfers from a local nginx,
   uploads too. `CASES=upload make bench` runs some of them.
 - **Faster:** securl builds with `-O2` (`VXFLAGS`); vxc's default is `-O0` (#28). Copies of
-  bytes go in one step, and the gzip and brotli decoders read a prefix code of up to 9 bits in
-  one step (#32, #33).
+  bytes go in one step, or 16 bytes at a time when short, and the gzip, brotli and zstd
+  decoders read their bits in one load and keep their history in place (#32, #33). The TLS
+  contexts and the certificate authorities wait for the first TLS connection, so a plain
+  `http://` URL loads neither (#34). A transfer takes fewer shared locks, which `-Z` waits on
+  (#30), and HTTP/3 handles the events of QUIC once for each wait, as curl does.
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good
