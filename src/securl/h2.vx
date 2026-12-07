@@ -864,9 +864,14 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
       }
       let _c = handle_control(h, c, &f)?;
     }
+    // At most 16 KiB, a TLS record, as curl's frames: a server may allow frames and windows of
+    // megabytes, and each frame is a piece of the body in memory.
     let mut size = body.len() - sent;
     if size > (h.peer_max_frame as i64) {
       size = h.peer_max_frame as i64;
+    }
+    if size > 16384i64 {
+      size = 16384i64;
     }
     if size > h.send_conn {
       size = h.send_conn;
