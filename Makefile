@@ -74,6 +74,7 @@ task-blocks:
 audit:
 	tools/check-no-pointers.sh
 	tools/check-secrets.sh
+	tools/check-vx-leaks.sh
 	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(PKGS) --audit src/main.vx
 
 unit: $(TLS_DEPS)
