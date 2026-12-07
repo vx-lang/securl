@@ -3104,7 +3104,8 @@ console : &mut Console, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
   trace_protocol(&c, cfg, secure, proxy.used && is_http_proxy(proxy.kind) && !tunnel,
     proxy.used && proxy.kind == PROXY_HTTPS, console);
   if cfg.verbose {
-    verbose_info(console, &established(cfg, u, proxy, &c)?);
+    let line = established(cfg, u, proxy, &c)?;
+    verbose_info(console, &line);
   }
   return Result<Conn, Failure>::Ok(c);
 }
@@ -3552,7 +3553,8 @@ looked_up : &mut Lookups) -> Result<Conn, Failure> {
     deadline)?;
   info.time_namelookup = info.time_namelookup + (looking.elapsed().as_micros() as i64);
   // The scope id of the zone of an IPv6 address in the URL, as in `[fe80::1%25eth0]`.
-  options.zone_scope = zone_scope(&peer_zone(cfg, u, proxy)?);
+  let zone = peer_zone(cfg, u, proxy)?;
+  options.zone_scope = zone_scope(&zone);
   return race_connect(network, cfg, &candidates, &names, &options, deadline, info, console,
     looked_up);
 }
@@ -3705,10 +3707,11 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console, looked_up 
   let candidates = peer_addresses(network, cfg, &name, address, &names, looked_up, console,
     deadline)?;
   info.time_namelookup = info.time_namelookup + (looking.elapsed().as_micros() as i64);
+  let zone = peer_zone(cfg, u, proxy)?;
   return Result<QuicPeer, Failure>::Ok(QuicPeer {
     candidates : candidates,
     names : names,
-    zone_scope : zone_scope(&peer_zone(cfg, u, proxy)?)
+    zone_scope : zone_scope(&zone)
   });
 }
 
@@ -3893,7 +3896,8 @@ proxy : &Proxy, first_origin : bool, info : &mut TransferInfo, console : &mut Co
     }
   }
   if cfg.verbose {
-    verbose_info(console, &established(cfg, u, proxy, &c)?);
+    let line = established(cfg, u, proxy, &c)?;
+    verbose_info(console, &line);
   }
   return Result<Conn, Failure>::Ok(c);
 }
@@ -4825,7 +4829,8 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     // A chunked body goes from memory, as its chunks.
     let mut chunks = memory_body(Vec<u8>::new());
     if sends_body_now && chunked_upload {
-      chunks = memory_body(chunk_encode(&body.whole()?));
+      let whole = body.whole()?;
+      chunks = memory_body(chunk_encode(&whole));
     }
     // As libcurl, the first write holds the head and as much of the body as its buffer of 64
     // KiB has room for, unless the body waits.
@@ -4840,9 +4845,11 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     if first > 0 {
       let mut start = clone_bytes(&request);
       if chunked_upload {
-        append(&mut start, &chunks.piece(0i64, first as i64)?);
+        let part = chunks.piece(0i64, first as i64)?;
+        append(&mut start, &part);
       } else {
-        append(&mut start, &body.piece(0i64, first as i64)?);
+        let part = body.piece(0i64, first as i64)?;
+        append(&mut start, &part);
       }
       let _sent = c.send(&start)?;
     } else {

@@ -812,7 +812,8 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
     if end > body.len() {
       end = body.len();
     }
-    let frame = h3_frame(H3_DATA, &body.piece(sent, end)?);
+    let piece = body.piece(sent, end)?;
+    let frame = h3_frame(H3_DATA, &piece);
     if !send_all(h, c, s, &frame, end == body.len())? {
       // The response ended before the body went: stop sending it (RFC 9114, 4.1).
       h.body_sent = sent;

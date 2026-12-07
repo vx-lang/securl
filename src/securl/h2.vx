@@ -884,7 +884,9 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
       let _d = write_frame_range(c, FRAME_DATA, f, h.stream, body.memory(), sent as i32,
         end as i32)?;
     } else {
-      let _d = write_frame(c, FRAME_DATA, f, h.stream, &body.piece(sent, end)?)?;
+      // Named, as Vx leaks a temporary of `&f()?` in a block.
+      let piece = body.piece(sent, end)?;
+      let _d = write_frame(c, FRAME_DATA, f, h.stream, &piece)?;
     }
     h.send_conn = h.send_conn - size;
     h.send_stream = h.send_stream - size;
