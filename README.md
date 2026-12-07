@@ -7,7 +7,7 @@ Vx.
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 456 trusted items left, 398 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 458 trusted items left, 398 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -60,14 +60,14 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 - **Cookies, HSTS and Alt-Svc:** libcurl's cookie engine, `-b`, `-c`, `--hsts` and
   `--alt-svc`.
 - **Globbing:** `{a,b}` and `[1-9]` in URLs, and `#1` in `-o`.
-- **Parallel transfers:** `-Z`, with `--parallel-max` and `--parallel-max-host`.
+- **Parallel transfers:** `-Z`, with `--parallel-max` and `--parallel-max-host`, multiplexed
+  on HTTP/2 connections.
 
 [docs/options.md](docs/options.md) lists every option.
 
 ## Not done yet
 
 - `Upgrade: h2c`, and HTTP/2 or HTTP/3 through a proxy.
-- Several transfers on one HTTP/2 connection with `--parallel`.
 - PKCS#12 certificates.
 
 ## Layout

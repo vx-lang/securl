@@ -1,0 +1,301 @@
+// The task that owns the shared HTTP/2 connections of `--parallel` (securl::h2 has their
+// frames, securl::pool their list). A transfer that opens an HTTP/2 connection that others may
+// share gives it to the pool (`Pool::adopt`), and the task takes it from there. Then the task
+// opens the streams that the transfers ask for, and waits on the sockets of the connections and
+// on the commands of the transfers at once, so that a response on one stream and a request for
+// another never wait for each other.
+import core::mem;
+import core::option;
+import core::result;
+import std::sync::channel;
+import std::sync::mutex;
+import std::sync::select;
+import std::vec;
+import sys::tls;
+import securl::conn;
+import securl::failure;
+import securl::h2;
+import securl::pool;
+
+// The frames that the task reads from one connection before it looks at the commands again.
+const FRAMES_IN_TURN : i32 = 64;
+
+/// The sockets of the connections, as a source of `select`: ready when one can be read.
+struct Sockets {
+  fds : Vec<i32>,
+}
+
+impl WaitSource for Sockets {
+  fn is_ready(self : &Sockets) -> bool {
+    for fd in self.fds.iter() {
+      if fd_readable(*fd) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  fn watch(self : &Sockets, w : &Waiter) -> void {
+    for fd in self.fds.iter() {
+      w.watch_fd(*fd);
+    }
+  }
+
+  fn unwatch(self : &Sockets, w : &Waiter) -> void {
+    for fd in self.fds.iter() {
+      w.unwatch_fd(*fd);
+    }
+  }
+}
+
+fn is_closed(e : &TryRecvError) -> bool {
+  match e {
+    TryRecvError::Closed => {
+      return true;
+    },
+    _ => {
+      return false;
+    }
+  }
+}
+
+/// Run the task, with the commands of the receiver in `given` and the shared connections of
+/// `pool`, until CMD_STOP, or until the block of the transfers ends. The connections close as
+/// it ends. The receiver comes in a `Mutex`, as a task may not borrow one.
+pub fn run_hub(given : &Mutex<Option<Receiver<MuxCmd>>>, pool : &Pool) -> void {
+  let mut taken = take_receiver(given);
+  match taken.take() {
+    Option<Receiver<MuxCmd>>::Some(cmds) => {
+      serve_commands(&cmds, pool);
+    },
+    Option<Receiver<MuxCmd>>::None() => {}
+  }
+}
+
+fn take_receiver(given : &Mutex<Option<Receiver<MuxCmd>>>) -> Option<Receiver<MuxCmd>> {
+  let mut g = given.lock();
+  return g.get().take();
+}
+
+fn serve_commands(cmds : &Receiver<MuxCmd>, pool : &Pool) -> void {
+  let mut p = pool.share();
+  let mut conns = Vec<MuxConn>::new();
+  loop {
+    loop {
+      match cmds.try_recv() {
+        Result<MuxCmd, TryRecvError>::Ok(cmd) => {
+          if cmd.kind == CMD_STOP {
+            return;
+          }
+          command(&mut conns, cmd, &mut p);
+        },
+        Result<MuxCmd, TryRecvError>::Err(e) => {
+          if is_closed(&e) {
+            return;
+          }
+          break;
+        }
+      }
+    }
+    let more = serve(&mut conns);
+    settle_all(&mut conns, &mut p);
+    if !more {
+      let mut socks = Sockets {
+        fds : Vec<i32>::new()
+      };
+      for m in conns.iter() {
+        socks.fds.push(m.conn.fd());
+      }
+      match select2(cmds, &socks) {
+        Result<i32, SelectError>::Ok(_i) => {},
+        Result<i32, SelectError>::Err(_e) => {
+          return;
+        }
+      }
+    }
+  }
+}
+
+/// The place of the connection `id` in `conns`, or -1.
+fn conn_at(conns : &Vec<MuxConn>, id : i32) -> i32 {
+  let mut i = 0;
+  for m in conns.iter() {
+    if m.id == id {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+/// Take the connections that wait in the pool, and start them.
+fn adopt_all(conns : &mut Vec<MuxConn>, pool : &mut Pool) -> void {
+  let mut adopted = pool.take_adopted();
+  loop {
+    match adopted.pop() {
+      Option<MuxConn>::Some(taken) => {
+        let mut m = taken;
+        match m.start() {
+          Result<i32, Failure>::Ok(_s) => {},
+          Result<i32, Failure>::Err(f) => {
+            m.fail(&f);
+          }
+        }
+        conns.push(m);
+      },
+      Option<MuxConn>::None() => {
+        break;
+      }
+    }
+  }
+}
+
+/// Do the command `cmd` of a transfer.
+fn command(conns : &mut Vec<MuxConn>, cmd : MuxCmd, pool : &mut Pool) -> void {
+  let mut c = cmd;
+  if c.kind == CMD_ADOPT {
+    adopt_all(conns, pool);
+    return;
+  }
+  let mut at = conn_at(conns, c.conn);
+  if at < 0 {
+    // A connection that the pool shares already may wait in it still.
+    adopt_all(conns, pool);
+    at = conn_at(conns, c.conn);
+  }
+  if at < 0 {
+    // The connection is gone: a request goes again on a new one.
+    if c.kind == CMD_OPEN {
+      match c.take_open() {
+        Option<MuxOpen>::Some(open) => {
+          refuse_open(open);
+        },
+        Option<MuxOpen>::None() => {}
+      }
+      pool.streams_done(c.conn, 1);
+    }
+    if c.kind == CMD_RESET && c.n < 0i64 {
+      pool.streams_done(c.conn, 1);
+    }
+    return;
+  }
+  let picked = take_conn(conns, at);
+  match picked {
+    Option<MuxConn>::Some(taken) => {
+      let mut m = taken;
+      let mut done = Result<i32, Failure>::Ok(0);
+      if c.kind == CMD_OPEN {
+        match c.take_open() {
+          Option<MuxOpen>::Some(open) => {
+            done = m.open(c.ticket, open);
+          },
+          Option<MuxOpen>::None() => {}
+        }
+      }
+      if c.kind == CMD_CONSUMED {
+        done = m.consumed(c.ticket, c.n);
+      }
+      if c.kind == CMD_RESET {
+        done = m.reset(c.ticket, c.n);
+      }
+      match done {
+        Result<i32, Failure>::Ok(_n) => {},
+        Result<i32, Failure>::Err(f) => {
+          m.fail(&f);
+        }
+      }
+      conns.push(m);
+    },
+    Option<MuxConn>::None() => {}
+  }
+}
+
+/// Take the connection at `at` out of `conns`. The last one takes its place.
+fn take_conn(conns : &mut Vec<MuxConn>, at : i32) -> Option<MuxConn> {
+  let mut last = conns.pop();
+  if at == conns.len() {
+    return last;
+  }
+  let mut i = 0;
+  for slot in conns.iter_mut() {
+    if i == at {
+      match last.take() {
+        Option<MuxConn>::Some(x) => {
+          return Option<MuxConn>::Some(replace(slot, x));
+        },
+        Option<MuxConn>::None() => {
+          return Option<MuxConn>::None();
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return Option<MuxConn>::None();
+}
+
+/// The end of a turn of the task: each connection writes its frames, the pool hears what
+/// changed (the streams that ended, the streams that the server allows, or that the connection
+/// takes no new stream), and then the transfers hear of their events, so that a transfer that
+/// goes again on a new connection does not find this one. A connection that takes no new
+/// stream and has none closes.
+fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool) -> void {
+  let mut all = replace(conns, Vec<MuxConn>::new());
+  loop {
+    match all.pop() {
+      Option<MuxConn>::Some(taken) => {
+        let mut m = taken;
+        m.flush_writes();
+        let n = m.released();
+        if n > 0 {
+          pool.streams_done(m.id, n);
+        }
+        if m.gone() {
+          pool.shared_gone(m.id);
+        } else if m.limit() != m.told_limit {
+          m.told_limit = m.limit();
+          pool.shared_limit(m.id, m.told_limit as i32);
+        }
+        m.ring();
+        m.flush_refusals();
+        if !m.gone() || m.busy() {
+          conns.push(m);
+        }
+      },
+      Option<MuxConn>::None() => {
+        break;
+      }
+    }
+  }
+}
+
+/// Read the frames that came on each connection, at most FRAMES_IN_TURN of one, so that the
+/// commands get their turn. True when frames still wait.
+fn serve(conns : &mut Vec<MuxConn>) -> bool {
+  let mut more = false;
+  let mut all = replace(conns, Vec<MuxConn>::new());
+  loop {
+    match all.pop() {
+      Option<MuxConn>::Some(taken) => {
+        let mut m = taken;
+        let mut n = 0;
+        while n < FRAMES_IN_TURN && m.has_input() {
+          match m.read() {
+            Result<i32, Failure>::Ok(_r) => {},
+            Result<i32, Failure>::Err(f) => {
+              m.fail(&f);
+            }
+          }
+          n = n + 1;
+        }
+        if n == FRAMES_IN_TURN && m.has_input() {
+          more = true;
+        }
+        conns.push(m);
+      },
+      Option<MuxConn>::None() => {
+        break;
+      }
+    }
+  }
+  return more;
+}

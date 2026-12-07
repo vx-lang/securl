@@ -40,6 +40,22 @@ struct Hpack {
   huff_lengths : Vec<i64>,
 }
 
+/// An HPACK state with no tables, for an `H2` that never codes a header block: the stream of
+/// a shared connection, whose task codes them.
+pub fn no_hpack() -> Hpack {
+  return Hpack {
+    static_names : Vec<Vec<u8>>::new(),
+    static_values : Vec<Vec<u8>>::new(),
+    dyn_names : Vec<Vec<u8>>::new(),
+    dyn_values : Vec<Vec<u8>>::new(),
+    dyn_start : 0,
+    dyn_size : 0,
+    max_size : HPACK_TABLE_SIZE,
+    huff_symbols : Vec<i32>::new(),
+    huff_lengths : Vec<i64>::new()
+  };
+}
+
 /// An HPACK state with empty dynamic tables.
 pub fn new_hpack() -> Hpack {
   let mut names = Vec<Vec<u8>>::new();

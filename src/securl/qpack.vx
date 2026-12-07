@@ -21,6 +21,15 @@ struct Qpack {
   huffman : Hpack,
 }
 
+/// A QPACK state with no tables, for an `H3` that never codes a field section.
+pub fn no_qpack() -> Qpack {
+  return Qpack {
+    names : Vec<Vec<u8>>::new(),
+    values : Vec<Vec<u8>>::new(),
+    huffman : no_hpack()
+  };
+}
+
 pub fn new_qpack() -> Qpack {
   let mut names = Vec<Vec<u8>>::new();
   let mut values = Vec<Vec<u8>>::new();

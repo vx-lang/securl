@@ -349,10 +349,12 @@ struct Config {
   styled_output : bool,
   vte_links : bool,
   // `--parallel`: the transfers run at the same time, at most `parallel_max` of them, and with
-  // `parallel_host` at most that many to one host.
+  // `parallel_host` at most that many to one host. `parallel_immediate`: each opens its
+  // connection at once, rather than wait for one that another opens and that it may share.
   parallel : bool,
   parallel_max : i32,
   parallel_host : i32,
+  parallel_immediate : bool,
   // `--libcurl FILE`: write the C source of the transfers to FILE. A global option.
   has_libcurl : bool,
   libcurl : Vec<u8>,
@@ -610,6 +612,7 @@ pub fn default_config() -> Config {
     parallel : false,
     parallel_max : 50,
     parallel_host : 0,
+    parallel_immediate : false,
     has_libcurl : false,
     libcurl : Vec<u8>::new(),
     tls_min : 0,
@@ -2886,10 +2889,12 @@ struct Globals {
   progress_bar : bool,
   styled_output : bool,
   // `--parallel`: the transfers run at the same time, at most `parallel_max` of them, and with
-  // `parallel_host` at most that many to one host.
+  // `parallel_host` at most that many to one host. `parallel_immediate`: each opens its
+  // connection at once, rather than wait for one that another opens and that it may share.
   parallel : bool,
   parallel_max : i32,
   parallel_host : i32,
+  parallel_immediate : bool,
   has_libcurl : bool,
   libcurl : Vec<u8>,
   // `--trace-ids` and `--trace-time`, or `ids`, `time` or `all` in `--trace-config`, which
@@ -2969,6 +2974,7 @@ pub fn new_arg_parser() -> ArgParser {
       parallel : false,
       parallel_max : 50,
       parallel_host : 0,
+      parallel_immediate : false,
       has_libcurl : false,
       libcurl : Vec<u8>::new(),
       trace_ids : false,
@@ -3216,13 +3222,14 @@ impl ArgParser {
       self.globals.fail_early = enable;
       return done();
     }
-    // `--parallel`: the transfers run at the same time. `--parallel-immediate` changes nothing,
-    // as each transfer opens its own connections at once, as curl does with it.
+    // `--parallel`: the transfers run at the same time. `--parallel-immediate`: a transfer
+    // that could share an HTTP/2 connection opens its own at once when none is open.
     if id == OPT_PARALLEL {
       self.globals.parallel = enable;
       return done();
     }
     if id == OPT_PARALLEL_IMMEDIATE {
+      self.globals.parallel_immediate = enable;
       return done();
     }
     if id == OPT_PARALLEL_MAX || id == OPT_PARALLEL_MAX_HOST {
@@ -3636,6 +3643,7 @@ impl ArgParser {
       g.parallel = self.globals.parallel;
       g.parallel_max = self.globals.parallel_max;
       g.parallel_host = self.globals.parallel_host;
+      g.parallel_immediate = self.globals.parallel_immediate;
       g.has_libcurl = self.globals.has_libcurl;
       g.libcurl = clone_bytes(&self.globals.libcurl);
       g.trace_ids = self.globals.trace_ids;

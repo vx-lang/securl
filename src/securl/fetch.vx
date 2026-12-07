@@ -1926,8 +1926,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let via = via_target(cfg, u, &proxy)?;
   let key = conn_key(cfg, u, &proxy, tunnel, &via, same_host);
   info.expected_size = -1i64;
+  let share = share_mode(cfg, &key, secure, body);
   let link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host,
-    &key, deadline, auth, session, info, console, sinks)?;
+    &key, share, deadline, auth, session, info, console, sinks)?;
   console.request_connected();
   let mut c = link.conn;
   c.set_clock(console.meter_clock());
@@ -1948,11 +1949,13 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       sig_failure.shown = true;
     }
     sig_failure.conn_done = true;
-    session.pool.keep(key, Link {
-      conn : c,
-      h2 : h2,
-      h3 : h3
-    });
+    if !c.is_stand_in() {
+      session.pool.keep(key, Link {
+        conn : c,
+        h2 : h2,
+        h3 : h3
+      });
+    }
     return Result<Hop, Failure>::Err(sig_failure);
   }
   let mut use_h2 = false;
@@ -1960,14 +1963,28 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let header_total = info.size_header_total;
   let mut first = send_request(&mut c, &mut h2, &mut h3, &mut use_h2, cfg, u, secure,
     via_proxy, &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
-  // An HTTP/2 or HTTP/3 server can refuse a stream that it did not process.
-  let refused = (use_h2 && h2.refused || h3_refused(&h3)) && !first.is_ok();
-  if (refused || c.reused && connection_died(&first)) && info.size_header_total == header_total {
-    // The server closed the connection while it waited in the pool, or refused the stream. As
-    // libcurl, send the request again on a new connection.
+  // The server closed the connection while it waited in the pool, or refused the stream: an
+  // HTTP/2 or HTTP/3 server can refuse a stream that it did not process. As libcurl, send the
+  // request again on a new connection, at most CONN_MAX_RETRIES times.
+  let mut retries = 0;
+  loop {
+    let refused = (use_h2 && h2.refused || h3_refused(&h3)) && !first.is_ok();
+    if !((refused || c.reused && connection_died(&first))
+         && info.size_header_total == header_total) {
+      break;
+    }
+    if retries >= CONN_MAX_RETRIES {
+      first = Result<ResponseHead, Failure>::Err(fail_lit(SEND_ERROR,
+        "Connection died, tried 5 times before giving up"));
+      break;
+    }
+    retries = retries + 1;
     show_h2_notes(console, cfg.verbose, &mut h2);
     if cfg.verbose {
-      verbose_info(console, &lit("Connection died, retrying a fresh connect (retry count: 1)"));
+      let mut died = lit("Connection died, retrying a fresh connect (retry count: ");
+      push_i64(&mut died, retries as i64);
+      push_lit(&mut died, ")");
+      verbose_info(console, &died);
       verbose_info(console, &shutting_down(&c));
       let mut m = lit("Issue another request to this URL: '");
       append(&mut m, &url_text(u));
@@ -1975,10 +1992,21 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       verbose_info(console, &m);
     }
     info.size_request = request_size;
-    c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host, deadline,
-      auth, session, info, console, sinks)?;
-    h2 = new_h2();
-    h3 = new_h3();
+    if share == SHARE_NONE {
+      c = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host, deadline,
+        auth, session, info, console, sinks)?;
+      h2 = new_h2();
+      h3 = new_h3();
+    } else {
+      // A transfer that shares connections goes to another shared one, or waits for one, as
+      // curl's transfers go back to the multi handle.
+      let again = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel,
+        same_host, &key, share, deadline, auth, session, info, console, sinks)?;
+      c = again.conn;
+      c.set_clock(console.meter_clock());
+      h2 = again.h2;
+      h3 = again.h3;
+    }
     first = send_request(&mut c, &mut h2, &mut h3, &mut use_h2, cfg, u, secure, via_proxy,
       &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
   }
@@ -4592,13 +4620,96 @@ fn trace_connected(c : &mut Conn, console : &mut Console) -> void {
   console.trc(part, &connected);
 }
 
-/// A connection for a request with `key`: an open one from the pool, or else a new one.
+// The times that a request goes again on a new connection, as libcurl's CONN_MAX_RETRIES.
+const CONN_MAX_RETRIES : i32 = 5;
+
+/// How a transfer of `--parallel` shares HTTP/2 connections with the others, as curl's tool
+/// multiplexes them (securl::pool): not for a run of one transfer at a time, nor through a
+/// proxy, with HTTP/3, a body from a file, a limit of speed, or a trace, whose frames and
+/// timers belong to one transfer. With `--parallel-immediate`, a transfer does not wait for a
+/// connection that another one opens.
+fn share_mode(cfg : &Config, key : &ConnKey, secure : bool, body : &ReqBody) -> i32 {
+  if !cfg.parallel || !key.allows_h2 || key.has_proxy || key.allows_h3
+     || !(secure || key.h2_prior_knowledge) || !body.in_memory() || cfg.limit_rate > 0i64
+     || cfg.speed_limit > 0i64 || cfg.has_trace || cfg.trace_parts != 0i64 {
+    return SHARE_NONE;
+  }
+  if cfg.parallel_immediate {
+    return SHARE_NOW;
+  }
+  return SHARE_WAIT;
+}
+
+/// The connection of a request on the stream `slot` of a shared connection: a stand-in of it
+/// (`stand_in_conn`), which the transfer reuses unless it opened it (`reused`).
+fn shared_link(slot : SharedSlot, reused : bool, cfg : &Config, u : &Url, proxy : &Proxy,
+deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Link {
+  let mut c = stand_in_conn(slot.id, &slot.remote, &slot.local, slot.unix, slot.alpn_h2,
+    deadline);
+  if reused {
+    c.reused = true;
+    info.conn_id = slot.id;
+    console.on_connection(slot.id);
+    info.remote_address = clone_bytes(&slot.remote);
+    info.local_address = clone_bytes(&slot.local);
+    if cfg.verbose {
+      verbose_info(console, &reusing(u, proxy));
+    }
+  }
+  return Link {
+    conn : c,
+    h2 : shared_h2(shared_stream(slot.hub, slot.id, slot.ticket)),
+    h3 : no_h3()
+  };
+}
+
+/// Wait for the bell `bell`, which rings when the connection that another transfer opens is up
+/// or failed, at most until `deadline`.
+fn wait_opening(bell : &Receiver<i32>, deadline : Instant) -> Result<i32, Failure> {
+  match bell.recv_until(deadline) {
+    Result<i32, RecvError>::Ok(_v) => {
+      return Result<i32, Failure>::Ok(0);
+    },
+    Result<i32, RecvError>::Err(e) => {
+      match e {
+        RecvError::Closed => {
+          return Result<i32, Failure>::Ok(0);
+        },
+        _ => {
+          return Result<i32, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
+        }
+      }
+    }
+  }
+}
+
+/// A connection for a request with `key`: an open one from the pool, a stream on a shared one,
+/// or else a new one. `share` says how the request shares HTTP/2 connections (`share_mode`).
 fn pooled_or_new(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url, proxy : &Proxy,
 address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, key : &ConnKey,
-deadline : Instant, auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo,
-console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
+share : i32, deadline : Instant, auth : &mut AuthContext, session : &mut Session,
+info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
   loop {
-    match session.pool.take(key) {
+    let mut found = session.pool.find(key, share);
+    if found.kind == FOUND_SHARED {
+      match found.slot.take() {
+        Option<SharedSlot>::Some(slot) => {
+          return Result<Link, Failure>::Ok(shared_link(slot, true, cfg, u, proxy, deadline, info,
+            console));
+        },
+        Option<SharedSlot>::None() => {}
+      }
+    }
+    if found.kind == FOUND_WAIT {
+      match found.wait.take() {
+        Option<Receiver<i32>>::Some(bell) => {
+          let _w = wait_opening(&bell, deadline)?;
+        },
+        Option<Receiver<i32>>::None() => {}
+      }
+      continue;
+    }
+    match found.link.take() {
       Option<Link>::Some(pooled) => {
         let mut link = pooled;
         let mut alive = false;
@@ -4630,13 +4741,40 @@ console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
         }
       },
       Option<Link>::None() => {
-        let c = new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, first_origin,
-          deadline, auth, session, info, console, sinks)?;
-        return Result<Link, Failure>::Ok(Link {
-          conn : c,
-          h2 : new_h2(),
-          h3 : new_h3()
-        });
+        let opened = new_conn(network, tls, cfg, u, proxy, address, secure, tunnel, first_origin,
+          deadline, auth, session, info, console, sinks);
+        let c = match opened {
+          Result<Conn, Failure>::Ok(made) => { made },
+          Result<Conn, Failure>::Err(f) => {
+            if found.opens {
+              session.pool.opened(key);
+            }
+            return Result<Link, Failure>::Err(f);
+          }
+        };
+        // An HTTP/2 connection that others may share goes to the task of securl::mux.
+        if found.shares && (c.is_h2() || cfg.h2_prior_knowledge && !secure) {
+          let mut slot = session.pool.adopt(key, c);
+          match slot.take() {
+            Option<SharedSlot>::Some(s) => {
+              return Result<Link, Failure>::Ok(shared_link(s, false, cfg, u, proxy, deadline,
+                info, console));
+            },
+            Option<SharedSlot>::None() => {
+              return Result<Link, Failure>::Err(fail_lit(HTTP2_ERROR,
+                "HTTP/2: the connection closed"));
+            }
+          }
+        } else {
+          if found.opens {
+            session.pool.opened(key);
+          }
+          return Result<Link, Failure>::Ok(Link {
+            conn : c,
+            h2 : new_h2(),
+            h3 : new_h3()
+          });
+        }
       }
     }
   }
@@ -4799,12 +4937,17 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
       verbose_info(console, &sent_off(info.size_upload));
     }
   } else if *use_h2 {
-    if cfg.verbose {
-      // curl's lines for the stream that opens, before its frames go.
+    // curl's lines for the stream that opens, before its frames go. A stream on a shared
+    // connection has its number once the task of the connection sent it.
+    let shared = h2_is_shared(h2);
+    if cfg.verbose && !shared {
       show_h2_stream(console, h2.next_stream, u, &request_fields(&request, &u.scheme));
     }
     let _start = h2_start(h2, c)?;
     let _sent = h2_send_request(h2, c, &request, &u.scheme, body, sends_body_now)?;
+    if cfg.verbose && shared {
+      show_h2_stream(console, h2.stream, u, &request_fields(&request, &u.scheme));
+    }
     info.time_pretransfer = info.time_pretransfer + request_us(info);
     if cfg.verbose {
       console.header_out(&shown_request(&request, true));

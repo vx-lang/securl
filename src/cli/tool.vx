@@ -34,7 +34,9 @@ import securl::easysrc;
 import securl::failure;
 import securl::form;
 import securl::glob;
+import securl::h2;
 import securl::hsts;
+import securl::mux;
 import securl::http;
 import securl::netrc;
 import securl::options;
@@ -2142,6 +2144,25 @@ fail_first : bool) -> i32 {
       return code;
     }
   }
+  // The HTTP/2 connections that the transfers share belong to a task of their own
+  // (securl::mux), which the pool tells the transfers of. The pool forgets it after the run.
+  let (hub_tx, hub_rx) = channel<MuxCmd>(4096i64);
+  session.pool.share_through(Option<Sender<MuxCmd>>::Some(hub_tx.clone()));
+  let hub_pool = session.pool.share();
+  let hub_given = Mutex<Option<Receiver<MuxCmd>>>::new(Option<Receiver<MuxCmd>>::Some(hub_rx));
+  let code = run_jobs(network, files, console, tls, cfg, headers, request_body, query,
+    other_kind, form_boundary, forms, session, fail_first, &jobs, &hub_tx, &hub_given, &hub_pool);
+  session.pool.share_through(Option<Sender<MuxCmd>>::None());
+  return code;
+}
+
+/// The transfers `jobs` of `run_parallel`, with the task of the shared connections, which
+/// `hub_tx` reaches.
+fn run_jobs(network : &Network, files : &Files, console : &mut Console, tls : &TlsSettings,
+cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>, query : &Vec<u8>,
+other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>, session : &mut Session,
+fail_first : bool, jobs : &Vec<ParallelJob>, hub_tx : &Sender<MuxCmd>,
+hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
   let count = jobs.len();
   let mut hosts = Vec<Vec<u8>>::new();
   let mut running = Vec<bool>::new();
@@ -2163,8 +2184,12 @@ fail_first : bool) -> i32 {
   session.pool.set_max_idle(2 * cfg.parallel_max);
   // The jobs go into the tasks in their order. A job that waits for its host lets the ones
   // after it start, as libcurl's limit of connections by host does.
-  // Each way out of the block is a `return`, which stops the transfers that still run.
+  // Each way out of the block is a `return`, which stops the transfers that still run, and
+  // the task of the shared connections.
   tasks {
+    spawn {
+      run_hub(hub_given, hub_pool)
+    };
     while ended < count {
       let mut i = 0;
       while i < count && live < cfg.parallel_max {
@@ -2214,6 +2239,7 @@ fail_first : bool) -> i32 {
         }
       }
     }
+    let _stop = hub_tx.send(mux_cmd(CMD_STOP, 0, 0i64, 0i64));
   };
   return exit_code;
 }

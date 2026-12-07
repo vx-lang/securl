@@ -73,7 +73,13 @@ struct Conn {
   // last, so that a later request on it gives only a new one: a TLS 1.3 ticket that came.
   given_session : Vec<u8>,
   given_proxy_session : Vec<u8>,
+  // `cork`: the bytes that `send` keeps for one write at `flush`.
+  corked : bool,
+  held : Vec<u8>,
 }
+
+// The bytes that a corked connection keeps before it writes them anyway.
+const CORK_LIMIT : i32 = 262144;
 
 /// A limit of bytes per second for one direction of a connection.
 struct RateLimit {
@@ -1543,11 +1549,15 @@ fn unix_connect_by(network : &Network, path : &String, deadline : Instant)
 
 /// A connection over `net`, whose waits give up at `deadline`, with an empty read buffer.
 fn conn_of(net : NetStream, deadline : Instant) -> Conn {
+  return conn_with(net, deadline, full_buffer());
+}
+
+fn conn_with(net : NetStream, deadline : Instant, buffer : Vec<u8>) -> Conn {
   let mut stream = net;
   stream.set_deadline(deadline);
   return Conn {
     stream : stream,
-    buffer : full_buffer(),
+    buffer : buffer,
     start : 0,
     end : 0,
     closed : false,
@@ -1568,8 +1578,23 @@ fn conn_of(net : NetStream, deadline : Instant) -> Conn {
     taps : Vec<Vec<u8>>::new(),
     tapped : Vec<u8>::new(),
     given_session : Vec<u8>::new(),
-    given_proxy_session : Vec<u8>::new()
+    given_proxy_session : Vec<u8>::new(),
+    corked : false,
+    held : Vec<u8>::new()
   };
+}
+
+/// A stand-in for the connection `id` that another task owns, for a transfer whose HTTP/2
+/// stream goes on it (securl::mux): the number, the two ends and the ALPN of that connection,
+/// and no socket.
+pub fn stand_in_conn(id : i32, remote : &Vec<u8>, local : &Vec<u8>, unix : bool, alpn_h2 : bool,
+deadline : Instant) -> Conn {
+  let mut c = conn_with(NetStream::detached(alpn_h2), deadline, Vec<u8>::new());
+  c.id = id;
+  c.remote_address = clone_bytes(remote);
+  c.local_address = clone_bytes(local);
+  c.unix = unix;
+  return c;
 }
 
 /// A read buffer of the full size.
@@ -1638,6 +1663,55 @@ impl Conn {
   /// Whether TLS chose HTTP/2 for the connection.
   pub fn is_h2(self : &Conn) -> bool {
     return self.stream.is_h2();
+  }
+
+  /// Whether this is a stand-in (`stand_in_conn`) for a connection of another task.
+  pub fn is_stand_in(self : &Conn) -> bool {
+    return self.stream.is_detached();
+  }
+
+  /// Whether the socket has bytes or its end waiting, with no wait: for the task that owns
+  /// shared connections, which waits on the sockets itself.
+  pub fn socket_readable(self : &Conn) -> bool {
+    return fd_readable(self.fd());
+  }
+
+  /// Wait for a ring of `bell`, the doorbell of an HTTP/2 stream on a connection of another
+  /// task, until the deadline of this stand-in. The meters redraw each second, as in a read.
+  pub fn wait_bell(self : &mut Conn, bell : &Receiver<i32>) -> Result<i32, Failure> {
+    loop {
+      let mut wake = self.deadline;
+      if self.clock.is_some() {
+        let tick = deadline_after(Duration::from_millis(TICK_MS));
+        if tick < wake {
+          wake = tick;
+        }
+      }
+      match bell.recv_until(wake) {
+        Result<i32, RecvError>::Ok(_v) => {
+          return Result<i32, Failure>::Ok(0);
+        },
+        Result<i32, RecvError>::Err(e) => {
+          match e {
+            RecvError::TimedOut => {
+              if past_deadline(self.deadline) {
+                return Result<i32, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+                  "Operation timed out"));
+              }
+              tick_of(&self.clock);
+            },
+            RecvError::Cancelled => {
+              return Result<i32, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+                "Operation timed out"));
+            },
+            RecvError::Closed => {
+              return Result<i32, Failure>::Err(fail_lit(HTTP2_ERROR,
+                "HTTP/2: the connection closed"));
+            }
+          }
+        }
+      }
+    }
   }
 
   /// The protocol that ALPN chose on the TLS connection to the first peer, or empty.
@@ -1710,7 +1784,7 @@ impl Conn {
     self.recv_limit = no_limit();
     self.send_limit = no_limit();
     self.speed = no_speed_check();
-    if self.buffer.len() < READ_BUFFER_SIZE {
+    if self.buffer.len() < READ_BUFFER_SIZE && !self.stream.is_detached() {
       self.buffer = full_buffer();
       self.start = 0;
       self.end = 0;
@@ -1807,6 +1881,13 @@ impl Conn {
     if bytes.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
+    if self.corked {
+      append(&mut self.held, bytes);
+      if self.held.len() < CORK_LIMIT {
+        return Result<i32, Failure>::Ok(0);
+      }
+      return self.flush();
+    }
     if self.send_limit.rate > 0i64 {
       let mut piece = SEND_PIECE as i64;
       if self.send_limit.rate < piece {
@@ -1825,6 +1906,27 @@ impl Conn {
       return Result<i32, Failure>::Ok(0);
     }
     return self.send_all(bytes);
+  }
+
+  /// From now on, `send` keeps the bytes, and `flush` writes them at once: the task of the
+  /// shared connections writes the frames of a turn in one go.
+  pub fn cork(self : &mut Conn) -> void {
+    self.corked = true;
+  }
+
+  /// Write the bytes that `send` kept.
+  pub fn flush(self : &mut Conn) -> Result<i32, Failure> {
+    if self.held.len() == 0 {
+      return Result<i32, Failure>::Ok(0);
+    }
+    let bytes = replace(&mut self.held, Vec<u8>::new());
+    if self.send_limit.rate > 0i64 {
+      self.corked = false;
+      let sent = self.send(&bytes);
+      self.corked = true;
+      return sent;
+    }
+    return self.send_all(&bytes);
   }
 
   fn send_all(self : &mut Conn, bytes : &Vec<u8>) -> Result<i32, Failure> {

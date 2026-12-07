@@ -357,8 +357,17 @@ struct H3 {
 }
 
 pub fn new_h3() -> H3 {
+  return h3_with(new_qpack());
+}
+
+/// The `H3` of a connection that is no QUIC connection, which never codes a field section.
+pub fn no_h3() -> H3 {
+  return h3_with(no_qpack());
+}
+
+fn h3_with(qpack : Qpack) -> H3 {
   return H3 {
-    qpack : new_qpack(),
+    qpack : qpack,
     started : false,
     control : -1,
     peer_control : -1,

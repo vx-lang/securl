@@ -13,9 +13,13 @@
 // Flow control: securl gives the server a window of 1 MiB on the stream and on the
 // connection, and sends WINDOW_UPDATE when half of it is used. It sends its own body within
 // the windows of the server, and waits for WINDOW_UPDATE when they are empty.
+import core::mem;
 import core::option;
 import core::result;
 import core::time;
+import std::sync::arc;
+import std::sync::channel;
+import std::sync::mutex;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -98,12 +102,19 @@ struct H2 {
   // streams and push allowed until the server says otherwise.
   peer_max_streams : i64,
   peer_push : bool,
+  // The stream of a transfer of `--parallel` on a connection that the task of securl::mux
+  // owns, or none when the transfer has the connection to itself.
+  shared : Option<SharedStream>,
 }
 
 pub fn new_h2() -> H2 {
+  return h2_with(new_hpack(), new_hpack());
+}
+
+fn h2_with(hpack_in : Hpack, hpack_out : Hpack) -> H2 {
   return H2 {
-    hpack_in : new_hpack(),
-    hpack_out : new_hpack(),
+    hpack_in : hpack_in,
+    hpack_out : hpack_out,
     started : false,
     stream : 0,
     next_stream : 1,
@@ -129,7 +140,8 @@ pub fn new_h2() -> H2 {
     too_many_continuations : false,
     body_sent : 0i64,
     peer_max_streams : 4294967295i64,
-    peer_push : true
+    peer_push : true,
+    shared : Option<SharedStream>::None()
   };
 }
 
@@ -382,6 +394,15 @@ fn stream_ended(h : &mut H2, c : &Conn) -> void {
 /// Open the stream of the next request. On a new connection, send the client preface, the
 /// SETTINGS of securl and a larger window on the connection first.
 pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
+  if h.shared.is_some() {
+    // The task of the connection gives the stream its number.
+    h.end_stream = false;
+    h.sent_end = false;
+    h.refused = false;
+    h.trailers = Vec<u8>::new();
+    h.has_pending = false;
+    return Result<i32, Failure>::Ok(0);
+  }
   if !h.started {
     c.trc(TRC_HTTP2, &lit("[0] created h2 session"));
     let _s = send_preface(c)?;
@@ -625,25 +646,7 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     if f.payload.len() >= 4 {
       code = read_u32(&f.payload, 0);
     }
-    h.refused = code == ERR_REFUSED_STREAM;
-    if h.refused {
-      h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
-    }
-    // The stream is over, and the connection stays for the next request.
-    stream_ended(h, c);
-    h.sent_end = true;
-    let mut m = stream_text(h.stream, " reset by server (error 0x");
-    append(&mut m, &hex_of(code));
-    push_lit(&mut m, " ");
-    append(&mut m, &error_name(code));
-    push_lit(&mut m, ")");
-    let mut fail_code = HTTP2_STREAM_ERROR;
-    if code == 0i64 {
-      fail_code = HTTP2_ERROR;
-    }
-    let mut f = fail_with(fail_code, m);
-    f.conn_ok = !h.refused;
-    return Result<i32, Failure>::Err(f);
+    return Result<i32, Failure>::Err(stream_reset(h, c, code));
   }
   if f.kind == FRAME_GOAWAY {
     // The server takes no new stream. The stream of the request still runs when it is at most
@@ -685,6 +688,30 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
   }
   // PRIORITY, and frames of unknown types, change nothing.
   return Result<i32, Failure>::Ok(0);
+}
+
+/// The server reset the stream of the request with `code`: the stream is over, and the
+/// connection stays for the next request. A stream that the server refused may go again on a
+/// new connection.
+fn stream_reset(h : &mut H2, c : &Conn, code : i64) -> Failure {
+  h.refused = code == ERR_REFUSED_STREAM;
+  if h.refused {
+    h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
+  }
+  stream_ended(h, c);
+  h.sent_end = true;
+  let mut m = stream_text(h.stream, " reset by server (error 0x");
+  append(&mut m, &hex_of(code));
+  push_lit(&mut m, " ");
+  append(&mut m, &error_name(code));
+  push_lit(&mut m, ")");
+  let mut fail_code = HTTP2_STREAM_ERROR;
+  if code == 0i64 {
+    fail_code = HTTP2_ERROR;
+  }
+  let mut f = fail_with(fail_code, m);
+  f.conn_ok = !h.refused;
+  return f;
 }
 
 /// The header block of a HEADERS frame: no padding and no priority fields.
@@ -815,36 +842,47 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
   return fields;
 }
 
-/// Send the request: its HEADERS (with CONTINUATION when the block is large) and its body in
-/// DATA frames, within the windows of the server.
-pub fn h2_send_request(h : &mut H2, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
-body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
-  let fields = request_fields(request, scheme);
-  let block = encode_fields(&h.hpack_out, &fields);
-  let sends_data = has_body && body.len() > 0i64;
+/// Send the header block `block` on `stream`: a HEADERS frame, and CONTINUATION frames when the
+/// block is larger than a frame of the server. With `end`, the HEADERS end the stream.
+fn write_headers(c : &mut Conn, max_frame : i32, stream : i32, block : &Vec<u8>, end : bool)
+-> Result<i32, Failure> {
   let mut flags = 0;
-  if !sends_data {
+  if end {
     flags = FLAG_END_STREAM;
   }
   let mut at = 0;
   let mut first = true;
   while first || at < block.len() {
-    let mut end = at + h.peer_max_frame;
-    if end > block.len() {
-      end = block.len();
+    let mut stop = at + max_frame;
+    if stop > block.len() {
+      stop = block.len();
     }
     let mut f = 0;
-    if end == block.len() {
+    if stop == block.len() {
       f = FLAG_END_HEADERS;
     }
     if first {
-      let _h = write_frame(c, FRAME_HEADERS, flags + f, h.stream, &range_of(&block, at, end))?;
+      let _h = write_frame(c, FRAME_HEADERS, flags + f, stream, &range_of(block, at, stop))?;
     } else {
-      let _k = write_frame(c, FRAME_CONTINUATION, f, h.stream, &range_of(&block, at, end))?;
+      let _k = write_frame(c, FRAME_CONTINUATION, f, stream, &range_of(block, at, stop))?;
     }
     first = false;
-    at = end;
+    at = stop;
   }
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// Send the request: its HEADERS (with CONTINUATION when the block is large) and its body in
+/// DATA frames, within the windows of the server.
+pub fn h2_send_request(h : &mut H2, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
+body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
+  if h.shared.is_some() {
+    return shared_send(h, c, request, scheme, body, has_body);
+  }
+  let fields = request_fields(request, scheme);
+  let block = encode_fields(&h.hpack_out, &fields);
+  let sends_data = has_body && body.len() > 0i64;
+  let _h = write_headers(c, h.peer_max_frame, h.stream, &block, !sends_data)?;
   if !sends_data {
     h.sent_end = true;
     return Result<i32, Failure>::Ok(0);
@@ -914,6 +952,9 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
 
 /// The next response head on the stream, informational (1xx) or final, as a `ResponseHead`.
 pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure> {
+  if h.shared.is_some() {
+    return shared_read_head(h, c);
+  }
   loop {
     let f = next_frame(h, c)?;
     if f.kind == FRAME_HEADERS && f.stream == h.stream {
@@ -921,51 +962,57 @@ pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
       if (f.flags & FLAG_END_STREAM) != 0 {
         stream_ended(h, c);
       }
-      let mut head = head_of(&fields, h.stream)?;
-      if c.traces(TRC_HTTP2) {
-        let mut m = lit("[");
-        push_i64(&mut m, h.stream as i64);
-        push_lit(&mut m, "] status: HTTP/2 ");
-        if head.status < 100 {
-          push_lit(&mut m, "0");
-        }
-        push_i64(&mut m, head.status as i64);
-        c.trc(TRC_HTTP2, &m);
-        // Then each field that is no pseudo-header, as nghttp2 gives them to curl.
-        for field in fields.iter() {
-          if field.name.len() > 0 && field.name.get(0) != 58u8 {
-            let mut line = lit("[");
-            push_i64(&mut line, h.stream as i64);
-            push_lit(&mut line, "] header: ");
-            append(&mut line, &field.name);
-            push_lit(&mut line, ": ");
-            append(&mut line, &field.value);
-            c.trc(TRC_HTTP2, &line);
-          }
-        }
-      }
-      if h.too_many_continuations {
-        // nghttp2 stops the connection, and libcurl fails with the first message that came.
-        let mut reason = lit("nghttp2 recv error -905: Too many CONTINUATION frames ");
-        push_lit(&mut reason, "following a HEADER frame");
-        if head.error_code == 0 {
-          // The head did not end: no empty line.
-          head.raw = range_of(&head.raw, 0, head.raw.len() - 2);
-        }
-        let mut message = clone_bytes(&reason);
-        if head.field_notes.len() > 0 {
-          message = clone_bytes(head.field_notes.get_ref(0));
-        }
-        set_error(&mut head, RECV_ERROR, message);
-        head.error_notes.push(reason);
-      }
-      return Result<ResponseHead, Failure>::Ok(head);
+      return head_from(h, c, &fields);
     }
     if f.kind == FRAME_DATA && f.stream == h.stream {
       return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
     }
     let _c = handle_control(h, c, &f)?;
   }
+}
+
+/// The `ResponseHead` of the fields of a response head on the stream of the request, with
+/// curl's trace of them.
+fn head_from(h : &mut H2, c : &Conn, fields : &Vec<HeaderField>) -> Result<ResponseHead, Failure> {
+  let mut head = head_of(fields, h.stream)?;
+  if c.traces(TRC_HTTP2) {
+    let mut m = lit("[");
+    push_i64(&mut m, h.stream as i64);
+    push_lit(&mut m, "] status: HTTP/2 ");
+    if head.status < 100 {
+      push_lit(&mut m, "0");
+    }
+    push_i64(&mut m, head.status as i64);
+    c.trc(TRC_HTTP2, &m);
+    // Then each field that is no pseudo-header, as nghttp2 gives them to curl.
+    for field in fields.iter() {
+      if field.name.len() > 0 && field.name.get(0) != 58u8 {
+        let mut line = lit("[");
+        push_i64(&mut line, h.stream as i64);
+        push_lit(&mut line, "] header: ");
+        append(&mut line, &field.name);
+        push_lit(&mut line, ": ");
+        append(&mut line, &field.value);
+        c.trc(TRC_HTTP2, &line);
+      }
+    }
+  }
+  if h.too_many_continuations {
+    // nghttp2 stops the connection, and libcurl fails with the first message that came.
+    let mut reason = lit("nghttp2 recv error -905: Too many CONTINUATION frames ");
+    push_lit(&mut reason, "following a HEADER frame");
+    if head.error_code == 0 {
+      // The head did not end: no empty line.
+      head.raw = range_of(&head.raw, 0, head.raw.len() - 2);
+    }
+    let mut message = clone_bytes(&reason);
+    if head.field_notes.len() > 0 {
+      message = clone_bytes(head.field_notes.get_ref(0));
+    }
+    set_error(&mut head, RECV_ERROR, message);
+    head.error_notes.push(reason);
+  }
+  return Result<ResponseHead, Failure>::Ok(head);
 }
 
 /// Whether nghttp2 ignores a field of a response with the name `name`: one that is empty or has
@@ -1073,6 +1120,9 @@ fn update_windows(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure
 /// The next bytes of the body. Empty means that the stream ended; then `trailers` holds the
 /// trailers, if any.
 pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
+  if h.shared.is_some() {
+    return shared_next_data(h, c);
+  }
   while !h.end_stream {
     let f = next_frame(h, c)?;
     if f.kind == FRAME_DATA && f.stream == h.stream {
@@ -1097,12 +1147,7 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     if f.kind == FRAME_HEADERS && f.stream == h.stream {
       // Trailers.
       let fields = read_header_block(h, c, &f)?;
-      for t in fields.iter() {
-        append(&mut h.trailers, &t.name);
-        push_lit(&mut h.trailers, ": ");
-        append(&mut h.trailers, &t.value);
-        push_lit(&mut h.trailers, "\r\n");
-      }
+      take_trailers(h, &fields);
       if (f.flags & FLAG_END_STREAM) == 0 {
         return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: trailers without END_STREAM"));
       }
@@ -1114,30 +1159,32 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
   return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
 }
 
+/// Add the trailers `fields` to those of the stream, as `name: value` lines.
+fn take_trailers(h : &mut H2, fields : &Vec<HeaderField>) -> void {
+  for t in fields.iter() {
+    append(&mut h.trailers, &t.name);
+    push_lit(&mut h.trailers, ": ");
+    append(&mut h.trailers, &t.value);
+    push_lit(&mut h.trailers, "\r\n");
+  }
+}
+
 /// After the head of a response that has no body, such as one to HEAD, read to the end of its
 /// stream. nghttp2 refuses DATA there with its error -505, and resets the stream; libcurl
 /// reports the frame, and the transfer is fine. Gives that line of `-v`, or empty.
 pub fn h2_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
+  if h.shared.is_some() {
+    return shared_end_without_body(h, c);
+  }
   while !h.end_stream {
     let f = next_frame(h, c)?;
     if f.kind == FRAME_DATA && f.stream == h.stream {
-      let mut padlen = 0;
+      let mut padlen = 0i64;
       if (f.flags & FLAG_PADDED) != 0 && f.payload.len() > 0 {
-        padlen = f.payload.get(0) as i32;
+        padlen = f.payload.get(0) as i64;
       }
-      let mut eos = 0;
-      if (f.flags & FLAG_END_STREAM) != 0 {
-        eos = 1;
-      }
-      let mut m = lit("[HTTP2] [");
-      push_i64(&mut m, h.stream as i64);
-      push_lit(&mut m, "] received invalid frame: FRAME[DATA, len=");
-      push_i64(&mut m, f.payload.len() as i64);
-      push_lit(&mut m, ", eos=");
-      push_i64(&mut m, eos as i64);
-      push_lit(&mut m, ", padlen=");
-      push_i64(&mut m, padlen as i64);
-      push_lit(&mut m, "], error -505: Protocol error");
+      let m = refused_data(h.stream, f.payload.len() as i64,
+        (f.flags & FLAG_END_STREAM) != 0, padlen);
       let mut reset = Vec<u8>::new();
       push_u32(&mut reset, ERR_STREAM_CLOSED);
       let _r = write_frame(c, FRAME_RST_STREAM, 0, h.stream, &reset)?;
@@ -1158,10 +1205,35 @@ pub fn h2_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failur
   return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
 }
 
+/// libcurl's line of `-v` for DATA of `len` bytes, with END_STREAM when `eos` and the padding
+/// length `padlen`, on the stream `stream` of a response with no body.
+fn refused_data(stream : i32, len : i64, eos : bool, padlen : i64) -> Vec<u8> {
+  let mut m = lit("[HTTP2] [");
+  push_i64(&mut m, stream as i64);
+  push_lit(&mut m, "] received invalid frame: FRAME[DATA, len=");
+  push_i64(&mut m, len);
+  push_lit(&mut m, ", eos=");
+  if eos {
+    push_lit(&mut m, "1");
+  } else {
+    push_lit(&mut m, "0");
+  }
+  push_lit(&mut m, ", padlen=");
+  push_i64(&mut m, padlen);
+  push_lit(&mut m, "], error -505: Protocol error");
+  return m;
+}
+
 /// Whether the connection may carry another request after this one: both sides ended the
-/// stream, and the server sent no GOAWAY.
+/// stream, and the server sent no GOAWAY. A shared connection is not the transfer's to keep.
 pub fn h2_reusable(h : &H2) -> bool {
-  return h.started && h.end_stream && h.sent_end && !h.goaway && !h.has_pending;
+  return h.started && h.end_stream && h.sent_end && !h.goaway && !h.has_pending
+    && h.shared.is_none();
+}
+
+/// Whether the stream of `h` is on a connection that the task of securl::mux owns.
+pub fn h2_is_shared(h : &H2) -> bool {
+  return h.shared.is_some();
 }
 
 /// Whether a connection from the pool can take a new stream, as libcurl checks before it
@@ -1203,4 +1275,1086 @@ pub fn h2_alive(h : &mut H2, c : &mut Conn) -> bool {
       return false;
     }
   }
+}
+
+// Shared connections. With `--parallel`, the HTTP/2 streams of many transfers go on one
+// connection, as curl multiplexes them. The task of securl::mux owns the connection, as a
+// `MuxConn`: it writes the frames of each request, reads those of the server, and gives each
+// stream what is for it. A transfer keeps an `H2` whose `shared` is its stream, and calls the
+// same functions as on a connection of its own.
+//
+// The task never waits for a transfer. It puts each event of a stream in the stream's
+// `StreamBox` and rings the bell of the stream, a channel with room for one value, only when
+// the bell did not ring since the transfer last answered it. So a send on the bell never waits.
+
+// What the task tells the transfer of a stream.
+// The HEADERS of the request went, on the stream `stream`.
+const EV_OPENED : i32 = 0;
+// The body went (`sent_end`), or `body_sent` bytes of it before a response stopped it.
+const EV_SENT : i32 = 1;
+// A header block of the response: `fields`, with END_STREAM when `end`.
+const EV_HEAD : i32 = 2;
+// DATA: `data` without padding, with END_STREAM when `end`. `frame_len` is the length of the
+// frame and `pad_byte` its padding length, for flow control and for `-v`.
+const EV_DATA : i32 = 3;
+// The server reset the stream with the error `code`.
+const EV_RESET : i32 = 4;
+// The stream failed with `failure`: the connection broke, or the server did not process the
+// stream (`refused`), which may then go again on a new connection.
+const EV_FAIL : i32 = 5;
+
+// What a transfer tells the task.
+// Open a stream for `open`.
+const CMD_OPEN : i32 = 0;
+// The transfer took `n` bytes of DATA of its stream: the server may send as many more.
+const CMD_CONSUMED : i32 = 1;
+// Reset the stream with the error `n`, or, with -1, give back a stream that never opened.
+const CMD_RESET : i32 = 2;
+// A connection waits for the task in the pool (`Pool::adopt`).
+const CMD_ADOPT : i32 = 3;
+// The run ended: close the connections and end.
+const CMD_STOP : i32 = 4;
+
+// RST_STREAM with CANCEL, when a transfer stops its stream.
+const ERR_CANCEL : i64 = 8i64;
+// The streams that securl opens at once on a connection, as libcurl's default
+// CURLMOPT_MAX_CONCURRENT_STREAMS. The server may allow fewer.
+const MUX_STREAMS : i64 = 100i64;
+// The time that the rest of a frame may take once its first byte came.
+const FRAME_WAIT_MS : u64 = 30000u64;
+
+struct StreamEvent {
+  kind : i32,
+  stream : i32,
+  body_sent : i64,
+  sent_end : bool,
+  fields : Vec<HeaderField>,
+  too_many : bool,
+  data : Vec<u8>,
+  frame_len : i64,
+  pad_byte : i64,
+  end : bool,
+  code : i64,
+  failure : Failure,
+  refused : bool,
+}
+
+fn stream_event(kind : i32) -> StreamEvent {
+  return StreamEvent {
+    kind : kind,
+    stream : 0,
+    body_sent : 0i64,
+    sent_end : false,
+    fields : Vec<HeaderField>::new(),
+    too_many : false,
+    data : Vec<u8>::new(),
+    frame_len : 0i64,
+    pad_byte : 0i64,
+    end : false,
+    code : 0i64,
+    failure : fail_lit(0, ""),
+    refused : false
+  };
+}
+
+/// The events of a stream that wait for its transfer, and whether its bell rang since the
+/// transfer last answered it.
+struct StreamBox {
+  events : Vec<StreamEvent>,
+  rung : bool,
+}
+
+/// A command of a transfer to the task.
+struct MuxCmd {
+  kind : i32,
+  // The connection, by its number.
+  conn : i32,
+  // The stream, by the number that the pool gave it before it had a stream number.
+  ticket : i64,
+  n : i64,
+  open : Option<MuxOpen>,
+}
+
+/// A request that opens a stream: its fields, its body, and where its events go.
+struct MuxOpen {
+  fields : Vec<HeaderField>,
+  body : Vec<u8>,
+  inbox : Arc<Mutex<StreamBox>>,
+  bell : Sender<i32>,
+}
+
+/// The command `kind` for the stream `ticket` on the connection `conn`.
+pub fn mux_cmd(kind : i32, conn : i32, ticket : i64, n : i64) -> MuxCmd {
+  return MuxCmd {
+    kind : kind,
+    conn : conn,
+    ticket : ticket,
+    n : n,
+    open : Option<MuxOpen>::None()
+  };
+}
+
+impl MuxCmd {
+  /// The request of CMD_OPEN, which the command gives away.
+  pub fn take_open(self : &mut MuxCmd) -> Option<MuxOpen> {
+    return self.open.take();
+  }
+}
+
+/// The request `open` for a connection that is gone: it goes again on a new one.
+pub fn refuse_open(open : MuxOpen) -> void {
+  post_now(&open.inbox, &open.bell, fail_event(not_sent(), true));
+}
+
+/// Give `ev` to the transfer whose events go to `inbox`, and ring its bell now unless it rang.
+fn post_now(inbox : &Arc<Mutex<StreamBox>>, bell : &Sender<i32>, ev : StreamEvent) -> void {
+  if put_event(inbox, ev) {
+    let _rang = bell.send(1);
+  }
+}
+
+/// Give `ev` to the transfer whose events go to `inbox`. Its bell rings at the end of the turn
+/// of the task (`MuxConn::ring`), unless it rang: so a transfer wakes once for the events of a
+/// turn.
+fn post(inbox : &Arc<Mutex<StreamBox>>, bell : &Sender<i32>, ev : StreamEvent,
+rings : &mut Vec<Sender<i32>>) -> void {
+  if put_event(inbox, ev) {
+    rings.push(bell.clone());
+  }
+}
+
+/// Add `ev` to the box. True when the bell must ring.
+fn put_event(inbox : &Arc<Mutex<StreamBox>>, ev : StreamEvent) -> bool {
+  let mut g = inbox.get().lock();
+  let b = g.get();
+  b.events.push(ev);
+  if b.rung {
+    return false;
+  }
+  b.rung = true;
+  return true;
+}
+
+/// The events in the box, which it gives away. With `answered`, the transfer took a ring of
+/// the bell, which may ring again.
+fn take_events(inbox : &Arc<Mutex<StreamBox>>, answered : bool) -> Vec<StreamEvent> {
+  let mut g = inbox.get().lock();
+  let b = g.get();
+  if answered {
+    b.rung = false;
+  }
+  return replace(&mut b.events, Vec<StreamEvent>::new());
+}
+
+/// The stream of a transfer on a shared connection.
+struct SharedStream {
+  hub : Sender<MuxCmd>,
+  conn : i32,
+  ticket : i64,
+  inbox : Arc<Mutex<StreamBox>>,
+  bell : Receiver<i32>,
+  ring : Sender<i32>,
+  // The events taken from the box and not handled yet, the next one last.
+  pending : Vec<StreamEvent>,
+  // The DATA taken since the last CMD_CONSUMED.
+  consumed : i64,
+  opened : bool,
+  // The task is done with the stream: it ended, or failed.
+  done : bool,
+}
+
+/// The stream `ticket` that the pool gave a transfer on the shared connection `conn` of the
+/// task that `hub` reaches.
+pub fn shared_stream(hub : Sender<MuxCmd>, conn : i32, ticket : i64) -> SharedStream {
+  let (ring, bell) = channel<i32>(1i64);
+  return SharedStream {
+    hub : hub,
+    conn : conn,
+    ticket : ticket,
+    inbox : Arc<Mutex<StreamBox>>::new(Mutex<StreamBox>::new(StreamBox {
+      events : Vec<StreamEvent>::new(),
+      rung : false
+    })),
+    bell : bell,
+    ring : ring,
+    pending : Vec<StreamEvent>::new(),
+    consumed : 0i64,
+    opened : false,
+    done : false
+  };
+}
+
+/// The `H2` of a transfer whose stream is `s`. The task of the connection codes the header
+/// blocks, so it has no tables of HPACK.
+pub fn shared_h2(s : SharedStream) -> H2 {
+  let mut h = h2_with(no_hpack(), no_hpack());
+  h.started = true;
+  h.shared = Option<SharedStream>::Some(s);
+  return h;
+}
+
+impl Drop for SharedStream {
+  /// A stream that the transfer leaves before its end is reset, so that the server stops it and
+  /// the connection has room for another. One that never opened gives its place back.
+  fn drop(self : &mut SharedStream) -> void {
+    if self.done {
+      return;
+    }
+    let mut code = ERR_CANCEL;
+    if !self.opened {
+      code = -1i64;
+    }
+    let _sent = self.hub.send(mux_cmd(CMD_RESET, self.conn, self.ticket, code));
+  }
+}
+
+impl SharedStream {
+  /// Send the request `fields` with `body` to the task.
+  fn open(self : &mut SharedStream, fields : Vec<HeaderField>, body : Vec<u8>)
+  -> Result<i32, Failure> {
+    let mut cmd = mux_cmd(CMD_OPEN, self.conn, self.ticket, 0i64);
+    cmd.open = Option<MuxOpen>::Some(MuxOpen {
+      fields : fields,
+      body : body,
+      inbox : self.inbox.clone(),
+      bell : self.ring.clone()
+    });
+    match self.hub.send(cmd) {
+      Result<void, SendError<MuxCmd>>::Ok(_v) => {
+        self.opened = true;
+        return Result<i32, Failure>::Ok(0);
+      },
+      Result<void, SendError<MuxCmd>>::Err(_e) => {
+        self.done = true;
+        return Result<i32, Failure>::Err(fail_lit(HTTP2_ERROR, "HTTP/2: the connection closed"));
+      }
+    }
+  }
+
+  /// The next event of the stream, which waits until the deadline of `c`.
+  fn next(self : &mut SharedStream, c : &mut Conn) -> Result<StreamEvent, Failure> {
+    let mut answered = false;
+    loop {
+      match self.pending.pop() {
+        Option<StreamEvent>::Some(ev) => {
+          if ev.end || ev.kind == EV_RESET || ev.kind == EV_FAIL {
+            self.done = true;
+          }
+          return Result<StreamEvent, Failure>::Ok(ev);
+        },
+        Option<StreamEvent>::None() => {}
+      }
+      let mut got = take_events(&self.inbox, answered);
+      answered = false;
+      if got.len() == 0 {
+        let _w = c.wait_bell(&self.bell)?;
+        answered = true;
+      }
+      loop {
+        match got.pop() {
+          Option<StreamEvent>::Some(ev) => {
+            self.pending.push(ev);
+          },
+          Option<StreamEvent>::None() => {
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  /// The transfer took `n` bytes of DATA: once half of the window of the stream is taken, the
+  /// task gives it back to the server.
+  fn took(self : &mut SharedStream, n : i64, ended : bool) -> void {
+    self.consumed = self.consumed + n;
+    if !ended && self.consumed >= RECV_WINDOW / 2i64 {
+      let _sent = self.hub.send(mux_cmd(CMD_CONSUMED, self.conn, self.ticket, self.consumed));
+      self.consumed = 0i64;
+    }
+  }
+
+  /// Reset the stream with `code`.
+  fn reset(self : &mut SharedStream, code : i64) -> void {
+    if !self.done {
+      self.done = true;
+      let _sent = self.hub.send(mux_cmd(CMD_RESET, self.conn, self.ticket, code));
+    }
+  }
+}
+
+/// The next event of the shared stream of `h`. A failure of the stream, or a reset by the
+/// server, is the failure of the request.
+fn shared_event(h : &mut H2, c : &mut Conn) -> Result<StreamEvent, Failure> {
+  let mut got = Result<StreamEvent, Failure>::Err(fail_lit(HTTP2_ERROR, "HTTP/2: no stream"));
+  match &mut h.shared {
+    Option<SharedStream>::Some(s) => {
+      got = s.next(c);
+    },
+    Option<SharedStream>::None() => {}
+  }
+  let ev = got?;
+  if ev.kind == EV_RESET {
+    return Result<StreamEvent, Failure>::Err(stream_reset(h, c, ev.code));
+  }
+  if ev.kind == EV_FAIL {
+    h.refused = ev.refused;
+    if ev.refused {
+      h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
+    }
+    return Result<StreamEvent, Failure>::Err(ev.failure);
+  }
+  return Result<StreamEvent, Failure>::Ok(ev);
+}
+
+/// `h2_send_request` on a shared connection: the task sends the HEADERS and the body, and says
+/// so. A response that comes first stops the body, as on a connection of the transfer's own.
+fn shared_send(h : &mut H2, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
+body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
+  let fields = request_fields(request, scheme);
+  let mut bytes = Vec<u8>::new();
+  if has_body && body.len() > 0i64 {
+    bytes = body.whole()?;
+  }
+  let mut sent = Result<i32, Failure>::Ok(0);
+  match &mut h.shared {
+    Option<SharedStream>::Some(s) => {
+      sent = s.open(fields, bytes);
+    },
+    Option<SharedStream>::None() => {}
+  }
+  let _o = sent?;
+  loop {
+    let ev = shared_event(h, c)?;
+    if ev.kind == EV_OPENED {
+      h.stream = ev.stream;
+    }
+    if ev.kind == EV_SENT {
+      h.body_sent = ev.body_sent;
+      h.sent_end = ev.sent_end;
+      return Result<i32, Failure>::Ok(0);
+    }
+  }
+}
+
+/// `h2_read_head` on a shared connection.
+fn shared_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure> {
+  loop {
+    let ev = shared_event(h, c)?;
+    if ev.kind == EV_HEAD {
+      h.too_many_continuations = ev.too_many;
+      if ev.end {
+        stream_ended(h, c);
+      }
+      return head_from(h, c, &ev.fields);
+    }
+    if ev.kind == EV_DATA {
+      return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
+    }
+  }
+}
+
+/// `h2_next_data` on a shared connection.
+fn shared_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
+  while !h.end_stream {
+    let ev = shared_event(h, c)?;
+    if ev.kind == EV_DATA {
+      if ev.end {
+        stream_ended(h, c);
+      }
+      match &mut h.shared {
+        Option<SharedStream>::Some(s) => {
+          s.took(ev.frame_len, ev.end);
+        },
+        Option<SharedStream>::None() => {}
+      }
+      if ev.data.len() > 0 {
+        return Result<Vec<u8>, Failure>::Ok(ev.data);
+      }
+      continue;
+    }
+    if ev.kind == EV_HEAD {
+      // Trailers.
+      take_trailers(h, &ev.fields);
+      if !ev.end {
+        return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: trailers without END_STREAM"));
+      }
+      stream_ended(h, c);
+    }
+  }
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+}
+
+/// `h2_end_without_body` on a shared connection.
+fn shared_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
+  while !h.end_stream {
+    let ev = shared_event(h, c)?;
+    if ev.kind == EV_DATA {
+      let m = refused_data(h.stream, ev.frame_len, ev.end, ev.pad_byte);
+      match &mut h.shared {
+        Option<SharedStream>::Some(s) => {
+          s.reset(ERR_STREAM_CLOSED);
+        },
+        Option<SharedStream>::None() => {}
+      }
+      stream_ended(h, c);
+      h.sent_end = true;
+      return Result<Vec<u8>, Failure>::Ok(m);
+    }
+    if ev.kind == EV_HEAD && ev.end {
+      stream_ended(h, c);
+    }
+  }
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+}
+
+/// A stream of a shared connection, as the task keeps it.
+struct MuxStream {
+  id : i32,
+  ticket : i64,
+  open : MuxOpen,
+  // What securl may still send on the stream.
+  window : i64,
+  // The bytes of the body that went.
+  at : i32,
+  // The body goes still; it went whole.
+  sending : bool,
+  sent_end : bool,
+  // The server ended the stream.
+  ended : bool,
+}
+
+/// A request that waits for room on the connection.
+struct MuxWait {
+  ticket : i64,
+  open : MuxOpen,
+}
+
+/// A connection whose streams belong to the transfers of a run, as the task of securl::mux
+/// keeps it.
+struct MuxConn {
+  // curl's number of the connection.
+  id : i32,
+  conn : Conn,
+  // The state of the connection: HPACK, the settings and windows of the server, the next
+  // stream number.
+  h : H2,
+  streams : Vec<MuxStream>,
+  waiting : Vec<MuxWait>,
+  // The streams that ended since `mux_released` asked last.
+  released : i32,
+  // The last stream number that went: a frame of a stream at most this one is of a stream
+  // that closed.
+  last_stream : i32,
+  failed : bool,
+  // The number of streams at once that the pool last heard of.
+  told_limit : i64,
+  // The requests that go again on a new connection, which hear so once the pool knows that
+  // this one takes no new stream (`flush_refusals`): else they could find it again.
+  refusals : Vec<MuxOpen>,
+  // The bells to ring at the end of the turn.
+  rings : Vec<Sender<i32>>,
+}
+
+/// The connection `conn` with the number `id`, for the task, which writes the frames of a turn
+/// at once.
+pub fn mux_conn(id : i32, conn : Conn) -> MuxConn {
+  let mut c = conn;
+  c.cork();
+  return MuxConn {
+    id : id,
+    conn : c,
+    h : new_h2(),
+    streams : Vec<MuxStream>::new(),
+    waiting : Vec<MuxWait>::new(),
+    released : 0,
+    last_stream : 0,
+    failed : false,
+    told_limit : MUX_STREAMS,
+    refusals : Vec<MuxOpen>::new(),
+    rings : Vec<Sender<i32>>::new()
+  };
+}
+
+/// The value at `at` of `v`, taken out. The last value takes its place.
+fn take_at<T>(v : &mut Vec<T>, at : i32) -> Option<T> {
+  if at < 0 || at >= v.len() {
+    return Option<T>::None();
+  }
+  let mut last = v.pop();
+  if at == v.len() {
+    return last;
+  }
+  let mut i = 0;
+  for slot in v.iter_mut() {
+    if i == at {
+      match last.take() {
+        Option<T>::Some(x) => {
+          return Option<T>::Some(replace(slot, x));
+        },
+        Option<T>::None() => {
+          return Option<T>::None();
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return Option<T>::None();
+}
+
+/// The event EV_FAIL with `failure`.
+fn fail_event(failure : Failure, refused : bool) -> StreamEvent {
+  let mut ev = stream_event(EV_FAIL);
+  ev.failure = failure;
+  ev.refused = refused;
+  return ev;
+}
+
+/// A copy of `f`, for each stream that a failure of the connection ends.
+fn copy_failure(f : &Failure) -> Failure {
+  let mut out = fail_with(f.code, clone_bytes(&f.message));
+  for note in f.notes.iter() {
+    out.notes.push(clone_bytes(note));
+  }
+  out.quiet = f.quiet;
+  return out;
+}
+
+/// The failure of a request that the connection did not send, which goes again on a new one.
+fn not_sent() -> Failure {
+  return fail_lit(HTTP2_ERROR, "Received HTTP/2 GOAWAY before the response");
+}
+
+impl MuxConn {
+  /// The streams that the connection may have open at once.
+  pub fn limit(self : &MuxConn) -> i64 {
+    if self.h.peer_max_streams < MUX_STREAMS {
+      return self.h.peer_max_streams;
+    }
+    return MUX_STREAMS;
+  }
+
+  /// Whether the connection takes no new stream: it failed, or the server sent GOAWAY.
+  pub fn gone(self : &MuxConn) -> bool {
+    return self.failed || self.h.goaway;
+  }
+
+  /// Whether streams are open or wait.
+  pub fn busy(self : &MuxConn) -> bool {
+    return self.streams.len() > 0 || self.waiting.len() > 0;
+  }
+
+  /// The request `open` goes again on a new connection.
+  fn refuse(self : &mut MuxConn, open : MuxOpen) -> void {
+    self.refusals.push(open);
+    self.released = self.released + 1;
+  }
+
+  /// Tell the requests that go again on a new connection, once the pool knows.
+  pub fn flush_refusals(self : &mut MuxConn) -> void {
+    loop {
+      match self.refusals.pop() {
+        Option<MuxOpen>::Some(open) => {
+          refuse_open(open);
+        },
+        Option<MuxOpen>::None() => {
+          break;
+        }
+      }
+    }
+  }
+
+  /// Write the frames of the turn. A write that fails fails the connection.
+  pub fn flush_writes(self : &mut MuxConn) -> void {
+    if !self.failed {
+      match self.conn.flush() {
+        Result<i32, Failure>::Ok(_n) => {},
+        Result<i32, Failure>::Err(f) => {
+          self.fail(&f);
+        }
+      }
+    }
+  }
+
+  /// Ring the bells of the streams that got events in the turn.
+  pub fn ring(self : &mut MuxConn) -> void {
+    loop {
+      match self.rings.pop() {
+        Option<Sender<i32>>::Some(bell) => {
+          let _rang = bell.send(1);
+        },
+        Option<Sender<i32>>::None() => {
+          break;
+        }
+      }
+    }
+  }
+
+  /// The streams that ended since the last call, for the count of the pool.
+  pub fn released(self : &mut MuxConn) -> i32 {
+    let n = self.released;
+    self.released = 0;
+    return n;
+  }
+
+  /// Each read and write of the task gives up after FRAME_WAIT_MS: a frame that began to
+  /// arrive, or a write to a server that reads nothing.
+  fn arm(self : &mut MuxConn) -> void {
+    self.conn.set_deadline(deadline_after(Duration::from_millis(FRAME_WAIT_MS)));
+  }
+
+  /// Send the client preface and the SETTINGS of securl, once.
+  pub fn start(self : &mut MuxConn) -> Result<i32, Failure> {
+    self.arm();
+    if !self.h.started {
+      let _s = send_preface(&mut self.conn)?;
+      self.h.started = true;
+    }
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// Open a stream for `open`, or let it wait while the connection has as many streams open as
+  /// it may. A connection that takes no new stream refuses it.
+  pub fn open(self : &mut MuxConn, ticket : i64, open : MuxOpen) -> Result<i32, Failure> {
+    self.arm();
+    if self.gone() {
+      self.refuse(open);
+      return Result<i32, Failure>::Ok(0);
+    }
+    if (self.streams.len() as i64) >= self.limit() {
+      self.waiting.push(MuxWait {
+        ticket : ticket,
+        open : open
+      });
+      return Result<i32, Failure>::Ok(0);
+    }
+    return self.start_stream(ticket, open);
+  }
+
+  fn start_stream(self : &mut MuxConn, ticket : i64, open : MuxOpen) -> Result<i32, Failure> {
+    let id = self.h.next_stream;
+    if id <= MAX_STREAM - 2 {
+      self.h.next_stream = id + 2;
+    } else {
+      self.h.goaway = true;
+    }
+    self.last_stream = id;
+    let block = encode_fields(&self.h.hpack_out, &open.fields);
+    let has_body = open.body.len() > 0;
+    let _h = write_headers(&mut self.conn, self.h.peer_max_frame, id, &block, !has_body)?;
+    let mut opened = stream_event(EV_OPENED);
+    opened.stream = id;
+    post(&open.inbox, &open.bell, opened, &mut self.rings);
+    if !has_body {
+      let mut sent = stream_event(EV_SENT);
+      sent.sent_end = true;
+      post(&open.inbox, &open.bell, sent, &mut self.rings);
+    }
+    let mut s = MuxStream {
+      id : id,
+      ticket : ticket,
+      open : open,
+      window : self.h.peer_initial_window,
+      at : 0,
+      sending : has_body,
+      sent_end : !has_body,
+      ended : false
+    };
+    let _p = pump(&mut self.conn, &mut self.h, &mut s, &mut self.rings)?;
+    self.streams.push(s);
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// Open the streams that wait, while there is room.
+  fn start_waiting(self : &mut MuxConn) -> Result<i32, Failure> {
+    while self.waiting.len() > 0 && (self.streams.len() as i64) < self.limit() && !self.gone() {
+      let waited = take_at(&mut self.waiting, 0);
+      match waited {
+        Option<MuxWait>::Some(w) => {
+          let _s = self.start_stream(w.ticket, w.open)?;
+        },
+        Option<MuxWait>::None() => {
+          break;
+        }
+      }
+    }
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// Send the bodies that wait for room in the windows.
+  fn pump_all(self : &mut MuxConn) -> Result<i32, Failure> {
+    for s in self.streams.iter_mut() {
+      if s.sending {
+        let _p = pump(&mut self.conn, &mut self.h, s, &mut self.rings)?;
+      }
+    }
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// The place of the stream with the number `id` in `streams`, or -1.
+  fn stream_at(self : &MuxConn, id : i32) -> i32 {
+    let mut i = 0;
+    for s in self.streams.iter() {
+      if s.id == id {
+        return i;
+      }
+      i = i + 1;
+    }
+    return -1;
+  }
+
+  /// The place of the stream of `ticket` in `streams`, or -1.
+  fn ticket_at(self : &MuxConn, ticket : i64) -> i32 {
+    let mut i = 0;
+    for s in self.streams.iter() {
+      if s.ticket == ticket {
+        return i;
+      }
+      i = i + 1;
+    }
+    return -1;
+  }
+
+  /// Keep the stream `s`, or end it when both sides are done. A stream whose body a response
+  /// stopped is reset, so that the server can forget it.
+  fn settle(self : &mut MuxConn, s : MuxStream) -> Result<i32, Failure> {
+    if !s.ended {
+      self.streams.push(s);
+      return Result<i32, Failure>::Ok(0);
+    }
+    if !s.sent_end {
+      let _r = reset_frame(&mut self.conn, s.id, ERR_CANCEL)?;
+    }
+    self.released = self.released + 1;
+    return self.start_waiting();
+  }
+
+  /// The transfer of `ticket` took `n` bytes: give them back to the server.
+  pub fn consumed(self : &mut MuxConn, ticket : i64, n : i64) -> Result<i32, Failure> {
+    self.arm();
+    let at = self.ticket_at(ticket);
+    if at < 0 {
+      return Result<i32, Failure>::Ok(0);
+    }
+    let mut id = -1;
+    let mut i = 0;
+    for s in self.streams.iter() {
+      if i == at && !s.ended {
+        id = s.id;
+      }
+      i = i + 1;
+    }
+    if id > 0 {
+      let mut inc = Vec<u8>::new();
+      push_u32(&mut inc, n);
+      let _w = write_frame(&mut self.conn, FRAME_WINDOW_UPDATE, 0, id, &inc)?;
+    }
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// The transfer of `ticket` stops its stream with `code`, or gives back with -1 a place that
+  /// it never used.
+  pub fn reset(self : &mut MuxConn, ticket : i64, code : i64) -> Result<i32, Failure> {
+    self.arm();
+    if code < 0i64 {
+      self.released = self.released + 1;
+      return Result<i32, Failure>::Ok(0);
+    }
+    let at = self.ticket_at(ticket);
+    if at >= 0 {
+      let picked = take_at(&mut self.streams, at);
+      match picked {
+        Option<MuxStream>::Some(s) => {
+          if !s.ended {
+            let _r = reset_frame(&mut self.conn, s.id, code)?;
+          }
+          self.released = self.released + 1;
+        },
+        Option<MuxStream>::None() => {}
+      }
+      return self.start_waiting();
+    }
+    let mut i = 0;
+    let mut wait_at = -1;
+    for w in self.waiting.iter() {
+      if w.ticket == ticket {
+        wait_at = i;
+      }
+      i = i + 1;
+    }
+    if wait_at >= 0 {
+      let _w = take_at(&mut self.waiting, wait_at);
+      self.released = self.released + 1;
+    }
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// The connection broke with `f`: each stream fails with it, and each one that waits goes
+  /// again on a new connection. A connection that the server closed fails each stream as
+  /// libcurl says it.
+  pub fn fail(self : &mut MuxConn, f : &Failure) -> void {
+    self.failed = true;
+    let closed = !self.conn.is_open();
+    loop {
+      match self.streams.pop() {
+        Option<MuxStream>::Some(s) => {
+          let mut each = copy_failure(f);
+          if closed {
+            each = fail_with(HTTP2_STREAM_ERROR, stream_text(s.id,
+              " was not closed cleanly before end of the underlying stream"));
+          }
+          post(&s.open.inbox, &s.open.bell, fail_event(each, false), &mut self.rings);
+          self.released = self.released + 1;
+        },
+        Option<MuxStream>::None() => {
+          break;
+        }
+      }
+    }
+    loop {
+      match self.waiting.pop() {
+        Option<MuxWait>::Some(w) => {
+          self.refuse(w.open);
+        },
+        Option<MuxWait>::None() => {
+          break;
+        }
+      }
+    }
+  }
+
+  /// Whether a frame waits to be read.
+  pub fn has_input(self : &MuxConn) -> bool {
+    return !self.failed && self.conn.has_input();
+  }
+
+  /// Read one frame and act on it.
+  pub fn read(self : &mut MuxConn) -> Result<i32, Failure> {
+    self.arm();
+    let f = read_frame(&mut self.conn, 0)?;
+    if f.stream == 0 {
+      let before = self.h.peer_initial_window;
+      self.h.stream = 0;
+      let _c = handle_control(&mut self.h, &mut self.conn, &f)?;
+      self.h.notes = Vec<Vec<u8>>::new();
+      if self.h.peer_initial_window != before {
+        let delta = self.h.peer_initial_window - before;
+        for s in self.streams.iter_mut() {
+          s.window = s.window + delta;
+        }
+      }
+      if f.kind == FRAME_GOAWAY {
+        self.refuse_above(&f);
+      }
+      return self.pump_all();
+    }
+    let at = self.stream_at(f.stream);
+    if f.kind == FRAME_HEADERS {
+      // The block is decoded in any case, which keeps the table of HPACK right.
+      let fields = read_header_block(&mut self.h, &mut self.conn, &f)?;
+      if at < 0 {
+        if f.stream > self.last_stream || f.stream % 2 == 0 {
+          return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_PROTOCOL));
+        }
+        return Result<i32, Failure>::Ok(0);
+      }
+      let picked = take_at(&mut self.streams, at);
+      match picked {
+        Option<MuxStream>::Some(taken) => {
+          let mut s = taken;
+          stop_body(&mut s, &mut self.rings);
+          let mut ev = stream_event(EV_HEAD);
+          ev.fields = fields;
+          ev.end = (f.flags & FLAG_END_STREAM) != 0;
+          ev.too_many = self.h.too_many_continuations;
+          s.ended = ev.end;
+          post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);
+          return self.settle(s);
+        },
+        Option<MuxStream>::None() => {}
+      }
+      return Result<i32, Failure>::Ok(0);
+    }
+    if f.kind == FRAME_DATA {
+      // DATA counts against the window of the connection, of any stream.
+      let _w = conn_window(&mut self.h, &mut self.conn, f.payload.len() as i64)?;
+      if at < 0 {
+        return Result<i32, Failure>::Ok(0);
+      }
+      let picked = take_at(&mut self.streams, at);
+      match picked {
+        Option<MuxStream>::Some(taken) => {
+          let mut s = taken;
+          let mut start = 0;
+          let mut end = f.payload.len();
+          let mut pad_byte = 0i64;
+          if (f.flags & FLAG_PADDED) != 0 {
+            if f.payload.len() < 1 || (f.payload.get(0) as i32) >= f.payload.len() {
+              let _r = reset_frame(&mut self.conn, s.id, ERR_PROTOCOL)?;
+              post(&s.open.inbox, &s.open.bell, fail_event(h2_fail("HTTP/2: bad padding"), false),
+                &mut self.rings);
+              self.released = self.released + 1;
+              return self.start_waiting();
+            }
+            pad_byte = f.payload.get(0) as i64;
+            end = end - (pad_byte as i32);
+            start = 1;
+          }
+          stop_body(&mut s, &mut self.rings);
+          let mut ev = stream_event(EV_DATA);
+          ev.data = range_of(&f.payload, start, end);
+          ev.end = (f.flags & FLAG_END_STREAM) != 0;
+          ev.frame_len = f.payload.len() as i64;
+          ev.pad_byte = pad_byte;
+          s.ended = ev.end;
+          post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);
+          return self.settle(s);
+        },
+        Option<MuxStream>::None() => {}
+      }
+      return Result<i32, Failure>::Ok(0);
+    }
+    if f.kind == FRAME_RST_STREAM {
+      if at >= 0 {
+        let picked = take_at(&mut self.streams, at);
+        match picked {
+          Option<MuxStream>::Some(s) => {
+            let mut ev = stream_event(EV_RESET);
+            if f.payload.len() >= 4 {
+              ev.code = read_u32(&f.payload, 0);
+            }
+            post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);
+            self.released = self.released + 1;
+          },
+          Option<MuxStream>::None() => {}
+        }
+        return self.start_waiting();
+      }
+      return Result<i32, Failure>::Ok(0);
+    }
+    if f.kind == FRAME_WINDOW_UPDATE {
+      if f.payload.len() != 4 {
+        return Result<i32, Failure>::Err(h2_fail("HTTP/2: bad WINDOW_UPDATE frame"));
+      }
+      if at < 0 {
+        return Result<i32, Failure>::Ok(0);
+      }
+      let inc = read_u32(&f.payload, 0) % 2147483648i64;
+      let picked = take_at(&mut self.streams, at);
+      match picked {
+        Option<MuxStream>::Some(taken) => {
+          let mut s = taken;
+          if inc == 0i64 || s.window + inc > MAX_WINDOW {
+            let _r = reset_frame(&mut self.conn, s.id, ERR_FLOW_CONTROL)?;
+            let bad = fail_event(h2_fail("HTTP/2: bad WINDOW_UPDATE frame"), false);
+            post(&s.open.inbox, &s.open.bell, bad, &mut self.rings);
+            self.released = self.released + 1;
+            return self.start_waiting();
+          }
+          s.window = s.window + inc;
+          let _p = pump(&mut self.conn, &mut self.h, &mut s, &mut self.rings)?;
+          self.streams.push(s);
+        },
+        Option<MuxStream>::None() => {}
+      }
+      return Result<i32, Failure>::Ok(0);
+    }
+    if f.kind == FRAME_CONTINUATION || f.kind == FRAME_PUSH_PROMISE {
+      return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_PROTOCOL));
+    }
+    // PRIORITY, and frames of unknown types, change nothing.
+    return Result<i32, Failure>::Ok(0);
+  }
+
+  /// After GOAWAY: the streams above the last one that the server takes go again on a new
+  /// connection, and so do the requests that wait.
+  fn refuse_above(self : &mut MuxConn, f : &Frame) -> void {
+    let mut last = 0i64;
+    if f.payload.len() >= 8 {
+      last = read_u32(&f.payload, 0) % 2147483648i64;
+    }
+    let mut kept = Vec<MuxStream>::new();
+    loop {
+      match self.streams.pop() {
+        Option<MuxStream>::Some(s) => {
+          if (s.id as i64) > last {
+            self.refuse(s.open);
+          } else {
+            kept.push(s);
+          }
+        },
+        Option<MuxStream>::None() => {
+          break;
+        }
+      }
+    }
+    self.streams = kept;
+    loop {
+      match self.waiting.pop() {
+        Option<MuxWait>::Some(w) => {
+          self.refuse(w.open);
+        },
+        Option<MuxWait>::None() => {
+          break;
+        }
+      }
+    }
+  }
+}
+
+/// A response came while the body of `s` went: the body stops, as on a connection of the
+/// transfer's own, and the transfer hears how much of it went.
+fn stop_body(s : &mut MuxStream, rings : &mut Vec<Sender<i32>>) -> void {
+  if s.sending {
+    s.sending = false;
+    let mut sent = stream_event(EV_SENT);
+    sent.body_sent = s.at as i64;
+    post(&s.open.inbox, &s.open.bell, sent, rings);
+  }
+}
+
+/// RST_STREAM on `stream` with `code`.
+fn reset_frame(c : &mut Conn, stream : i32, code : i64) -> Result<i32, Failure> {
+  let mut payload = Vec<u8>::new();
+  push_u32(&mut payload, code);
+  return write_frame(c, FRAME_RST_STREAM, 0, stream, &payload);
+}
+
+/// Send what the windows allow of the body of `s`. A body that went whole tells its transfer.
+fn pump(c : &mut Conn, h : &mut H2, s : &mut MuxStream, rings : &mut Vec<Sender<i32>>)
+-> Result<i32, Failure> {
+  let len = s.open.body.len();
+  while s.sending && h.send_conn > 0i64 && s.window > 0i64 {
+    let mut size = (len - s.at) as i64;
+    if size > (h.peer_max_frame as i64) {
+      size = h.peer_max_frame as i64;
+    }
+    // At most 16 KiB, a TLS record, as curl's frames.
+    if size > 16384i64 {
+      size = 16384i64;
+    }
+    if size > h.send_conn {
+      size = h.send_conn;
+    }
+    if size > s.window {
+      size = s.window;
+    }
+    let end = s.at + (size as i32);
+    let mut flags = 0;
+    if end == len {
+      flags = FLAG_END_STREAM;
+    }
+    let _d = write_frame_range(c, FRAME_DATA, flags, s.id, &s.open.body, s.at, end)?;
+    h.send_conn = h.send_conn - size;
+    s.window = s.window - size;
+    s.at = end;
+    if end == len {
+      s.sending = false;
+      s.sent_end = true;
+      let mut sent = stream_event(EV_SENT);
+      sent.body_sent = len as i64;
+      sent.sent_end = true;
+      post(&s.open.inbox, &s.open.bell, sent, rings);
+    }
+  }
+  return Result<i32, Failure>::Ok(0);
 }

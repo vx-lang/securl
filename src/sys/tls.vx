@@ -568,11 +568,13 @@ fn wait_for(fd : i32, events : i32, deadline : Instant) -> bool {
 }
 
 /// The socket of a `NetStream`: TCP, a Unix-domain socket for `--unix-socket`, or UDP for
-/// QUIC. It closes when it drops.
+/// QUIC. It closes when it drops. `Detached` is none: the stream of a transfer whose HTTP/2
+/// stream goes on a connection that another task owns (securl::mux).
 enum Socket {
   Tcp(TcpStream),
   Unix(UnixStream),
   Udp(UdpConn),
+  Detached,
 }
 
 /// The file descriptor of `sock`, for OpenSSL and `poll`.
@@ -587,7 +589,21 @@ fn socket_fd(sock : &Socket) -> i32 {
     Socket::Udp(u) => {
       return u.fd();
     }
+    Socket::Detached => {
+      return -1;
+    }
   }
+}
+
+/// Whether bytes or the end of the connection wait on `fd`, with no wait.
+pub fn fd_readable(fd : i32) -> bool {
+  if fd < 0 {
+    return false;
+  }
+  let mut pollfd = Vec<i32>::new();
+  pollfd.push(fd);
+  pollfd.push(POLLIN);
+  return unsafe { poll(pollfd.as_mut_ptr(), 1u64, 0) } != 0;
 }
 
 /// `read(buffer)` of the stream in `sock`.
@@ -603,6 +619,9 @@ fn socket_read(sock : &mut Socket, buffer : &mut Vec<u8>) -> Result<u64, NetErro
       // QUIC reads its streams, never the socket.
       return Result<u64, NetError>::Err(NetError::Os(0));
     }
+    Socket::Detached => {
+      return Result<u64, NetError>::Err(NetError::Os(0));
+    }
   }
 }
 
@@ -616,6 +635,9 @@ fn socket_write_all(sock : &mut Socket, bytes : &Vec<u8>) -> Result<u64, NetErro
       return u.write_all(bytes);
     }
     Socket::Udp(_u) => {
+      return Result<u64, NetError>::Err(NetError::Os(0));
+    }
+    Socket::Detached => {
       return Result<u64, NetError>::Err(NetError::Os(0));
     }
   }
@@ -1688,6 +1710,26 @@ impl NetStream {
   /// A QUIC connection over the UDP socket `udp`, before its handshake (`start_quic`).
   pub fn quic(udp : UdpConn) -> NetStream {
     return NetStream::of(Socket::Udp(udp), TRC_TCP);
+  }
+
+  /// A stream with no socket, for a transfer whose HTTP/2 stream goes on a connection of
+  /// another task. `alpn_h2` says what ALPN chose on that connection.
+  pub fn detached(alpn_h2 : bool) -> NetStream {
+    let mut s = NetStream::of(Socket::Detached, TRC_TCP);
+    s.alpn_h2 = alpn_h2;
+    return s;
+  }
+
+  /// Whether the stream has no socket (`detached`).
+  pub fn is_detached(self : &NetStream) -> bool {
+    match &self.sock {
+      Socket::Detached => {
+        return true;
+      },
+      _ => {
+        return false;
+      }
+    }
   }
 
   /// The lines of curl's trace parts of the stream go to `trace` from now on.

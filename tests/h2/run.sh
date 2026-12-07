@@ -201,4 +201,46 @@ has "  for the origin" ":authority: localhost:1" "$work/alt-out"
 has "  with ALPN h2 alone" "ALPN: curl offers h2" "$work/alt-err"
 check "  and the next transfer on that connection" 0 "stream 1
 stream 3" -sS $ca --alt-svc "$alt" "https://localhost:1/stream" "https://localhost:1/stream"
+
+# zcheck NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...: `check` with the lines of the
+# output sorted, as the transfers of -Z write in any order.
+zcheck() {
+  name=$1
+  want_exit=$2
+  want_out=$3
+  shift 3
+  timeout 30 "$curl" "$@" > "$work/zout" 2> "$work/stderr"
+  got=$?
+  out=$(sort "$work/zout")
+  if [ "$got" -ne "$want_exit" ] || [ "$out" != "$want_out" ]; then
+    echo "FAIL $name: exit $got (want $want_exit), output '$out' (want '$want_out')"
+    sed 's/^/     stderr: /' "$work/stderr"
+    fail=1
+  else
+    echo "ok   $name"
+  fi
+}
+# -Z: the transfers share one connection, each on a stream of its own, as curl multiplexes
+# them. The others wait for the connection that the first one opens.
+zcheck "-Z: three transfers on one connection" 0 "0
+0
+1
+stream 1
+stream 3
+stream 5" -sS $ca -Z -w '%{num_connects}\n' "$base/stream" "$base/stream" "$base/stream"
+zcheck "  with --parallel-immediate, each opens its own" 0 "1
+1
+1
+stream 1
+stream 1
+stream 1" -sS $ca -Z --parallel-immediate -w '%{num_connects}\n' "$base/stream" "$base/stream" \
+  "$base/stream"
+zcheck "  POST bodies" 0 "7 $(printf 'a=1&b=2' | sha256sum | cut -c1-16)
+7 $(printf 'a=1&b=2' | sha256sum | cut -c1-16)" -sS $ca -Z -d 'a=1&b=2' "$base/echo" "$base/echo"
+zcheck "  GOAWAY sends the others to a new connection" 0 "200
+200
+200" -sS $ca -Z -w '%{http_code}\n' -o /dev/null "$base/goaway" -o /dev/null "$base/stream" \
+  -o /dev/null "$base/stream"
+zcheck "  a reset stream fails alone" 92 "200
+200" -sS $ca -Z -w '%{http_code}\n' -o /dev/null "$base/reset" -o /dev/null "$base/stream"
 exit $fail

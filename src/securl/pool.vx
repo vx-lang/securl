@@ -7,10 +7,16 @@
 // setting that decides about reuse is in that one function, or left out of it where a reviewer
 // sees that. libcurl compares the settings in many places of `url_match_conn`, and most of its
 // advisories of 2026 are a connection reused although such a setting differed.
+//
+// With `--parallel`, the transfers share HTTP/2 connections, as curl multiplexes them: a task
+// of its own owns each one (securl::mux), and the pool gives the transfers streams on it. A
+// transfer that could share one waits while another transfer opens it, as curl's tool waits
+// unless `--parallel-immediate`.
 import core::mem;
 import core::option;
 import core::time;
 import std::sync::arc;
+import std::sync::channel;
 import std::sync::mutex;
 import std::time;
 import std::vec;
@@ -28,6 +34,9 @@ import securl::url;
 
 // libcurl keeps at most 5 connections open, by default (CURLOPT_MAXCONNECTS).
 const MAX_IDLE : i32 = 5;
+// The streams that a shared connection has at once until its server says otherwise, as
+// libcurl's default CURLMOPT_MAX_CONCURRENT_STREAMS.
+const MUX_LIMIT : i32 = 100;
 
 /// A host and a port to connect to.
 struct Target {
@@ -616,6 +625,109 @@ fn fits(a : &ConnKey, link : &Link, b : &ConnKey) -> bool {
     && (b.allows_h3 || !h3) && (!b.h3_only || h3);
 }
 
+/// A copy of `k`.
+fn clone_key(k : &ConnKey) -> ConnKey {
+  return ConnKey {
+    scheme : clone_bytes(&k.scheme),
+    host : clone_bytes(&k.host),
+    port : k.port,
+    via : clone_bytes(&k.via),
+    zones : clone_bytes(&k.zones),
+    unix_socket : clone_bytes(&k.unix_socket),
+    has_proxy : k.has_proxy,
+    proxy_kind : k.proxy_kind,
+    proxy_host : clone_bytes(&k.proxy_host),
+    proxy_port : k.proxy_port,
+    proxy_unix_path : clone_bytes(&k.proxy_unix_path),
+    proxy_credential : clone_credential(&k.proxy_credential),
+    pre : clone_bytes(&k.pre),
+    pre_credential : clone_credential(&k.pre_credential),
+    tunnel : k.tunnel,
+    h2_prior_knowledge : k.h2_prior_knowledge,
+    allows_h2 : k.allows_h2,
+    allows_h1 : k.allows_h1,
+    allows_h3 : k.allows_h3,
+    h3_only : k.h3_only,
+    server_tls : clone_tls(&k.server_tls),
+    proxy_tls : clone_tls(&k.proxy_tls),
+    has_bind_interface : k.has_bind_interface,
+    bind_interface : clone_bytes(&k.bind_interface),
+    local_port : k.local_port,
+    local_port_range : k.local_port_range
+  };
+}
+
+// How a transfer shares HTTP/2 connections (`Pool::find`): not at all; on a shared one that
+// fits, else on one that it opens at once (`--parallel-immediate`); or else on one that another
+// transfer opens, which it waits for.
+const SHARE_NONE : i32 = 0;
+const SHARE_NOW : i32 = 1;
+const SHARE_WAIT : i32 = 2;
+
+// What `Pool::find` gives a request: nothing, so that it opens a connection; an idle
+// connection of its own (`link`); a stream on a shared connection (`slot`); or a bell (`wait`)
+// that rings when the connection that another transfer opens for it is up, or not.
+const FOUND_NONE : i32 = 0;
+const FOUND_LINK : i32 = 1;
+const FOUND_SHARED : i32 = 2;
+const FOUND_WAIT : i32 = 3;
+
+struct Found {
+  kind : i32,
+  link : Option<Link>,
+  slot : Option<SharedSlot>,
+  wait : Option<Receiver<i32>>,
+  // FOUND_NONE: other transfers wait for the connection that this one opens, so it calls
+  // `Pool::opened` or `Pool::adopt` when it is up, or failed.
+  opens : bool,
+  // The run shares HTTP/2 connections: one that the transfer opens goes to the task.
+  shares : bool,
+}
+
+fn found(kind : i32, shares : bool) -> Found {
+  return Found {
+    kind : kind,
+    link : Option<Link>::None(),
+    slot : Option<SharedSlot>::None(),
+    wait : Option<Receiver<i32>>::None(),
+    opens : false,
+    shares : shares
+  };
+}
+
+/// A stream for a transfer on a shared connection: the connection, the ticket of the stream,
+/// the task that owns the connection, and what a stand-in of the connection shows
+/// (`stand_in_conn`).
+struct SharedSlot {
+  id : i32,
+  ticket : i64,
+  hub : Sender<MuxCmd>,
+  remote : Vec<u8>,
+  local : Vec<u8>,
+  unix : bool,
+  alpn_h2 : bool,
+}
+
+/// A connection that the task owns, whose streams the transfers of the run share.
+struct SharedConn {
+  key : ConnKey,
+  id : i32,
+  remote : Vec<u8>,
+  local : Vec<u8>,
+  unix : bool,
+  alpn_h2 : bool,
+  // The streams that the pool gave out and that did not end yet, and how many may be.
+  streams : i32,
+  limit : i32,
+}
+
+/// A connection that a transfer opens for `key`, whose streams other transfers may share: they
+/// wait for it, and `waiters` ring when it is up or failed.
+struct Opening {
+  key : ConnKey,
+  waiters : Vec<Sender<i32>>,
+}
+
 /// The open connections that wait for another request: `links[i]` was opened for `keys[i]`,
 /// and waits since `ages[i]`, a count that grows. A removal puts the last one in its place, so
 /// that it moves no others, and the ages keep the order.
@@ -631,6 +743,15 @@ struct PoolState {
   last_prune : Instant,
   // How many may wait: MAX_IDLE, or more for `--parallel`.
   max_idle : i32,
+  // `--parallel`: the task of the shared connections, the shared connections, those that
+  // transfers open for others, the keys whose connections speak HTTP/1, which no transfer
+  // waits for, and the connections that wait for the task to take them.
+  hub : Option<Sender<MuxCmd>>,
+  shared : Vec<SharedConn>,
+  opening : Vec<Opening>,
+  no_share : Vec<ConnKey>,
+  adopting : Vec<MuxConn>,
+  next_ticket : i64,
 }
 
 fn new_pool_state() -> PoolState {
@@ -642,7 +763,13 @@ fn new_pool_state() -> PoolState {
     next_id : 0,
     pruned : false,
     last_prune : Instant::now(),
-    max_idle : MAX_IDLE
+    max_idle : MAX_IDLE,
+    hub : Option<Sender<MuxCmd>>::None(),
+    shared : Vec<SharedConn>::new(),
+    opening : Vec<Opening>::new(),
+    no_share : Vec<ConnKey>::new(),
+    adopting : Vec<MuxConn>::new(),
+    next_ticket : 0i64
   };
 }
 
@@ -738,6 +865,130 @@ impl PoolState {
     let _age = swap_take(&mut self.ages, at);
     return swap_take(&mut self.links, at);
   }
+
+  /// A connection for a request with `key`, which shares HTTP/2 connections as `mode` says: a
+  /// stream on a shared one with room, else an idle one of its own. Else, a transfer that
+  /// waits for shared connections waits for one that another transfer opens for `key`, or opens
+  /// one that others wait for, unless connections for `key` speak HTTP/1.
+  pub fn find(self : &mut PoolState, key : &ConnKey, mode : i32) -> Found {
+    self.prune_dead();
+    let shares = mode != SHARE_NONE && self.hub.is_some() && key.allows_h2;
+    if shares {
+      match self.shared_slot(key) {
+        Option<SharedSlot>::Some(slot) => {
+          let mut out = found(FOUND_SHARED, true);
+          out.slot = Option<SharedSlot>::Some(slot);
+          return out;
+        },
+        Option<SharedSlot>::None() => {}
+      }
+    }
+    match self.take(key) {
+      Option<Link>::Some(link) => {
+        let mut out = found(FOUND_LINK, shares);
+        out.link = Option<Link>::Some(link);
+        return out;
+      },
+      Option<Link>::None() => {}
+    }
+    if !shares || mode != SHARE_WAIT {
+      return found(FOUND_NONE, shares);
+    }
+    for k in self.no_share.iter() {
+      if same_key(k, key) {
+        return found(FOUND_NONE, shares);
+      }
+    }
+    for o in self.opening.iter_mut() {
+      if same_key(&o.key, key) {
+        let (ring, bell) = channel<i32>(1i64);
+        o.waiters.push(ring);
+        let mut out = found(FOUND_WAIT, shares);
+        out.wait = Option<Receiver<i32>>::Some(bell);
+        return out;
+      }
+    }
+    self.opening.push(Opening {
+      key : clone_key(key),
+      waiters : Vec<Sender<i32>>::new()
+    });
+    let mut out = found(FOUND_NONE, shares);
+    out.opens = true;
+    return out;
+  }
+
+  /// A stream on a shared connection for `key` with room for one, if there is one.
+  fn shared_slot(self : &mut PoolState, key : &ConnKey) -> Option<SharedSlot> {
+    let mut hub = Option<Sender<MuxCmd>>::None();
+    match &self.hub {
+      Option<Sender<MuxCmd>>::Some(h) => {
+        hub = Option<Sender<MuxCmd>>::Some(h.clone());
+      },
+      Option<Sender<MuxCmd>>::None() => {}
+    }
+    let ticket = self.next_ticket;
+    for c in self.shared.iter_mut() {
+      if c.streams < c.limit && same_key(&c.key, key) {
+        match hub.take() {
+          Option<Sender<MuxCmd>>::Some(h) => {
+            c.streams = c.streams + 1;
+            self.next_ticket = ticket + 1i64;
+            return Option<SharedSlot>::Some(SharedSlot {
+              id : c.id,
+              ticket : ticket,
+              hub : h,
+              remote : clone_bytes(&c.remote),
+              local : clone_bytes(&c.local),
+              unix : c.unix,
+              alpn_h2 : c.alpn_h2
+            });
+          },
+          Option<Sender<MuxCmd>>::None() => {}
+        }
+      }
+    }
+    return Option<SharedSlot>::None();
+  }
+
+  /// The transfers that wait for the connection that a transfer opens for `key`, which no
+  /// longer opens.
+  fn opened_for(self : &mut PoolState, key : &ConnKey) -> Vec<Sender<i32>> {
+    let mut waiters = Vec<Sender<i32>>::new();
+    let mut kept = Vec<Opening>::new();
+    loop {
+      match self.opening.pop() {
+        Option<Opening>::Some(o) => {
+          if same_key(&o.key, key) {
+            let mut w = o.waiters;
+            loop {
+              match w.pop() {
+                Option<Sender<i32>>::Some(s) => {
+                  waiters.push(s);
+                },
+                Option<Sender<i32>>::None() => {
+                  break;
+                }
+              }
+            }
+          } else {
+            kept.push(o);
+          }
+        },
+        Option<Opening>::None() => {
+          break;
+        }
+      }
+    }
+    self.opening = kept;
+    return waiters;
+  }
+}
+
+/// Ring each of `waiters` once. Each bell has room for one value, and rings only here.
+fn ring_all(waiters : &Vec<Sender<i32>>) -> void {
+  for w in waiters.iter() {
+    let _rang = w.send(1);
+  }
 }
 
 /// Take the value at `at` out of `v`, and put the last value in its place, so that no other
@@ -806,6 +1057,147 @@ impl Pool {
   pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
     let mut g = self.shared.get().lock();
     g.get().keep(key, link);
+  }
+
+  /// `PoolState::find`.
+  pub fn find(self : &mut Pool, key : &ConnKey, mode : i32) -> Found {
+    let mut g = self.shared.get().lock();
+    return g.get().find(key, mode);
+  }
+
+  /// Share the HTTP/2 connections of `--parallel` through the task that `hub` reaches, or no
+  /// more when it is none: then the pool forgets the shared connections.
+  pub fn share_through(self : &mut Pool, hub : Option<Sender<MuxCmd>>) -> void {
+    let mut g = self.shared.get().lock();
+    let s = g.get();
+    let ends = hub.is_none();
+    s.hub = hub;
+    if ends {
+      s.shared = Vec<SharedConn>::new();
+      s.opening = Vec<Opening>::new();
+      s.no_share = Vec<ConnKey>::new();
+      s.adopting = Vec<MuxConn>::new();
+    }
+  }
+
+  /// The transfer that opened a connection for `key`, for others to share, keeps it, as it
+  /// speaks HTTP/1, or it failed. Then no transfer waits for a connection for `key` again: the
+  /// ones that wait open their own, as curl's do, and still share an HTTP/2 one.
+  pub fn opened(self : &mut Pool, key : &ConnKey) -> void {
+    let waiters = self.not_opening(key);
+    ring_all(&waiters);
+  }
+
+  fn not_opening(self : &mut Pool, key : &ConnKey) -> Vec<Sender<i32>> {
+    let mut g = self.shared.get().lock();
+    let s = g.get();
+    s.no_share.push(clone_key(key));
+    return s.opened_for(key);
+  }
+
+  /// Give the HTTP/2 connection `c`, which a transfer opened for `key`, to the task, and share
+  /// it from now on. The transfers that wait for it look again. Gives the stream of the
+  /// transfer on it, or none when the run shares no connections.
+  pub fn adopt(self : &mut Pool, key : &ConnKey, c : Conn) -> Option<SharedSlot> {
+    let mut waiters = Vec<Sender<i32>>::new();
+    let slot = self.adopt_locked(key, c, &mut waiters);
+    ring_all(&waiters);
+    match &slot {
+      Option<SharedSlot>::Some(s) => {
+        // The task takes the connection now, before a stream of it, which it would refuse
+        // otherwise: it looks for the connection of a stream that it does not know.
+        let _sent = s.hub.send(mux_cmd(CMD_ADOPT, s.id, 0i64, 0i64));
+      },
+      Option<SharedSlot>::None() => {}
+    }
+    return slot;
+  }
+
+  fn adopt_locked(self : &mut Pool, key : &ConnKey, c : Conn, waiters : &mut Vec<Sender<i32>>)
+  -> Option<SharedSlot> {
+    let mut g = self.shared.get().lock();
+    let s = g.get();
+    let mut hub = Option<Sender<MuxCmd>>::None();
+    match &s.hub {
+      Option<Sender<MuxCmd>>::Some(h) => {
+        hub = Option<Sender<MuxCmd>>::Some(h.clone());
+      },
+      Option<Sender<MuxCmd>>::None() => {}
+    }
+    *waiters = s.opened_for(key);
+    match hub {
+      Option<Sender<MuxCmd>>::Some(h) => {
+        let ticket = s.next_ticket;
+        s.next_ticket = ticket + 1i64;
+        let slot = SharedSlot {
+          id : c.id,
+          ticket : ticket,
+          hub : h,
+          remote : clone_bytes(&c.remote_address),
+          local : clone_bytes(&c.local_address),
+          unix : c.unix,
+          alpn_h2 : c.is_h2()
+        };
+        s.shared.push(SharedConn {
+          key : clone_key(key),
+          id : c.id,
+          remote : clone_bytes(&c.remote_address),
+          local : clone_bytes(&c.local_address),
+          unix : c.unix,
+          alpn_h2 : c.is_h2(),
+          streams : 1,
+          limit : MUX_LIMIT
+        });
+        s.adopting.push(mux_conn(c.id, c));
+        return Option<SharedSlot>::Some(slot);
+      },
+      Option<Sender<MuxCmd>>::None() => {
+        return Option<SharedSlot>::None();
+      }
+    }
+  }
+
+  /// The connections that wait for the task, which takes them.
+  pub fn take_adopted(self : &mut Pool) -> Vec<MuxConn> {
+    let mut g = self.shared.get().lock();
+    return replace(&mut g.get().adopting, Vec<MuxConn>::new());
+  }
+
+  /// `n` streams of the shared connection `id` ended.
+  pub fn streams_done(self : &mut Pool, id : i32, n : i32) -> void {
+    let mut g = self.shared.get().lock();
+    for c in g.get().shared.iter_mut() {
+      if c.id == id {
+        c.streams = c.streams - n;
+      }
+    }
+  }
+
+  /// The shared connection `id` may have `n` streams at once, as its server says.
+  pub fn shared_limit(self : &mut Pool, id : i32, n : i32) -> void {
+    let mut g = self.shared.get().lock();
+    for c in g.get().shared.iter_mut() {
+      if c.id == id {
+        c.limit = n;
+      }
+    }
+  }
+
+  /// The shared connection `id` takes no new stream.
+  pub fn shared_gone(self : &mut Pool, id : i32) -> void {
+    let mut g = self.shared.get().lock();
+    let s = g.get();
+    let mut i = 0;
+    let mut at = -1;
+    for c in s.shared.iter() {
+      if c.id == id {
+        at = i;
+      }
+      i = i + 1;
+    }
+    if at >= 0 {
+      let _gone = swap_take(&mut s.shared, at);
+    }
   }
 
   /// Let `n` connections wait, or MAX_IDLE for 0. With `--parallel`, libcurl keeps twice as
