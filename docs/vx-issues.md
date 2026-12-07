@@ -25,7 +25,7 @@ Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
-- [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed on Vx main after the Vx that securl uses: a channel end moved into a task in a loop could be the end of a later pass.
+- [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed in the Vx that securl uses (59791f9): a channel end moved into a task in a loop could be the end of a later pass.
 - [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so `-Z` hands its tasks their inputs through a shared list, and `make task-blocks` checks each block.
 - [#4634](https://github.com/vx-lang/Vx/issues/4634): `std::net` sets no socket option before the connect, so `--ip-tos` and `--vlan-priority` come after it, and there is no `--tcp-fastopen` or `--mptcp`.
 - [#4777](https://github.com/vx-lang/Vx/issues/4777): each unlock of a `std::sync::Mutex` wakes every waiting thread, so `-Z` with many transfers at once spends most of its time on the locks that they share.

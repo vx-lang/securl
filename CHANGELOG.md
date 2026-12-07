@@ -13,7 +13,9 @@
   decoders read their bits in one load and keep their history in place (#32, #33). The TLS
   contexts and the certificate authorities wait for the first TLS connection, so a plain
   `http://` URL loads neither (#34). A transfer takes fewer shared locks, which `-Z` waits on
-  (#30), and HTTP/3 handles the events of QUIC once for each wait, as curl does.
+  (#30), and HTTP/3 handles the events of QUIC once for each wait, as curl does. securl builds
+  with Vx 59791f9, whose drops cost less: a request takes about 30% less time, and the build
+  half as long (#34).
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good
