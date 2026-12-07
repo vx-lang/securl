@@ -92,9 +92,10 @@ fn empty_huffman() -> Huffman {
   };
 }
 
-/// The CRC-32 table of gzip.
+/// The CRC-32 tables of gzip, for 8 bytes at a time as zlib's `crc32` takes them: entry
+/// `256 * k + n` is the CRC of the byte `n` followed by `k` zero bytes.
 fn make_crc_table() -> Vec<u64> {
-  let mut table = Vec<u64>::new();
+  let mut table = Vec<u64>::with_capacity(2048);
   let mut n : u64 = 0u64;
   while n < 256u64 {
     let mut c = n;
@@ -109,6 +110,12 @@ fn make_crc_table() -> Vec<u64> {
     }
     table.push(c);
     n = n + 1u64;
+  }
+  let mut i = 256;
+  while i < 2048 {
+    let prev = table.get(i - 256);
+    table.push((prev >> 8) ^ table.get((prev & 255u64) as i32));
+    i = i + 1;
   }
   return table;
 }
@@ -671,10 +678,22 @@ impl Inflate {
   /// Update the check of the wrapper with the new output `bytes`.
   fn check_output(self : &mut Inflate, bytes : &Vec<u8>, from : i32) -> void {
     if self.wrap == WRAP_GZIP {
+      let t = &self.crc_table;
       let mut c = self.crc;
       let mut i = from;
+      while i + 8 <= bytes.len() {
+        let lo = c ^ ((bytes.get(i) as u64) | ((bytes.get(i + 1) as u64) << 8)
+          | ((bytes.get(i + 2) as u64) << 16) | ((bytes.get(i + 3) as u64) << 24));
+        let hi = (bytes.get(i + 4) as u64) | ((bytes.get(i + 5) as u64) << 8)
+          | ((bytes.get(i + 6) as u64) << 16) | ((bytes.get(i + 7) as u64) << 24);
+        c = t.get(1792 + ((lo & 255u64) as i32)) ^ t.get(1536 + (((lo >> 8) & 255u64) as i32))
+          ^ t.get(1280 + (((lo >> 16) & 255u64) as i32)) ^ t.get(1024 + ((lo >> 24) as i32))
+          ^ t.get(768 + ((hi & 255u64) as i32)) ^ t.get(512 + (((hi >> 8) & 255u64) as i32))
+          ^ t.get(256 + (((hi >> 16) & 255u64) as i32)) ^ t.get((hi >> 24) as i32);
+        i = i + 8;
+      }
       while i < bytes.len() {
-        c = self.crc_table.get(((c ^ (bytes.get(i) as u64)) & 255u64) as i32) ^ (c >> 8);
+        c = t.get(((c ^ (bytes.get(i) as u64)) & 255u64) as i32) ^ (c >> 8);
         i = i + 1;
       }
       self.crc = c;
