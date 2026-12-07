@@ -59,7 +59,8 @@ Times are the median wall time:
 | 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 100 ms | 43 ms | 2.3 |
 | 1000 requests, 50 at a time, HTTP/2 | 422 ms | 105 ms | 21 ms | 5.0 |
 
-An upload of 100 MB takes 1.3 to 2.4 times curl's time, and as much memory as the file (#36).
+An upload of 100 MB takes 1.0 (HTTP/1.1) to 1.2 (HTTP/3) times curl's time, in 15 MB of memory, as
+curl's (#36).
 
 ## Task blocks
 
