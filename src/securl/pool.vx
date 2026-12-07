@@ -616,11 +616,14 @@ fn fits(a : &ConnKey, link : &Link, b : &ConnKey) -> bool {
     && (b.allows_h3 || !h3) && (!b.h3_only || h3);
 }
 
-/// The open connections that wait for another request, the oldest first: `links[i]` was
-/// opened for `keys[i]`.
+/// The open connections that wait for another request: `links[i]` was opened for `keys[i]`,
+/// and waits since `ages[i]`, a count that grows. A removal puts the last one in its place, so
+/// that it moves no others, and the ages keep the order.
 struct PoolState {
   keys : Vec<ConnKey>,
   links : Vec<Link>,
+  ages : Vec<i64>,
+  next_age : i64,
   // curl's number for the next new connection, for `-v`.
   next_id : i32,
   // When `prune_dead` last looked at the connections, if it did.
@@ -634,6 +637,8 @@ fn new_pool_state() -> PoolState {
   return PoolState {
     keys : Vec<ConnKey>::new(),
     links : Vec<Link>::new(),
+    ages : Vec<i64>::new(),
+    next_age : 0i64,
     next_id : 0,
     pruned : false,
     last_prune : Instant::now(),
@@ -694,8 +699,9 @@ impl PoolState {
   pub fn take(self : &mut PoolState, key : &ConnKey) -> Option<Link> {
     let mut at = -1;
     let mut i = 0;
-    while i < self.keys.len() && at < 0 {
-      if fits(self.keys.get_ref(i), self.links.get_ref(i), key) {
+    while i < self.keys.len() {
+      if (at < 0 || self.ages.get(i) < self.ages.get(at))
+         && fits(self.keys.get_ref(i), self.links.get_ref(i), key) {
         at = i;
       }
       i = i + 1;
@@ -711,61 +717,54 @@ impl PoolState {
   pub fn keep(self : &mut PoolState, key : ConnKey, link : Link) -> void {
     self.keys.push(key);
     self.links.push(link);
+    self.ages.push(self.next_age);
+    self.next_age = self.next_age + 1i64;
     if self.keys.len() > self.max_idle {
-      let _oldest = self.remove(0);
+      let mut oldest = 0;
+      let mut i = 1;
+      while i < self.ages.len() {
+        if self.ages.get(i) < self.ages.get(oldest) {
+          oldest = i;
+        }
+        i = i + 1;
+      }
+      let _closed = self.remove(oldest);
     }
   }
 
-  /// Remove the connection at `at`, and its key. The others keep their order.
+  /// Remove the connection at `at`, and its key and age. The last one takes its place.
   fn remove(self : &mut PoolState, at : i32) -> Option<Link> {
-    let mut keys = Vec<ConnKey>::new();
-    let mut links = Vec<Link>::new();
-    let mut taken = Option<Link>::None();
-    // `pop` gives them from the last, so they go back in the reverse order first.
-    let mut i = self.keys.len() - 1;
-    while i >= 0 {
-      match self.keys.pop() {
-        Option<ConnKey>::Some(k) => {
-          if i != at {
-            keys.push(k);
-          }
-        },
-        Option<ConnKey>::None() => {}
-      }
-      match self.links.pop() {
-        Option<Link>::Some(l) => {
-          if i == at {
-            taken = Option<Link>::Some(l);
-          } else {
-            links.push(l);
-          }
-        },
-        Option<Link>::None() => {}
-      }
-      i = i - 1;
-    }
-    loop {
-      match keys.pop() {
-        Option<ConnKey>::Some(k) => {
-          self.keys.push(k);
-        },
-        Option<ConnKey>::None() => {
-          break;
-        }
-      }
-    }
-    loop {
-      match links.pop() {
-        Option<Link>::Some(l) => {
-          self.links.push(l);
-        },
-        Option<Link>::None() => {
-          break;
-        }
-      }
-    }
-    return taken;
+    let _key = swap_take(&mut self.keys, at);
+    let _age = swap_take(&mut self.ages, at);
+    return swap_take(&mut self.links, at);
   }
+}
+
+/// Take the value at `at` out of `v`, and put the last value in its place, so that no other
+/// moves. None when `at` is not in `v`.
+fn swap_take<T>(v : &mut Vec<T>, at : i32) -> Option<T> {
+  if at < 0 || at >= v.len() {
+    return Option<T>::None();
+  }
+  let mut last = v.pop();
+  if at == v.len() {
+    return last;
+  }
+  let mut i = 0;
+  for slot in v.iter_mut() {
+    if i == at {
+      match last.take() {
+        Option<T>::Some(x) => {
+          return Option<T>::Some(replace(slot, x));
+        },
+        Option<T>::None() => {
+          return Option<T>::None();
+        }
+      }
+    }
+    i = i + 1;
+  }
+  return Option<T>::None();
 }
 
 /// The pool of the connections of a run, which the transfers of `--parallel` share, as curl's
