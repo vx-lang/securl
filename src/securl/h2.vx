@@ -26,6 +26,7 @@ import securl::conn;
 import securl::failure;
 import securl::hpack;
 import securl::http;
+import securl::reqbody;
 
 // Frame types and flags (RFC 9113, section 6).
 const FRAME_DATA : i32 = 0;
@@ -817,10 +818,10 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
 /// Send the request: its HEADERS (with CONTINUATION when the block is large) and its body in
 /// DATA frames, within the windows of the server.
 pub fn h2_send_request(h : &mut H2, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
-body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
+body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   let fields = request_fields(request, scheme);
   let block = encode_fields(&h.hpack_out, &fields);
-  let sends_data = has_body && body.len() > 0;
+  let sends_data = has_body && body.len() > 0i64;
   let mut flags = 0;
   if !sends_data {
     flags = FLAG_END_STREAM;
@@ -848,7 +849,7 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
     h.sent_end = true;
     return Result<i32, Failure>::Ok(0);
   }
-  let mut sent = 0;
+  let mut sent = 0i64;
   while sent < body.len() {
     // Wait for room in both windows.
     while h.send_conn <= 0i64 || h.send_stream <= 0i64 {
@@ -858,12 +859,12 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
         // keep the frame for the response.
         h.has_pending = true;
         h.pending = f;
-        h.body_sent = sent as i64;
+        h.body_sent = sent;
         return Result<i32, Failure>::Ok(0);
       }
       let _c = handle_control(h, c, &f)?;
     }
-    let mut size = (body.len() - sent) as i64;
+    let mut size = body.len() - sent;
     if size > (h.peer_max_frame as i64) {
       size = h.peer_max_frame as i64;
     }
@@ -873,12 +874,18 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
     if size > h.send_stream {
       size = h.send_stream;
     }
-    let end = sent + (size as i32);
+    let end = sent + size;
     let mut f = 0;
     if end == body.len() {
       f = FLAG_END_STREAM;
     }
-    let _d = write_frame_range(c, FRAME_DATA, f, h.stream, body, sent, end)?;
+    // A body in memory goes with no copy of the range first; a file is read for each frame.
+    if body.in_memory() {
+      let _d = write_frame_range(c, FRAME_DATA, f, h.stream, body.memory(), sent as i32,
+        end as i32)?;
+    } else {
+      let _d = write_frame(c, FRAME_DATA, f, h.stream, &body.piece(sent, end)?)?;
+    }
     h.send_conn = h.send_conn - size;
     h.send_stream = h.send_stream - size;
     sent = end;
@@ -888,7 +895,7 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
       if (r.kind == FRAME_DATA || r.kind == FRAME_HEADERS) && r.stream == h.stream {
         h.has_pending = true;
         h.pending = r;
-        h.body_sent = sent as i64;
+        h.body_sent = sent;
         return Result<i32, Failure>::Ok(0);
       }
       let _c = handle_control(h, c, &r)?;

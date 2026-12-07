@@ -17,6 +17,7 @@ import securl::failure;
 import securl::h2;
 import securl::hpack;
 import securl::http;
+import securl::reqbody;
 import securl::qpack;
 
 // The frame types of RFC 9114, 7.2.
@@ -776,7 +777,7 @@ pub fn h3_start(h : &mut H3, c : &mut Conn) -> Result<i32, Failure> {
 /// Send the request on a new stream: its HEADERS, and its body in DATA frames. The stream ends
 /// after the last one.
 pub fn h3_send_request(h : &mut H3, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
-body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
+body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   let fields = request_fields(request, scheme);
   let s = match c.stream.quic_open(false) {
     Result<i32, TlsError>::Ok(opened) => { opened },
@@ -798,23 +799,23 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
   h.trailers = Vec<u8>::new();
   h.body_sent = 0i64;
   let headers = h3_headers_frame(&h.qpack, &fields);
-  let sends_data = has_body && body.len() > 0;
+  let sends_data = has_body && body.len() > 0i64;
   if !sends_data {
     let _all = send_all(h, c, s, &headers, true)?;
     h.sent_end = true;
     return Result<i32, Failure>::Ok(0);
   }
   let _head = send_all(h, c, s, &headers, false)?;
-  let mut sent = 0;
+  let mut sent = 0i64;
   while sent < body.len() {
-    let mut end = sent + 65536;
+    let mut end = sent + 65536i64;
     if end > body.len() {
       end = body.len();
     }
-    let frame = h3_frame(H3_DATA, &range_of(body, sent, end));
+    let frame = h3_frame(H3_DATA, &body.piece(sent, end)?);
     if !send_all(h, c, s, &frame, end == body.len())? {
       // The response ended before the body went: stop sending it (RFC 9114, 4.1).
-      h.body_sent = sent as i64;
+      h.body_sent = sent;
       c.stream.quic_reset(s, H3_NO_ERROR);
       h.sent_end = true;
       return Result<i32, Failure>::Ok(0);

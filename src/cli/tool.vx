@@ -42,6 +42,7 @@ import securl::output;
 import securl::pin;
 import securl::pool;
 import securl::progress;
+import securl::reqbody;
 import securl::screen;
 import securl::fetch;
 import securl::url;
@@ -2496,6 +2497,9 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
   }
   let mut this_kind = other_kind;
   let mut upload_body = Vec<u8>::new();
+  // A regular file goes as the transfer reads it, as curl reads it, so that it is never all in
+  // memory. `--crlf` changes its bytes, so it is read first.
+  let mut upload_file = Option<ReqBody>::None();
   let from_stdin = uploads && is_stdin_upload(upload_name);
   if uploads && !cfg.head {
     this_kind = REQ_PUT;
@@ -2503,9 +2507,14 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
     if from_stdin {
       source = lit("-");
     }
+    if !from_stdin && !cfg.crlf {
+      upload_file = open_upload(files, &source);
+    }
     // The caller read standard input, before the transfer, when it is the upload.
     let mut read = Result<Vec<u8>, Failure>::Ok(clone_bytes(stdin_body));
-    if !from_stdin {
+    if upload_file.is_some() {
+      read = Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+    } else if !from_stdin {
       read = read_path(files, &source);
     }
     match read {
@@ -2526,6 +2535,12 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
   let mut upload_size = -1i64;
   if this_kind == REQ_PUT && !from_stdin && is_regular_file(files, upload_name) {
     upload_size = upload_body.len() as i64;
+    match &upload_file {
+      Option<ReqBody>::Some(b) => {
+        upload_size = b.len();
+      },
+      Option<ReqBody>::None() => {}
+    }
   }
   // A `7bit` field with a byte above 127 fails when libcurl reads it.
   let bad_7bit = form_post && has_bad_7bit(forms);
@@ -2546,6 +2561,22 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
   method_notes(console, cfg, this_kind);
   rate_wait(console, cfg, session);
 
+  // The body of each try, which a try reads from its start.
+  let mut req_body = memory_body(Vec<u8>::new());
+  if this_kind == REQ_PUT {
+    match upload_file {
+      Option<ReqBody>::Some(b) => {
+        req_body = b;
+      },
+      Option<ReqBody>::None() => {
+        req_body = memory_body(upload_body);
+      }
+    }
+  } else if crlf_post {
+    req_body = memory_body(crlf_body);
+  } else {
+    req_body = memory_body(clone_bytes(request_body));
+  }
   let mut info = new_info();
   let mut state = empty_output_state();
   let mut code = 0;
@@ -2618,15 +2649,15 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
       result = Result<i32, Failure>::Err(fail_lit(READ_ERROR, "read error getting mime data"));
     } else if this_kind == REQ_PUT {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        &upload_body, this_kind, form_boundary, session, &plan, from_stdin || crlf_put,
+        &mut req_body, this_kind, form_boundary, session, &plan, from_stdin || crlf_put,
         upload_size, false, &mut info, &mut state);
     } else if crlf_post {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        &crlf_body, this_kind, form_boundary, session, &plan, from_stdin, -1i64, true, &mut info,
+        &mut req_body, this_kind, form_boundary, session, &plan, from_stdin, -1i64, true, &mut info,
         &mut state);
     } else {
       result = transfer_one(network, files, console, tls, cfg, &url_headers, &url_text,
-        request_body, this_kind, form_boundary, session, &plan, from_stdin, -1i64,
+        &mut req_body, this_kind, form_boundary, session, &plan, from_stdin, -1i64,
         post_size_unknown, &mut info, &mut state);
     }
     created = created || state.created;
@@ -2778,7 +2809,7 @@ fn write_pieces(console : &mut Console, files : &Files, pieces : &Vec<WriteOutPi
 fn transfer_one(network : &Network, files : &Files, console : &mut Console, tls : &TlsSettings,
 cfg : &Config,
 headers : &Vec<Vec<u8>>,
-url_text : &Vec<u8>, request_body : &Vec<u8>, kind : i32, form_boundary : &Vec<u8>,
+url_text : &Vec<u8>, request_body : &mut ReqBody, kind : i32, form_boundary : &Vec<u8>,
 session : &mut Session, plan : &OutputPlan, upload_from_stdin : bool, upload_size : i64,
 post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
 -> Result<i32, Failure> {

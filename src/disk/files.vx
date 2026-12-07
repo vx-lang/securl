@@ -10,6 +10,7 @@ import sys::copy;
 import sys::text;
 import securl::bytes;
 import securl::failure;
+import securl::reqbody;
 
 fn path_string(name : &Vec<u8>) -> Option<String> {
   return to_string(name);
@@ -131,6 +132,28 @@ pub fn read_path(files : &Files, name : &Vec<u8>) -> Result<Vec<u8>, Failure> {
       return Result<Vec<u8>, Failure>::Err(failure);
     }
   }
+}
+
+/// The file `name` of `-T`, open for the transfer to read as it sends, when a seek tells its
+/// size and it has bytes; else None, and the caller reads it whole with `read_path`, which
+/// also says why it does not open.
+pub fn open_upload(files : &Files, name : &Vec<u8>) -> Option<ReqBody> {
+  match path_string(name) {
+    Option<String>::Some(path) => {
+      match File::open(files, &path, OpenMode::Read()) {
+        Result<File, FileError>::Ok(f) => {
+          let mut file = f;
+          let size = size_of_open(&mut file);
+          if size > 0i64 {
+            return Option<ReqBody>::Some(file_body(file, size));
+          }
+        },
+        Result<File, FileError>::Err(_e) => {}
+      }
+    },
+    Option<String>::None() => {}
+  }
+  return Option<ReqBody>::None();
 }
 
 /// The size of the open file `file`, which is then at its start again, or 0 when it has no

@@ -1,0 +1,125 @@
+// The body of a request: bytes in memory, as for `-d` and `-F`, or the file of `-T`, which the
+// transfer reads in pieces as they go, as curl reads it, so that the file is never all in
+// memory.
+//
+// This file cannot open a file, because it never gets a `&Files`. `main` opens the file of `-T`
+// and gives the open `File` to `file_body`.
+import core::option;
+import core::result;
+import std::fs;
+import std::vec;
+import sys::copy;
+import securl::bytes;
+import securl::failure;
+
+struct ReqBody {
+  bytes : Vec<u8>,
+  file : Option<File>,
+  // The length of the body: of `bytes`, or of the file when it opened.
+  size : i64,
+  // Where the next read of the file starts, or -1 when it is not known.
+  at : i64,
+}
+
+/// A body of `bytes`.
+pub fn memory_body(bytes : Vec<u8>) -> ReqBody {
+  let n = bytes.len() as i64;
+  return ReqBody {
+    bytes : bytes,
+    file : Option<File>::None(),
+    size : n,
+    at : -1i64
+  };
+}
+
+/// A body of the `size` bytes of the open file `file`, from its start.
+pub fn file_body(file : File, size : i64) -> ReqBody {
+  return ReqBody {
+    bytes : Vec<u8>::new(),
+    file : Option<File>::Some(file),
+    size : size,
+    at : 0i64
+  };
+}
+
+fn read_failure() -> Failure {
+  return fail_lit(READ_ERROR, "Failed to open/read local data from file/application");
+}
+
+/// `want` bytes of the file `f` from `start`, with a seek there first when `seek`.
+fn read_range(f : &mut File, seek : bool, start : i64, want : i64) -> Result<Vec<u8>, Failure> {
+  if seek {
+    match f.seek_to(SeekFrom::Start(start as u64)) {
+      Result<u64, FileError>::Ok(_p) => {},
+      Result<u64, FileError>::Err(_e) => {
+        return Result<Vec<u8>, Failure>::Err(read_failure());
+      }
+    }
+  }
+  let mut out = Vec<u8>::new();
+  while (out.len() as i64) < want {
+    let mut part = zeroed_bytes((want - (out.len() as i64)) as i32);
+    match f.read(&mut part) {
+      Result<u64, FileError>::Ok(n) => {
+        if n == 0u64 {
+          return Result<Vec<u8>, Failure>::Err(read_failure());
+        }
+        if n < (part.len() as u64) {
+          part.truncate(n as i32);
+        }
+        append(&mut out, &part);
+      },
+      Result<u64, FileError>::Err(_e) => {
+        return Result<Vec<u8>, Failure>::Err(read_failure());
+      }
+    }
+  }
+  return Result<Vec<u8>, Failure>::Ok(out);
+}
+
+impl ReqBody {
+  /// The length of the body.
+  pub fn len(self : &ReqBody) -> i64 {
+    return self.size;
+  }
+
+  /// Whether the body is all in memory.
+  pub fn in_memory(self : &ReqBody) -> bool {
+    return self.file.is_none();
+  }
+
+  /// The bytes of the body from `start` to `end`. A file is read from there; one that has
+  /// fewer bytes than it had when it opened fails, as curl's read of it does.
+  pub fn piece(self : &mut ReqBody, start : i64, end : i64) -> Result<Vec<u8>, Failure> {
+    if start < 0i64 || end < start || end > self.size {
+      return Result<Vec<u8>, Failure>::Err(read_failure());
+    }
+    if self.file.is_none() {
+      return Result<Vec<u8>, Failure>::Ok(range_of(&self.bytes, start as i32, end as i32));
+    }
+    let seek = self.at != start;
+    let read = match &mut self.file {
+      Option<File>::Some(f) => { read_range(f, seek, start, end - start) },
+      Option<File>::None() => { Result<Vec<u8>, Failure>::Err(read_failure()) }
+    };
+    if read.is_ok() {
+      self.at = end;
+    } else {
+      self.at = -1i64;
+    }
+    return read;
+  }
+
+  /// The bytes of a body in memory, or none for a file.
+  pub fn memory(self : &ReqBody) -> &Vec<u8> {
+    return &self.bytes;
+  }
+
+  /// All of the body, for the code that needs it whole: a chunked upload, and the trace.
+  pub fn whole(self : &mut ReqBody) -> Result<Vec<u8>, Failure> {
+    if self.file.is_none() {
+      return Result<Vec<u8>, Failure>::Ok(clone_bytes(&self.bytes));
+    }
+    return self.piece(0i64, self.size);
+  }
+}
