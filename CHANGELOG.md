@@ -16,6 +16,8 @@
   (#30), and HTTP/3 handles the events of QUIC once for each wait, as curl does. securl builds
   with Vx 59791f9, whose drops cost less: a request takes about 30% less time, and the build
   half as long (#34).
+- **`-T` streams the file:** as curl, the upload of a file reads it as it goes, so it no longer
+  takes as much memory as the file (100 MB: 12 MB in the place of 112 to 144 MB) (#36).
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good
