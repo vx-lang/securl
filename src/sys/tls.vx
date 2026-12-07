@@ -32,6 +32,7 @@ import core::time;
 import std::fs;
 import std::net;
 import std::string;
+import std::sync::mutex;
 import std::sync::select;
 import std::sync::wait;
 import std::time;
@@ -677,10 +678,8 @@ struct TlsConfig {
   // shares the store of certificate authorities of `ctx`, and gets the same settings.
   quic_ctx : *mut i8,
   verify : bool,
-  // The certificate authorities could not be loaded. A TLS connection that checks the server
-  // fails with this error.
-  has_ca_error : bool,
-  ca_error : Vec<u8>,
+  // The certificate authorities, which load at the first TLS connection.
+  ca : Mutex<CaState>,
   // A setting could not be applied: a list of `--ciphers` and the like, or the client
   // certificate. Each TLS connection fails with this error.
   has_cert_error : bool,
@@ -690,10 +689,6 @@ struct TlsConfig {
   // `--no-alpn` turns ALPN off, and `--no-sessionid` the reuse of TLS sessions.
   alpn : bool,
   sessions : bool,
-  // The file and the folder of certificate authorities that it loaded, for `-v`. Both are empty
-  // with `-k`, and when the system has neither, so that it has only the paths of OpenSSL.
-  ca_file : Vec<u8>,
-  ca_dir : Vec<u8>,
   // The file of `--crlfile` that it loaded, for `-v`, or empty. When it did not load, each TLS
   // connection that checks the server fails with `crl_error` after its client hello.
   crl_file : Vec<u8>,
@@ -755,6 +750,36 @@ fn same_nocase(a : &Vec<u8>, b : &Vec<u8>) -> bool {
   return true;
 }
 
+/// The certificate authorities of a `TlsConfig`. They load at the first TLS connection, as in
+/// libcurl, so that a plain `http://` URL does not read the bundle of the system, which takes
+/// milliseconds.
+struct CaState {
+  loaded : bool,
+  // What to load: the file of `--cacert`, or empty for the first bundle of the system that
+  // loads, and the folder.
+  want_file : Vec<u8>,
+  want_dir : Vec<u8>,
+  // The file and the folder that it loaded, for `-v`. Both are empty with `-k`, and when the
+  // system has neither, so that it has only the paths of OpenSSL.
+  ca_file : Vec<u8>,
+  ca_dir : Vec<u8>,
+  // They could not be loaded. A TLS connection that checks the server fails with this error.
+  has_ca_error : bool,
+  ca_error : Vec<u8>,
+}
+
+fn ca_state(want_file : &Vec<u8>, want_dir : &Vec<u8>, loaded : bool) -> CaState {
+  return CaState {
+    loaded : loaded,
+    want_file : clone_of(want_file),
+    want_dir : clone_of(want_dir),
+    ca_file : Vec<u8>::new(),
+    ca_dir : Vec<u8>::new(),
+    has_ca_error : false,
+    ca_error : Vec<u8>::new()
+  };
+}
+
 /// The files that hold the certificate authorities of common systems, in the order of the
 /// search of curl's build, then openSUSE and Homebrew.
 fn known_ca_bundles() -> Vec<Vec<u8>> {
@@ -807,19 +832,17 @@ impl TlsConfig {
     // tickets of TLS 1.2 (a TLS 1.2 session resumes by its ID), no compression, no SSL 3.
     let _options = unsafe { SSL_CTX_set_options(ctx, CURL_SSL_OPTIONS) };
     let quic_ctx = unsafe { SSL_CTX_new(OSSL_QUIC_client_method()) };
+    let none = Vec<u8>::new();
     let mut config = TlsConfig {
       ctx : ctx,
       quic_ctx : quic_ctx,
       verify : !insecure,
-      has_ca_error : false,
-      ca_error : Vec<u8>::new(),
+      ca : Mutex<CaState>::new(ca_state(&none, &none, true)),
       has_cert_error : false,
       cert_error : tls_error(0, Vec<u8>::new()),
       setup_notes : Vec<Vec<u8>>::new(),
       alpn : true,
       sessions : true,
-      ca_file : Vec<u8>::new(),
-      ca_dir : Vec<u8>::new(),
       crl_file : Vec<u8>::new(),
       has_crl_error : false,
       crl_error : Vec<u8>::new(),
@@ -836,35 +859,11 @@ impl TlsConfig {
     if !is_null(quic_ctx as *const i8) {
       unsafe { SSL_CTX_set_verify(quic_ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
     }
-    if ca_file.len() > 0 {
-      config.ca_file = clone_of(ca_file);
-      if !load_ca_file(ctx, ca_file) {
-        config.has_ca_error = true;
-        config.ca_error = lit("error adding trust anchors from file: ");
-        push_bytes(&mut config.ca_error, ca_file);
-      }
-    } else {
-      for bundle in known_ca_bundles().iter() {
-        if config.ca_file.len() == 0 && load_ca_file(ctx, bundle) {
-          config.ca_file = clone_of(bundle);
-        }
-      }
-    }
-    config.ca_dir = clone_of(ca_dir);
+    let mut dir = clone_of(ca_dir);
     if ca_dir.len() == 0 {
-      config.ca_dir = system_ca_dir(files);
+      dir = system_ca_dir(files);
     }
-    // As libcurl, a folder that does not load fails only when there is no file.
-    if config.ca_dir.len() > 0 && !load_ca_dir(ctx, &config.ca_dir)
-       && config.ca_file.len() == 0 {
-      config.has_ca_error = true;
-      config.ca_error = lit("error adding trust anchors from path: ");
-      push_bytes(&mut config.ca_error, &config.ca_dir);
-    }
-    if config.ca_file.len() == 0 && config.ca_dir.len() == 0 {
-      // As a curl built with CURL_CA_FALLBACK: the paths that OpenSSL knows.
-      let _paths = unsafe { SSL_CTX_set_default_verify_paths(ctx) };
-    }
+    config.ca = Mutex<CaState>::new(ca_state(ca_file, &dir, false));
     // libcurl's flags of the store. `use_crl_file` takes the partial chains away again, as
     // libcurl does with a CRL file.
     let store = unsafe { SSL_CTX_get_cert_store(ctx as *const i8) };
@@ -896,12 +895,68 @@ impl TlsConfig {
 
   /// The file of certificate authorities that the connections trust, or empty.
   pub fn ca_file(self : &TlsConfig) -> Vec<u8> {
-    return clone_of(&self.ca_file);
+    let mut g = self.ca.lock();
+    let s = g.get();
+    self.load_cas(s);
+    return clone_of(&s.ca_file);
   }
 
   /// The folder of certificate authorities that the connections trust, or empty.
   pub fn ca_dir(self : &TlsConfig) -> Vec<u8> {
-    return clone_of(&self.ca_dir);
+    let mut g = self.ca.lock();
+    let s = g.get();
+    self.load_cas(s);
+    return clone_of(&s.ca_dir);
+  }
+
+  /// Why the certificate authorities did not load, when the connections check the server.
+  fn ca_problem(self : &TlsConfig) -> Option<Vec<u8>> {
+    if !self.verify {
+      return Option<Vec<u8>>::None();
+    }
+    let mut g = self.ca.lock();
+    let s = g.get();
+    self.load_cas(s);
+    if s.has_ca_error {
+      return Option<Vec<u8>>::Some(clone_of(&s.ca_error));
+    }
+    return Option<Vec<u8>>::None();
+  }
+
+  /// Load the certificate authorities of `s` into the store, once, as libcurl does for its
+  /// first connection. The caller holds the lock of `s`.
+  fn load_cas(self : &TlsConfig, s : &mut CaState) -> void {
+    if s.loaded {
+      return;
+    }
+    s.loaded = true;
+    let ctx = self.ctx;
+    if s.want_file.len() > 0 {
+      s.ca_file = clone_of(&s.want_file);
+      if !load_ca_file(ctx, &s.want_file) {
+        s.has_ca_error = true;
+        s.ca_error = lit("error adding trust anchors from file: ");
+        push_bytes(&mut s.ca_error, &s.want_file);
+      }
+    } else {
+      for bundle in known_ca_bundles().iter() {
+        if s.ca_file.len() == 0 && load_ca_file(ctx, bundle) {
+          s.ca_file = clone_of(bundle);
+        }
+      }
+    }
+    s.ca_dir = clone_of(&s.want_dir);
+    // As libcurl, a folder that does not load fails only when there is no file.
+    if s.ca_dir.len() > 0 && !load_ca_dir(ctx, &s.ca_dir) && s.ca_file.len() == 0 {
+      s.has_ca_error = true;
+      s.ca_error = lit("error adding trust anchors from path: ");
+      push_bytes(&mut s.ca_error, &s.ca_dir);
+    }
+    if s.ca_file.len() == 0 && s.ca_dir.len() == 0 {
+      // As a curl built with CURL_CA_FALLBACK: the paths that OpenSSL knows.
+      let _paths = unsafe { SSL_CTX_set_default_verify_paths(ctx) };
+    }
+    unsafe { ERR_clear_error(); }
   }
 
   /// The versions of TLS that a connection may use, as curl numbers them for `--tlsv1.0` to
@@ -1534,9 +1589,11 @@ impl NetStream {
       return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
         clone_of(&config.cert_error.message)));
     }
-    if config.verify && config.has_ca_error {
-      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
-        clone_of(&config.ca_error)));
+    match config.ca_problem() {
+      Option<Vec<u8>>::Some(m) => {
+        return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE, m));
+      },
+      Option<Vec<u8>>::None() => {}
     }
     if self.is_tls() {
       return self.start_inner_tls(config, host, host_is_ip, offer, trace, session, part);
@@ -2946,9 +3003,11 @@ impl NetStream {
       return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
         clone_of(&config.cert_error.message)));
     }
-    if config.verify && config.has_ca_error {
-      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
-        clone_of(&config.ca_error)));
+    match config.ca_problem() {
+      Option<Vec<u8>>::Some(m) => {
+        return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE, m));
+      },
+      Option<Vec<u8>>::None() => {}
     }
     if is_null(config.quic_ctx as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
