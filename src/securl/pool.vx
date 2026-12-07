@@ -626,6 +626,8 @@ struct PoolState {
   // When `prune_dead` last looked at the connections, if it did.
   pruned : bool,
   last_prune : Instant,
+  // How many may wait: MAX_IDLE, or more for `--parallel`.
+  max_idle : i32,
 }
 
 fn new_pool_state() -> PoolState {
@@ -634,7 +636,8 @@ fn new_pool_state() -> PoolState {
     links : Vec<Link>::new(),
     next_id : 0,
     pruned : false,
-    last_prune : Instant::now()
+    last_prune : Instant::now(),
+    max_idle : MAX_IDLE
   };
 }
 
@@ -708,7 +711,7 @@ impl PoolState {
   pub fn keep(self : &mut PoolState, key : ConnKey, link : Link) -> void {
     self.keys.push(key);
     self.links.push(link);
-    if self.keys.len() > MAX_IDLE {
+    if self.keys.len() > self.max_idle {
       let _oldest = self.remove(0);
     }
   }
@@ -807,6 +810,18 @@ impl Pool {
   pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
     let mut g = self.shared.get().lock();
     g.get().keep(key, link);
+  }
+
+  /// Let `n` connections wait, or MAX_IDLE for 0. With `--parallel`, libcurl keeps twice as
+  /// many connections as transfers run, so the next transfers find one.
+  pub fn set_max_idle(self : &mut Pool, n : i32) -> void {
+    let mut g = self.shared.get().lock();
+    let s = g.get();
+    if n > 0 {
+      s.max_idle = n;
+    } else {
+      s.max_idle = MAX_IDLE;
+    }
   }
 }
 

@@ -2158,6 +2158,7 @@ fail_first : bool) -> i32 {
   let mut live = 0;
   let mut ended = 0;
   let mut exit_code = 0;
+  session.pool.set_max_idle(2 * cfg.parallel_max);
   // The jobs go into the tasks in their order. A job that waits for its host lets the ones
   // after it start, as libcurl's limit of connections by host does.
   // Each way out of the block is a `return`, which stops the transfers that still run.
