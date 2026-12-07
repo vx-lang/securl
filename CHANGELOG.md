@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+- **`-w '%{json}'`:** all of curl's variables as one JSON object, which curl's
+  `tests/http/scorecard.py` reads. New variables `%{url.*}`, `%{urle.*}`, `%{speed_download}`,
+  `%{speed_upload}`, `%{xfer_id}`, `%{conn_id}`, `%{proxy_used}`, `%{ssl_verify_result}`,
+  `%{proxy_ssl_verify_result}`, `%{tls_earlydata}` and `%{ftp_entry_path}`, as in curl.
+- **`make bench`:** times securl against a curl on the same transfers from a local nginx.
+- **Fixed:** as in curl, `%{url_effective}` keeps the fragment of the URL, and
+  `%{filename_effective}` names the output file also when the transfer failed before it.
+
 ## 0.7.0 (2026-12-05)
 
 HTTP/3, happy eyeballs, transfers in parallel, DNS over HTTPS, Alt-Svc, and many more of

@@ -823,3 +823,108 @@ pub fn remote_file_name(u : &Url) -> Vec<u8> {
   }
   return name;
 }
+
+/// The fragment of the URL `text` with its `#`, or empty. It never goes to the server, but
+/// libcurl keeps it in the effective URL.
+pub fn fragment_of(text : &Vec<u8>) -> Vec<u8> {
+  let hash = find_byte(text, 35u8, 0);
+  if hash < 0 {
+    return Vec<u8>::new();
+  }
+  return rest_from(text, hash);
+}
+
+/// The part `part` of `text`, as `-w %{url.PART}` writes it from libcurl's `curl_url_get` with
+/// CURLU_DEFAULT_PORT, or none when the URL does not have it or does not parse. The user and
+/// the password stay as the URL writes them, with any `%XX`, as curl's.
+pub fn url_part(text : &Vec<u8>, part : &Vec<u8>) -> Option<Vec<u8>> {
+  if text.len() == 0 {
+    return Option<Vec<u8>>::None();
+  }
+  match parse_url(text, false) {
+    Result<Url, Failure>::Ok(u) => {
+      if eq_lit(part, "scheme") {
+        return Option<Vec<u8>>::Some(clone_bytes(&u.scheme));
+      }
+      if eq_lit(part, "host") {
+        if u.ipv6 {
+          let mut h = lit("[");
+          append(&mut h, &u.host);
+          push_lit(&mut h, "]");
+          return Option<Vec<u8>>::Some(h);
+        }
+        return Option<Vec<u8>>::Some(clone_bytes(&u.host));
+      }
+      if eq_lit(part, "port") {
+        if u.port == 0 && !u.port_given {
+          return Option<Vec<u8>>::None();
+        }
+        let mut p = Vec<u8>::new();
+        push_i64(&mut p, u.port as i64);
+        return Option<Vec<u8>>::Some(p);
+      }
+      if eq_lit(part, "path") || eq_lit(part, "query") {
+        let q = find_byte(&u.path, 63u8, 0);
+        if eq_lit(part, "path") {
+          if q < 0 {
+            return Option<Vec<u8>>::Some(clone_bytes(&u.path));
+          }
+          return Option<Vec<u8>>::Some(range_of(&u.path, 0, q));
+        }
+        if q < 0 {
+          return Option<Vec<u8>>::None();
+        }
+        return Option<Vec<u8>>::Some(rest_from(&u.path, q + 1));
+      }
+      if eq_lit(part, "fragment") {
+        let hash = find_byte(text, 35u8, 0);
+        if hash < 0 {
+          return Option<Vec<u8>>::None();
+        }
+        return Option<Vec<u8>>::Some(rest_from(text, hash + 1));
+      }
+      if eq_lit(part, "zoneid") {
+        if u.zone.len() == 0 {
+          return Option<Vec<u8>>::None();
+        }
+        return Option<Vec<u8>>::Some(clone_bytes(&u.zone));
+      }
+      if eq_lit(part, "user") || eq_lit(part, "password") {
+        // The user and the password as they are in the URL, before the host.
+        let mut start = scheme_length(text);
+        if start > 0 {
+          start = start + 1;
+          while start < text.len() && text.get(start) == 47u8 {
+            start = start + 1;
+          }
+        }
+        let mut end = start;
+        while end < text.len() && text.get(end) != 47u8 && text.get(end) != 63u8
+              && text.get(end) != 35u8 {
+          end = end + 1;
+        }
+        let at = find_byte(&range_of(text, start, end), 64u8, 0);
+        if at < 0 {
+          return Option<Vec<u8>>::None();
+        }
+        let login = range_of(text, start, start + at);
+        let colon = find_byte(&login, 58u8, 0);
+        if eq_lit(part, "user") {
+          if colon < 0 {
+            return Option<Vec<u8>>::Some(login);
+          }
+          return Option<Vec<u8>>::Some(range_of(&login, 0, colon));
+        }
+        if colon < 0 {
+          return Option<Vec<u8>>::None();
+        }
+        return Option<Vec<u8>>::Some(rest_from(&login, colon + 1));
+      }
+      // `options` are for IMAP, POP3 and SMTP, which securl does not have.
+      return Option<Vec<u8>>::None();
+    },
+    Result<Url, Failure>::Err(_f) => {
+      return Option<Vec<u8>>::None();
+    }
+  }
+}

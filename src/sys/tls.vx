@@ -1540,6 +1540,19 @@ impl NetStream {
     return session_of(self.ssl);
   }
 
+  /// OpenSSL's check of the certificate of the server, or with `of_proxy` of an HTTPS proxy: 0
+  /// when it is good, as libcurl's CURLINFO_SSL_VERIFYRESULT.
+  pub fn verify_result(self : &NetStream, of_proxy : bool) -> i64 {
+    let mut ssl = self.ssl;
+    if !of_proxy && !is_null(self.inner as *const i8) {
+      ssl = self.inner;
+    }
+    if is_null(ssl as *const i8) {
+      return 0i64;
+    }
+    return unsafe { SSL_get_verify_result(ssl) };
+  }
+
   /// Run the TLS handshake of `start_tls`. `identity` says that OpenSSL checks the certificate
   /// against the host, unless `-k` turned the check off.
   fn handshake(self : &mut NetStream, fd : i32, identity : &PeerIdentity, config : &TlsConfig,

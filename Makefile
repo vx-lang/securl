@@ -10,6 +10,7 @@
 #   make test-h2    the HTTP/2 tests against a local server (needs python3 and the h2 package)
 #   make test-h3    the HTTP/3 tests against a local server (needs python3 and aioquic)
 #   make fuzz       run the libFuzzer targets of tests/fuzz (needs clang with libFuzzer)
+#   make bench      time securl against curl (CURL=a release build of curl; needs nginx)
 #
 # securl builds with Vx at commit 6c2d5b1, which tools/build-vx.sh builds (README.md). The
 # defaults below find a Vx that Vx's installer put in ~/.vx. Put the settings of your machine in
@@ -99,6 +100,10 @@ test-h2: build/securl
 test-h3: build/securl
 	./tests/h3/run.sh
 
+# securl against a reference curl (CURL=...) on the same transfers from a local nginx.
+bench: build/securl
+	python3 -I tests/bench/run.py
+
 # The HTTP tests that use only options that securl has (tests/scan-supported-tests.py).
 test-supported: build/securl
 	./tests/run-curl-tests.sh $(CURL_SRC) $$(cat tests/supported-tests.txt)
@@ -129,4 +134,4 @@ clean:
 distclean:
 	rm -rf build
 
-.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz clean distclean openssl openssl-dev
+.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz bench clean distclean openssl openssl-dev

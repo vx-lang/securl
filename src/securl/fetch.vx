@@ -110,6 +110,12 @@ struct TransferInfo {
   // When the transfer followed its last redirect, from its start.
   time_redirect : i64,
   time_total : i64,
+  // A proxy took the last request, even one that did not connect.
+  proxy_used : bool,
+  // OpenSSL's check of the certificate of the server and of an HTTPS proxy, as libcurl's
+  // CURLINFO_SSL_VERIFYRESULT and CURLINFO_PROXY_SSL_VERIFYRESULT: 0 with no TLS.
+  ssl_verify_result : i64,
+  proxy_ssl_verify_result : i64,
 }
 
 /// A `TransferInfo` before the transfer starts.
@@ -157,7 +163,10 @@ pub fn new_info() -> TransferInfo {
     time_posttransfer : 0i64,
     time_starttransfer : 0i64,
     time_redirect : 0i64,
-    time_total : 0i64
+    time_total : 0i64,
+    proxy_used : false,
+    ssl_verify_result : 0i64,
+    proxy_ssl_verify_result : 0i64
   };
 }
 
@@ -1772,6 +1781,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if secure {
     alt_route(console, cfg, u, &mut proxy, &mut session.alt_svc);
   }
+  info.proxy_used = proxy.used;
   let sends_body = req_kind == REQ_POST || req_kind == REQ_PUT;
   // As libcurl's `http_req_set_TE`: a `-H Transfer-Encoding` header decides whether the body
   // goes in chunks, even an empty one, and else an upload from standard input, whose length
@@ -3025,16 +3035,20 @@ console : &mut Console, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
     if !first_origin {
       match &tls.other_origin {
         Option<TlsConfig>::Some(other) => {
-          let _other = tls_handshake(&mut c, other, &server_pin, &u.host, is_ip, offer, false,
-            cfg.verbose, console, sessions, &peer)?;
+          let other_shaken = tls_handshake(&mut c, other, &server_pin, &u.host, is_ip, offer,
+            false, cfg.verbose, console, sessions, &peer);
+          info.ssl_verify_result = verify_result_of(&c, &other_shaken, false);
+          let _other = other_shaken?;
           shaken = true;
         },
         Option<TlsConfig>::None() => {}
       }
     }
     if !shaken {
-      let _tls = tls_handshake(&mut c, &tls.server, &server_pin, &u.host, is_ip, offer, false,
-        cfg.verbose, console, sessions, &peer)?;
+      let server_shaken = tls_handshake(&mut c, &tls.server, &server_pin, &u.host, is_ip, offer,
+        false, cfg.verbose, console, sessions, &peer);
+      info.ssl_verify_result = verify_result_of(&c, &server_shaken, false);
+      let _tls = server_shaken?;
     }
     info.time_appconnect = info.time_appconnect + request_us(info);
   }
@@ -3207,6 +3221,29 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   return Result<i32, Failure>::Ok(0);
 }
 
+/// The result of the check of the certificate after `shaken`, as libcurl keeps it for
+/// CURLINFO_SSL_VERIFYRESULT: OpenSSL's after a handshake, also with `-k`, and after a
+/// certificate that it refused. A handshake that failed for another reason leaves the 1 that
+/// libcurl sets when it starts one.
+fn verify_result_of(c : &Conn, shaken : &Result<i32, Failure>, of_proxy : bool) -> i64 {
+  match shaken {
+    Result<i32, Failure>::Ok(_v) => {
+      return c.verify_result(of_proxy);
+    },
+    Result<i32, Failure>::Err(f) => {
+      if f.code == SSL_PINNEDPUBKEYNOTMATCH
+         || (f.code == PEER_FAILED_VERIFICATION
+             && starts_lit(&f.message, "SSL certificate problem: ")) {
+        let r = c.verify_result(of_proxy);
+        if r != 0i64 || f.code == SSL_PINNEDPUBKEYNOTMATCH {
+          return r;
+        }
+      }
+      return 1i64;
+    }
+  }
+}
+
 /// curl's lines of `-v` after a TLS handshake, from `report`, and with `--cert-status` the line
 /// about the OCSP status of the certificate.
 fn show_handshake_lines(console : &mut Console, config : &TlsConfig, report : &TlsReport,
@@ -3345,9 +3382,11 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
   // An HTTPS proxy speaks TLS, with ALPN for HTTP/1.1 only, as curl does without
   // `--proxy-http2`.
   if proxy.used && proxy.kind == PROXY_HTTPS {
-    let _proxy_tls = tls_handshake(&mut c, &tls.proxy, &tls.proxy_pin, &proxy.url.host,
+    let proxy_shaken = tls_handshake(&mut c, &tls.proxy, &tls.proxy_pin, &proxy.url.host,
       host_is_address(&proxy.url.host, proxy.url.ipv6), OFFER_HTTP1, true, cfg.verbose, console,
-      sessions, &proxy_peer(cfg, proxy))?;
+      sessions, &proxy_peer(cfg, proxy));
+    info.proxy_ssl_verify_result = verify_result_of(&c, &proxy_shaken, true);
+    let _proxy_tls = proxy_shaken?;
     if !secure {
       info.time_appconnect = info.time_appconnect + request_us(info);
     }
@@ -3778,6 +3817,7 @@ proxy : &Proxy, first_origin : bool, info : &mut TransferInfo, console : &mut Co
   info.time_connect = info.time_connect + request_us(info);
   info.num_connects = info.num_connects + 1;
   info.time_appconnect = info.time_appconnect + request_us(info);
+  info.ssl_verify_result = c.verify_result(false);
   let is_ip = host_is_address(&u.host, u.ipv6);
   let checks = config.verifies();
   if cfg.verbose {
@@ -5656,6 +5696,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   let first_scheme = clone_bytes(&first.scheme);
   let first_host = clone_bytes(&first.host);
   let mut u = first;
+  // The fragment of the URL, which libcurl keeps in `%{url_effective}`: the one of the URL as
+  // given, and after a redirect the one of its Location.
+  let mut fragment = fragment_of(url_text);
   let mut req_kind = kind;
   // `--follow` dropped the method of `-X` at a redirect.
   let mut ignore_custom = false;
@@ -5667,6 +5710,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   loop {
     // As libcurl, never with the user name and password of the URL (CVE-2026-94266's fix).
     info.url_effective = url_text_without_login(&u);
+    append(&mut info.url_effective, &fragment);
     if !eq_lit(&u.scheme, "http") && !eq_lit(&u.scheme, "https") {
       let mut m = lit("Protocol \"");
       append(&mut m, &u.scheme);
@@ -5760,6 +5804,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
       return Result<i32, Failure>::Err(fail_with(TOO_MANY_REDIRECTS, m));
     }
     let next = resolve_location(&u, &hop.location)?;
+    fragment = fragment_of(&hop.location);
     // libcurl parses the target with the schemes that it has.
     if protocol_bit(&next.scheme) == 0 {
       return Result<i32, Failure>::Err(fail_lit(UNSUPPORTED_PROTOCOL,

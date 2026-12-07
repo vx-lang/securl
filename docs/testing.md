@@ -30,6 +30,33 @@ depends on timing, and passes in some runs.
 `CURL=/path/to/curl tests/tls/run.sh` runs the same checks against another curl; curl 8.23
 passes them too, and a curl built with ngtcp2 passes `tests/h3/run.sh`.
 
+## Benchmarks
+
+`CURL=/path/to/curl make bench` times securl and that curl on the same transfers from a local
+nginx 1.25 or newer, as `tests/bench/run.py` says: one request, 100 MB over HTTP/1.1, 2 and 3,
+gzip, brotli and zstd, and 1000 small requests in a row and 50 at a time. It gives the median
+of 5 runs of each. Use a release build of curl (a CMake build with no `CMAKE_BUILD_TYPE` has no
+`-O`) and a machine with nothing else running.
+
+The first run, on 2026-12-06 at 8fd4008 (0.7.0), against curl 8.23 built with `-O3`, both with
+OpenSSL 3.5.9, on 16 cores of x86-64. Times are the median wall time:
+
+| Case | securl | curl | securl / curl |
+|---|---|---|---|
+| 1 request, HTTP | 8.0 ms | 2.6 ms | 3.1 |
+| 1 request, HTTPS | 5.9 ms | 4.0 ms | 1.5 |
+| 100 MB, HTTP/1.1 | 499 ms | 56 ms | 8.9 |
+| 100 MB, HTTP/2 | 974 ms | 61 ms | 16 |
+| 100 MB, HTTP/3 | 884 ms | 196 ms | 4.5 |
+| 100 MB of text, gzip | 3013 ms | 260 ms | 12 |
+| 100 MB of text, brotli | 3616 ms | 160 ms | 23 |
+| 100 MB of text, zstd | 2373 ms | 93 ms | 25 |
+| 1000 requests, HTTP/1.1 | 140 ms | 61 ms | 2.3 |
+| 1000 requests, HTTP/2 | 21003 ms | 67 ms | 312 |
+| 1000 requests, HTTP/3 | 198 ms | 78 ms | 2.5 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 42 ms | 8.3 |
+| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 20 ms | 21 |
+
 ## Task blocks
 
 Until Vx #4633 is fixed, vxc can give a task a heap block that is too small for its values.

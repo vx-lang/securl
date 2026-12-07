@@ -2597,6 +2597,93 @@ check "  and an interface that is not there" 45 "" -sv --interface 'if!no-such-i
 stderr_has "  with curl's line" \
   "* Could not bind to interface 'no-such-if' with errno 19: No such device"
 
+# -w '%{json}': all of curl's 68 variables, sorted, and curl_version last. json_is NAME FIELDS
+# EXPECTED CURL_ARGUMENTS... checks the values of FIELDS, as name=value with spaces between.
+json_is() {
+  name=$1
+  fields=$2
+  want=$3
+  shift 3
+  timeout 20 "$curl" -s -o /dev/null -w '%{json}' "$@" > "$work/json" 2> "$work/stderr"
+  got=$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+k = list(d)
+if len(k) != 69 or k[:-1] != sorted(k[:-1]) or k[-1] != "curl_version":
+    print("names:", k)
+print(" ".join("%s=%s" % (n, json.dumps(d[n])) for n in sys.argv[2].split()))
+' "$work/json" "$fields" 2>&1)
+  if [ "$got" != "$want" ]; then
+    echo "FAIL $name: '$got' (want '$want')"
+    sed 's/^/     stderr: /' "$work/stderr"
+    fail=1
+  else
+    echo "ok   $name"
+  fi
+}
+f='http_code http_version exitcode errormsg scheme method conn_id xfer_id urlnum remote_port'
+f="$f url.host url.port url.path url.query url.fragment url.user urle.path content_type"
+f="$f redirect_url num_connects proxy_used ssl_verify_result tls_earlydata ftp_entry_path"
+# shellcheck disable=SC2086
+json_is "%{json} of an HTTPS transfer" "$f" "http_code=404 http_version=\"1.1\" exitcode=0 \
+errormsg=null scheme=\"https\" method=\"GET\" conn_id=0 xfer_id=0 urlnum=0 remote_port=$https \
+url.host=\"localhost\" url.port=\"$https\" url.path=\"/\" url.query=\"a=1\" url.fragment=\"f\" \
+url.user=null urle.path=\"/\" content_type=null redirect_url=null num_connects=1 \
+proxy_used=0 ssl_verify_result=0 tls_earlydata=0 ftp_entry_path=null" \
+  $ca "https://localhost:$https/?a=1#f"
+v='exitcode ssl_verify_result proxy_ssl_verify_result proxy_used'
+json_is "  -k: OpenSSL's result of the check" "$v" \
+  "exitcode=0 ssl_verify_result=20 proxy_ssl_verify_result=0 proxy_used=0" \
+  -k "https://localhost:$https/"
+json_is "  a certificate that the check refuses" "$v" \
+  "exitcode=60 ssl_verify_result=20 proxy_ssl_verify_result=0 proxy_used=0" \
+  "https://localhost:$https/"
+# shellcheck disable=SC2086
+json_is "  a certificate for another name: curl's own check comes first" "$v" \
+  "exitcode=60 ssl_verify_result=1 proxy_ssl_verify_result=0 proxy_used=0" $ca \
+  --resolve "other.example:$https:127.0.0.1" "https://other.example:$https/"
+# shellcheck disable=SC2086
+json_is "  a pinned key that does not match, after the check" "$v" \
+  "exitcode=90 ssl_verify_result=0 proxy_ssl_verify_result=0 proxy_used=0" $ca \
+  --pinnedpubkey "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" "https://localhost:$https/"
+# shellcheck disable=SC2086
+json_is "  through an HTTP proxy" "$v remote_port" \
+  "exitcode=0 ssl_verify_result=0 proxy_ssl_verify_result=0 proxy_used=1 remote_port=$proxy" \
+  $ca -x "127.0.0.1:$proxy" "https://localhost:$https/"
+# shellcheck disable=SC2086
+json_is "  through an HTTPS proxy with --proxy-insecure" "$v" \
+  "exitcode=0 ssl_verify_result=0 proxy_ssl_verify_result=20 proxy_used=1" \
+  $ca -x "https://localhost:$tlsproxy" --proxy-insecure "https://localhost:$https/"
+json_is "  the user and the password of the URL, as it writes them" \
+  'scheme url.user url.password ssl_verify_result' \
+  'scheme="http" url.user="u%41" url.password="p" ssl_verify_result=0' \
+  "http://u%41:p@127.0.0.1:$http/"
+json_is "  a connect that fails" \
+  'exitcode http_code http_version method conn_id remote_port local_port local_ip num_connects' \
+  "exitcode=7 http_code=0 http_version=\"0\" method=\"GET\" conn_id=0 remote_port=-1 \
+local_port=-1 local_ip=\"\" num_connects=0" "http://127.0.0.1:1/"
+# shellcheck disable=SC2086
+check "%{xfer_id} and %{conn_id} of two transfers on one connection" 0 "0 0 0 1 0
+1 1 0 0 0" -s $ca -o /dev/null -o /dev/null \
+  -w '%{xfer_id} %{urlnum} %{conn_id} %{num_connects} %{speed_upload}\n' \
+  "https://localhost:$https/" "https://localhost:$https/"
+check "%{url.port} is the default one, and %{url.path} has no dot segments" 0 "80 80 http /b |0" \
+  -s -o /dev/null --connect-to "::127.0.0.1:$http" \
+  -w '%{url.port} %{urle.port} %{url.scheme} %{url.path} %{ftp_entry_path}|%{tls_earlydata}\n' \
+  "web.example/a/../b"
+check "%{filename_effective} when the connect fails" 7 "[y.txt][y.txt][/dev/null][]" -s \
+  -w '[%{filename_effective}]' -O "http://127.0.0.1:1/x/y.txt" --next -s -J -O \
+  -w '[%{filename_effective}]' "http://127.0.0.1:1/x/y.txt" --next -s -o /dev/null \
+  -w '[%{filename_effective}]' "http://127.0.0.1:1/" --next -s -w '[%{filename_effective}]' \
+  "http://127.0.0.1:1/"
+# shellcheck disable=SC2086
+check "%{url_effective} keeps the fragment, and a redirect takes the one of its Location" 0 \
+  "http://127.0.0.1:$http/?a=1#f f|https://localhost:$https/ " -s -o /dev/null \
+  -w '%{url_effective} %{urle.fragment}|' "http://127.0.0.1:$http/?a=1#f" --next -s -L $ca \
+  -o /dev/null -w '%{url_effective} %{urle.fragment}' "http://127.0.0.1:$http/to-https#g"
+check "%{url.host} of a URL that does not parse" 3 "|local host|0|-1||" -s \
+  -w '%{url.host}|%{url}|%{xfer_id}|%{conn_id}|%{scheme}|%{url_effective}\n' "local host"
+
 # The zone of an IPv6 address, as in [::1%25lo]: the connect has the scope id of the zone, and
 # a link-local address with none gets the one of an interface, as in curl 8.23. A server on ::
 # answers on ::1 and on the link-local addresses.

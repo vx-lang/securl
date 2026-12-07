@@ -712,10 +712,8 @@ fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
 fn print_version(console : &mut Console) -> void {
   let mut m = lit("curl ");
   append(&mut m, &securl_version());
-  push_lit(&mut m, " (x86_64-pc-linux-gnu) libcurl/");
-  append(&mut m, &securl_version());
-  push_lit(&mut m, " ");
-  append(&mut m, &tls_library_version());
+  push_lit(&mut m, " (x86_64-pc-linux-gnu) ");
+  append(&mut m, &libcurl_version());
   push_lit(&mut m, "\nRelease-Date: [unreleased]\nProtocols: http https\nFeatures: alt-svc brotli HSTS HTTP2 HTTP3 HTTPS-proxy IPv6 Largefile libz SSL UnixSockets zstd\n");
   let _ok = console.to_stdout(&m);
 }
@@ -1805,7 +1803,9 @@ fn save_alt_svc(files : &Files, cache : &AltSvc) -> void {
 fn effective_url(text : &Vec<u8>, path_as_is : bool) -> Vec<u8> {
   match parse_url(text, path_as_is) {
     Result<Url, Failure>::Ok(u) => {
-      return url_text_without_login(&u);
+      let mut e = url_text_without_login(&u);
+      append(&mut e, &fragment_of(text));
+      return e;
     },
     Result<Url, Failure>::Err(_f) => {
       return clone_bytes(text);
@@ -2684,7 +2684,8 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
       exit_code : code,
       error : message,
       url_index : node.num,
-      url : clone_bytes(&url_text)
+      url : clone_bytes(&url_text),
+      xfer_id : console.xfer_id()
     };
     let mut warnings = Vec<u8>::new();
     let pieces = format_write_out(&cfg.write_out, &info, &ctx, &mut warnings);
@@ -2864,7 +2865,12 @@ post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
   if state.warning.len() > 0 && !cfg.silent {
     console.to_stderr(&message_lines("Warning: ", &state.warning, cfg.columns));
   }
-  info.filename_effective = clone_bytes(&state.path);
+  // As curl, the name of the planned file, even when the transfer failed before it opened it.
+  if state.path.len() > 0 {
+    info.filename_effective = clone_bytes(&state.path);
+  } else {
+    info.filename_effective = clone_bytes(&plan.path);
+  }
   state.written = sinks.body.written > 0i64;
   state.bytes = sinks.body.delivered;
   return result;

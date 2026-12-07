@@ -50,7 +50,8 @@ does not have).
 - **`-F`:** text, files, `name=@a,b` for several files as multipart/mixed, `type=`,
   `filename=`, `encoder=` and `headers=`, and nested parts with `(` and `)`.
 - **`--libcurl`:** the C source that curl writes, with the options in curl's order.
-- **`-w`:** most of curl's variables, `%header{}`, `%output{}`, and the `%{time_*}` timers.
+- **`-w`:** curl's variables, `%header{}`, `%output{}`, and `%{json}`. securl has no
+  `%{certs}` or `%{num_certs}`, so `%{json}` gives them as for a transfer with no certificate.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
 - **`-Z`:** the transfers run at the same time, each in a task of its own, with
   `--parallel-max` and `--parallel-max-host`. They share the cookies, HSTS, TLS sessions and

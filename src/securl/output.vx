@@ -458,6 +458,11 @@ impl Console {
     self.dump("=> Send data", bytes);
   }
 
+  /// curl's number of the transfer now, for `%{xfer_id}`.
+  pub fn xfer_id(self : &Console) -> i64 {
+    return self.transfer_id;
+  }
+
   /// A try of a transfer starts: it has the next number, and no connection yet.
   pub fn next_transfer(self : &mut Console) -> void {
     self.transfer_id = self.transfer_id + 1i64;

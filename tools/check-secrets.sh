@@ -8,7 +8,8 @@
 # files may name a field whose name ends with `password`:
 #
 #   src/securl/auth.vx     makes the headers and the SOCKS messages that carry a password
-#   src/securl/url.vx      parses the password of a URL, and writes it back for %{url}
+#   src/securl/url.vx      parses the password of a URL, and writes it back for %{url} and
+#                          %{url.password}
 #   src/securl/options.vx  parses `-E CERT:PASSWORD`
 #   src/securl/netrc.vx    reads the entry of a `.netrc` file, for auth.vx
 #

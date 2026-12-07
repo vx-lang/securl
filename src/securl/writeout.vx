@@ -5,10 +5,14 @@
 // writes each piece.
 import std::vec;
 import sys::text;
+import sys::tls;
 import securl::address;
 import securl::bytes;
 import securl::encode;
+import securl::failure;
 import securl::fetch;
+import securl::http;
+import securl::url;
 
 // The destinations of a piece of `-w` text.
 const TO_STDOUT : i32 = 0;
@@ -32,6 +36,8 @@ struct WriteOutContext {
   url_index : i32,
   // `%{url}`: the URL of the transfer as the tool made it, before redirects.
   url : Vec<u8>,
+  // `%{xfer_id}`: curl's number of the transfer, as in the lines of `--trace-ids`.
+  xfer_id : i64,
 }
 
 fn push_three_digits(out : &mut Vec<u8>, code : i32) -> void {
@@ -146,143 +152,316 @@ fn time_of(name : &Vec<u8>, info : &TransferInfo) -> i64 {
   return -1i64;
 }
 
-fn variable(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext, out : &mut Vec<u8>)
--> bool {
+// The kinds of `-w` values, as curl's write functions: text (`writeString`), which `%{json}`
+// writes in quotes, and a number or a time (`writeLong`, `writeOffset`, `writeTime`).
+const KIND_UNKNOWN : i32 = -1;
+const KIND_TEXT : i32 = 0;
+const KIND_NUMBER : i32 = 1;
+
+/// The value of a `-w` variable. One that is not `valid` writes nothing, and `null` in
+/// `%{json}`.
+struct WriteOutValue {
+  kind : i32,
+  valid : bool,
+  text : Vec<u8>,
+}
+
+fn text_value(text : Vec<u8>, valid : bool) -> WriteOutValue {
+  return WriteOutValue { kind : KIND_TEXT, valid : valid, text : text };
+}
+
+fn number_value(n : i64) -> WriteOutValue {
+  let mut text = Vec<u8>::new();
+  push_i64(&mut text, n);
+  return WriteOutValue { kind : KIND_NUMBER, valid : true, text : text };
+}
+
+fn time_value(us : i64) -> WriteOutValue {
+  let mut text = Vec<u8>::new();
+  push_time(&mut text, us);
+  return WriteOutValue { kind : KIND_NUMBER, valid : true, text : text };
+}
+
+/// Bytes per second, as libcurl's `trspeed`.
+fn speed(size : i64, us : i64) -> i64 {
+  if us < 1i64 && size < 9223372036854i64 {
+    return size * 1000000i64;
+  }
+  if us >= 1i64 && size < 9223372036854i64 {
+    return size * 1000000i64 / us;
+  }
+  if us >= 1000000i64 {
+    return size / (us / 1000000i64);
+  }
+  return 9223372036854775807i64;
+}
+
+/// `%{url.PART}` of `text`, from `url_part`.
+fn part_value(text : &Vec<u8>, part : &Vec<u8>) -> WriteOutValue {
+  match url_part(text, part) {
+    Option<Vec<u8>>::Some(v) => {
+      return text_value(v, true);
+    },
+    Option<Vec<u8>>::None() => {
+      return text_value(Vec<u8>::new(), false);
+    }
+  }
+}
+
+/// The value of the `-w` variable `name`, or one of kind KIND_UNKNOWN for a name that is none.
+fn value_of(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext) -> WriteOutValue {
   let t = time_of(name, info);
   if t >= 0i64 {
-    push_time(out, t);
-    return true;
+    return time_value(t);
+  }
+  if starts_lit(name, "url.") {
+    return part_value(&ctx.url, &rest_from(name, 4));
+  }
+  if starts_lit(name, "urle.") {
+    return part_value(&info.url_effective, &rest_from(name, 5));
   }
   if eq_lit(name, "http_connect") {
-    push_three_digits(out, info.http_connect);
-    return true;
+    return number_value(info.http_connect as i64);
   }
   if eq_lit(name, "http_code") || eq_lit(name, "response_code") {
-    push_three_digits(out, info.http_code);
-    return true;
+    return number_value(info.http_code as i64);
   }
   if eq_lit(name, "url_effective") {
-    append(out, &info.url_effective);
-    return true;
+    return text_value(clone_bytes(&info.url_effective), info.url_effective.len() > 0);
   }
   if eq_lit(name, "size_delivered") {
-    push_i64(out, info.size_delivered);
-    return true;
+    return number_value(info.size_delivered);
   }
   if eq_lit(name, "size_download") {
-    push_i64(out, info.size_download);
-    return true;
+    return number_value(info.size_download);
   }
   if eq_lit(name, "size_header") {
-    push_i64(out, info.size_header);
-    return true;
+    return number_value(info.size_header);
   }
   if eq_lit(name, "size_request") {
-    push_i64(out, info.size_request);
-    return true;
+    return number_value(info.size_request);
   }
   if eq_lit(name, "size_upload") {
-    push_i64(out, info.size_upload);
-    return true;
+    return number_value(info.size_upload);
+  }
+  if eq_lit(name, "speed_download") {
+    return number_value(speed(info.size_download, info.time_total));
+  }
+  if eq_lit(name, "speed_upload") {
+    return number_value(speed(info.size_upload, info.time_total));
   }
   if eq_lit(name, "num_redirects") {
-    push_i64(out, info.num_redirects as i64);
-    return true;
+    return number_value(info.num_redirects as i64);
   }
   if eq_lit(name, "filename_effective") {
-    append(out, &info.filename_effective);
-    return true;
+    return text_value(clone_bytes(&info.filename_effective), info.filename_effective.len() > 0);
   }
   if eq_lit(name, "num_retries") {
-    push_i64(out, info.num_retries as i64);
-    return true;
+    return number_value(info.num_retries as i64);
   }
   if eq_lit(name, "num_connects") {
-    push_i64(out, info.num_connects as i64);
-    return true;
+    return number_value(info.num_connects as i64);
   }
   if eq_lit(name, "num_headers") {
-    push_i64(out, info.num_headers as i64);
-    return true;
+    return number_value(info.num_headers as i64);
   }
   if eq_lit(name, "content_type") {
-    append(out, &info.content_type);
-    return true;
+    return text_value(clone_bytes(&info.content_type), info.content_type.len() > 0);
   }
   if eq_lit(name, "redirect_url") {
-    append(out, &info.redirect_url);
-    return true;
+    return text_value(clone_bytes(&info.redirect_url), info.has_redirect_url);
   }
   if eq_lit(name, "referer") {
-    append(out, &info.referer);
-    return true;
-  }
-  if eq_lit(name, "header_json") {
-    header_json(&info.headers, out);
-    return true;
+    return text_value(clone_bytes(&info.referer), info.referer.len() > 0);
   }
   if eq_lit(name, "method") {
-    append(out, &info.method);
-    return true;
+    return text_value(clone_bytes(&info.method), info.method.len() > 0);
   }
   if eq_lit(name, "http_version") {
+    let mut v = lit("0");
     if info.http_version == 10 {
-      push_lit(out, "1.0");
-    } else {
-      if info.http_version == 11 {
-        push_lit(out, "1.1");
-      } else {
-        if info.http_version == 20 {
-          push_lit(out, "2");
-        } else if info.http_version == 30 {
-          push_lit(out, "3");
-        } else {
-          push_lit(out, "0");
-        }
-      }
+      v = lit("1.0");
+    } else if info.http_version == 11 {
+      v = lit("1.1");
+    } else if info.http_version == 20 {
+      v = lit("2");
+    } else if info.http_version == 30 {
+      v = lit("3");
     }
-    return true;
+    return text_value(v, true);
   }
   if eq_lit(name, "exitcode") {
-    push_i64(out, ctx.exit_code as i64);
-    return true;
+    return number_value(ctx.exit_code as i64);
   }
   if eq_lit(name, "errormsg") {
-    append(out, &ctx.error);
-    return true;
+    return text_value(clone_bytes(&ctx.error), ctx.exit_code != 0);
   }
   if eq_lit(name, "url") {
-    append(out, &ctx.url);
-    return true;
+    return text_value(clone_bytes(&ctx.url), ctx.url.len() > 0);
   }
   if eq_lit(name, "urlnum") {
-    push_i64(out, ctx.url_index as i64);
-    return true;
+    return number_value(ctx.url_index as i64);
+  }
+  if eq_lit(name, "xfer_id") {
+    return number_value(ctx.xfer_id);
+  }
+  if eq_lit(name, "conn_id") {
+    return number_value(info.conn_id as i64);
   }
   if eq_lit(name, "scheme") {
     let colon = find_byte(&info.url_effective, 58u8, 0);
     if colon > 0 {
-      append(out, &to_lower(&range_of(&info.url_effective, 0, colon)));
+      return text_value(to_lower(&range_of(&info.url_effective, 0, colon)), true);
     }
-    return true;
+    return text_value(Vec<u8>::new(), false);
   }
   if eq_lit(name, "remote_ip") {
-    append(out, &address_ip(&info.remote_address));
-    return true;
+    return text_value(address_ip(&info.remote_address), true);
   }
   if eq_lit(name, "remote_port") {
-    append(out, &address_port(&info.remote_address));
-    return true;
+    return WriteOutValue { kind : KIND_NUMBER, valid : true,
+      text : address_port(&info.remote_address) };
   }
   if eq_lit(name, "local_ip") {
-    append(out, &address_ip(&info.local_address));
-    return true;
+    return text_value(address_ip(&info.local_address), true);
   }
   if eq_lit(name, "local_port") {
-    append(out, &address_port(&info.local_address));
+    return WriteOutValue { kind : KIND_NUMBER, valid : true,
+      text : address_port(&info.local_address) };
+  }
+  if eq_lit(name, "proxy_used") {
+    if info.proxy_used {
+      return number_value(1i64);
+    }
+    return number_value(0i64);
+  }
+  if eq_lit(name, "ssl_verify_result") {
+    return number_value(info.ssl_verify_result);
+  }
+  if eq_lit(name, "proxy_ssl_verify_result") {
+    return number_value(info.proxy_ssl_verify_result);
+  }
+  // securl sends no TLS early data, and has no FTP.
+  if eq_lit(name, "tls_earlydata") {
+    return number_value(0i64);
+  }
+  if eq_lit(name, "ftp_entry_path") {
+    return text_value(Vec<u8>::new(), false);
+  }
+  return WriteOutValue { kind : KIND_UNKNOWN, valid : false, text : Vec<u8>::new() };
+}
+
+/// Write the value of the `-w` variable `name`. Gives false for a name that is none.
+fn variable(name : &Vec<u8>, info : &TransferInfo, ctx : &WriteOutContext, out : &mut Vec<u8>)
+-> bool {
+  if eq_lit(name, "header_json") {
+    header_json(&info.headers, out);
     return true;
   }
-  return false;
+  if eq_lit(name, "json") {
+    write_json(info, ctx, out);
+    return true;
+  }
+  let v = value_of(name, info, ctx);
+  if v.kind == KIND_UNKNOWN {
+    return false;
+  }
+  if v.valid {
+    // As curl, the status codes have three digits.
+    if eq_lit(name, "http_code") || eq_lit(name, "response_code") {
+      push_three_digits(out, info.http_code);
+    } else if eq_lit(name, "http_connect") {
+      push_three_digits(out, info.http_connect);
+    } else {
+      append(out, &v.text);
+    }
+  }
+  return true;
+}
+
+/// The names of the variables of `%{json}`, in curl's order.
+fn json_names() -> Vec<Vec<u8>> {
+  // The parts of `url.*` and `urle.*`, in curl's order.
+  let parts = words_of(&lit(
+    "fragment host options password path port query scheme user zoneid"));
+  let mut first = Vec<u8>::new();
+  push_lit(&mut first, "certs conn_id content_type errormsg exitcode filename_effective ");
+  push_lit(&mut first, "ftp_entry_path http_code http_connect http_version local_ip local_port ");
+  push_lit(&mut first, "method num_certs num_connects num_headers num_redirects num_retries ");
+  push_lit(&mut first, "proxy_ssl_verify_result proxy_used redirect_url referer remote_ip ");
+  push_lit(&mut first, "remote_port response_code scheme size_delivered size_download ");
+  push_lit(&mut first, "size_header size_request size_upload speed_download speed_upload ");
+  push_lit(&mut first, "ssl_verify_result time_appconnect time_connect time_namelookup ");
+  push_lit(&mut first, "time_posttransfer time_pretransfer time_queue time_redirect ");
+  push_lit(&mut first, "time_starttransfer time_total tls_earlydata");
+  let mut names = words_of(&first);
+  names.push(lit("url"));
+  for part in parts.iter() {
+    names.push(lit_then("url.", part));
+  }
+  names.push(lit("url_effective"));
+  for part in parts.iter() {
+    names.push(lit_then("urle.", part));
+  }
+  names.push(lit("urlnum"));
+  names.push(lit("xfer_id"));
+  return names;
+}
+
+/// The words of `all`, which single spaces part.
+fn words_of(all : &Vec<u8>) -> Vec<Vec<u8>> {
+  let mut names = Vec<Vec<u8>>::new();
+  let mut start = 0;
+  let mut i = 0;
+  while i <= all.len() {
+    if i == all.len() || all.get(i) == 32u8 {
+      if i > start {
+        names.push(range_of(all, start, i));
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return names;
+}
+
+/// `%{json}`: all the variables as one JSON object, as curl's `ourWriteOutJSON`, and then the
+/// version. securl has no `--cert-info`, so `certs` and `num_certs` are those of a transfer
+/// with no certificates.
+fn write_json(info : &TransferInfo, ctx : &WriteOutContext, out : &mut Vec<u8>) -> void {
+  out.push(123u8);
+  for name in json_names().iter() {
+    out.push(34u8);
+    append(out, name);
+    push_lit(out, "\":");
+    let mut v = value_of(name, info, ctx);
+    if eq_lit(name, "certs") {
+      v = text_value(Vec<u8>::new(), true);
+    } else if eq_lit(name, "num_certs") {
+      v = number_value(0i64);
+    }
+    if !v.valid {
+      push_lit(out, "null");
+    } else if v.kind == KIND_TEXT {
+      json_string(&v.text, false, out);
+    } else {
+      append(out, &v.text);
+    }
+    out.push(44u8);
+  }
+  push_lit(out, "\"curl_version\":");
+  json_string(&libcurl_version(), false, out);
+  out.push(125u8);
+}
+
+/// The version of the library part, as libcurl's `curl_version()`: what `--version` writes
+/// after the platform, and `%{json}` as `curl_version`.
+pub fn libcurl_version() -> Vec<u8> {
+  let mut v = lit("libcurl/");
+  append(&mut v, &securl_version());
+  push_lit(&mut v, " ");
+  append(&mut v, &tls_library_version());
+  return v;
 }
 
 /// The values of the response headers called `name`, as `%header{name}` writes them. With

@@ -1856,6 +1856,11 @@ impl Conn {
     return self.stream.tls_session(of_proxy);
   }
 
+  /// OpenSSL's check of the certificate of the server, or with `of_proxy` of an HTTPS proxy.
+  pub fn verify_result(self : &Conn, of_proxy : bool) -> i64 {
+    return self.stream.verify_result(of_proxy);
+  }
+
   /// The public key of the certificate of the peer of the last TLS handshake, in DER, for
   /// `--pinnedpubkey`, or empty.
   pub fn peer_public_key(self : &Conn) -> Vec<u8> {

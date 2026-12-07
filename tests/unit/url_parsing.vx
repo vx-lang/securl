@@ -1,4 +1,5 @@
 // Checks how securl::url parses URLs and resolves the Location of a redirect.
+import core::option;
 import core::result;
 import std::vec;
 import sys::text;
@@ -48,6 +49,18 @@ fn resolved_bytes(base : *const i8, location : &Vec<u8>) -> Vec<u8> {
     },
     Result<Url, Failure>::Err(_f) => {
       panic("a Location that should resolve did not");
+    }
+  }
+}
+
+// `-w %{url.PART}`: the text of the part, or `-` when the URL has none.
+fn part(s : *const i8, name : *const i8) -> Vec<u8> {
+  match url_part(&lit(s), &lit(name)) {
+    Option<Vec<u8>>::Some(v) => {
+      return v;
+    },
+    Option<Vec<u8>>::None() => {
+      return lit("-");
     }
   }
 }
@@ -116,5 +129,28 @@ fn main() -> i32 {
   high.push(9u8);
   high.push(120u8);
   assert(eq_lit(&resolved_bytes("http://h/a", &high), "http://h/p?n=%D8%A2%09x"), "high bytes");
+
+  // The parts of -w %{url.*}, as curl's curl_url_get with CURLU_DEFAULT_PORT.
+  let u = "http://u%41:p%42@127.1:81/a/../b?q=1#f";
+  assert(eq_lit(&part(u, "user"), "u%41"), "the user stays encoded");
+  assert(eq_lit(&part(u, "password"), "p%42"), "so does the password");
+  assert(eq_lit(&part(u, "host"), "127.0.0.1"), "the host is the address");
+  assert(eq_lit(&part(u, "port"), "81"), "port");
+  assert(eq_lit(&part(u, "path"), "/b"), "the path has no dot segments");
+  assert(eq_lit(&part(u, "query"), "q=1"), "query");
+  assert(eq_lit(&part(u, "fragment"), "f"), "fragment");
+  assert(eq_lit(&part(u, "options"), "-"), "no options for HTTP");
+  assert(eq_lit(&part("example.org", "scheme"), "http"), "a guessed scheme");
+  assert(eq_lit(&part("example.org", "port"), "80"), "the default port");
+  assert(eq_lit(&part("example.org", "path"), "/"), "an empty path is /");
+  assert(eq_lit(&part("example.org", "query"), "-"), "no query");
+  assert(eq_lit(&part("example.org", "user"), "-"), "no user");
+  assert(eq_lit(&part("h55p://x/", "port"), "-"), "no port for an unknown scheme");
+  assert(eq_lit(&part("h55p://x:1/", "port"), "1"), "but the one that the URL gives");
+  assert(eq_lit(&part("http://[::1%25lo]:1/", "host"), "[::1]"), "IPv6 host");
+  assert(eq_lit(&part("http://[::1%25lo]:1/", "zoneid"), "lo"), "its zone");
+  assert(eq_lit(&part("http://u@h/", "password"), "-"), "a user with no password");
+  assert(eq_lit(&part("local host", "host"), "-"), "a URL that does not parse");
+  assert(eq_lit(&part("", "scheme"), "-"), "no URL");
   return 0;
 }
