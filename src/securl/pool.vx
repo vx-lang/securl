@@ -787,22 +787,19 @@ impl Pool {
     };
   }
 
-  /// `PoolState::prune_dead`.
-  pub fn prune_dead(self : &mut Pool) -> void {
-    let mut g = self.shared.get().lock();
-    g.get().prune_dead();
-  }
-
   /// `PoolState::new_id`.
   pub fn new_id(self : &mut Pool) -> i32 {
     let mut g = self.shared.get().lock();
     return g.get().new_id();
   }
 
-  /// `PoolState::take`.
+  /// `PoolState::prune_dead` and `PoolState::take`, with one lock: libcurl prunes the dead
+  /// connections before it looks for one.
   pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Link> {
     let mut g = self.shared.get().lock();
-    return g.get().take(key);
+    let state = g.get();
+    state.prune_dead();
+    return state.take(key);
   }
 
   /// `PoolState::keep`.

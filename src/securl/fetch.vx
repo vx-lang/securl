@@ -2375,10 +2375,20 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // The TLS sessions of the connection, whose TLS 1.3 tickets came after the handshake, for a
   // later connection to resume, as libcurl keeps each ticket that arrives.
   if secure && !c.is_quic() {
-    session.tls_sessions.put(&server_peer(cfg, u, same_host), c.tls_session(false));
+    match c.new_tls_session(false) {
+      Option<TlsSession>::Some(s) => {
+        session.tls_sessions.put(&server_peer(cfg, u, same_host), s);
+      },
+      Option<TlsSession>::None() => {}
+    }
   }
   if proxy.used && proxy.kind == PROXY_HTTPS {
-    session.tls_sessions.put(&proxy_peer(cfg, &proxy), c.tls_session(true));
+    match c.new_tls_session(true) {
+      Option<TlsSession>::Some(s) => {
+        session.tls_sessions.put(&proxy_peer(cfg, &proxy), s);
+      },
+      Option<TlsSession>::None() => {}
+    }
   }
   let ended = has_no_body(head.status, req_kind) || !skip_body;
   // libcurl closes the connection of a response that `-z` stopped.
@@ -3252,7 +3262,12 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
     }
   }
   if config.keeps_sessions() {
-    sessions.put(peer, c.tls_session(proxy));
+    match c.new_tls_session(proxy) {
+      Option<TlsSession>::Some(s) => {
+        sessions.put(peer, s);
+      },
+      Option<TlsSession>::None() => {}
+    }
   }
   return Result<i32, Failure>::Ok(0);
 }
@@ -4575,7 +4590,6 @@ fn pooled_or_new(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url
 address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, key : &ConnKey,
 deadline : Instant, auth : &mut AuthContext, session : &mut Session, info : &mut TransferInfo,
 console : &mut Console, sinks : &mut Sinks) -> Result<Link, Failure> {
-  session.pool.prune_dead();
   loop {
     match session.pool.take(key) {
       Option<Link>::Some(pooled) => {

@@ -764,6 +764,9 @@ impl Console {
 
   /// The last line of the meter, after all the transfers.
   pub fn meter_end(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let text = s.meter.finish();
@@ -773,6 +776,9 @@ impl Console {
 
   /// End the progress bar of the transfer.
   pub fn bar_end(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let text = s.bar.finish();
