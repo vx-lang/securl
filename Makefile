@@ -23,6 +23,8 @@
 -include config.mk
 
 VXC       ?= vxc
+# vxc's default is -O0.
+VXFLAGS   ?= -O2
 # The folder that holds libvx_std_core, the runtime of Vx programs.
 VX_LIBDIR ?= $(HOME)/.vx/current/lib
 # vxc runs the LLVM tools, such as mlir-translate, from PATH.
@@ -59,7 +61,7 @@ build/securl: $(SRCS) $(TLS_DEPS)
 	@mkdir -p build
 	tools/check-no-pointers.sh
 	tools/check-secrets.sh
-	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(PKGS) -c src/main.vx -o build/securl.o
+	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(VXFLAGS) $(PKGS) -c src/main.vx -o build/securl.o
 	cc build/securl.o $(TLS_LIBS) $(LIBS) -o $@
 
 # The trusted code of the program, the check that the code with no trusted code makes no raw
