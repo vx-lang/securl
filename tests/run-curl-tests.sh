@@ -33,5 +33,7 @@ if [ -x "$venv/bin/nghttpx" ] && [ -z "${NGHTTPX:-}" ]; then
   export NGHTTPX
 fi
 cd "$curl_src/build/tests"
-exec perl -I"$curl_src/tests" "$curl_src/tests/runtests.pl" -a -j8 \
+# -n: runtests.pl runs each test in valgrind when valgrind is there, and valgrind cannot run the
+# AVX-512 instructions that vxc makes.
+exec perl -I"$curl_src/tests" "$curl_src/tests/runtests.pl" -a -n -j8 \
   -c "$root/build/securl" "$@"
