@@ -1586,7 +1586,7 @@ impl Conn {
   /// QUIC: wait until something came or is due, and let OpenSSL handle it, as `fill` waits:
   /// the meters redraw each second, and `--speed-limit` checks. It fails with a timeout at
   /// the deadline of the connection.
-  pub fn quic_wait(self : &mut Conn) -> Result<i32, Failure> {
+  pub fn quic_wait(self : &mut Conn, writing : i32) -> Result<i32, Failure> {
     let mut next_tick = Instant::never();
     if self.clock.is_some() {
       next_tick = deadline_after(Duration::from_millis(TICK_MS));
@@ -1600,7 +1600,7 @@ impl Conn {
       if next_tick < wake {
         wake = next_tick;
       }
-      match self.stream.quic_wait(wake) {
+      match self.stream.quic_wait(wake, writing) {
         Result<bool, TlsError>::Ok(more) => {
           if more {
             return Result<i32, Failure>::Ok(0);

@@ -635,10 +635,11 @@ fn pump(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
   return Result<bool, Failure>::Ok(came);
 }
 
-/// Read what came, and wait when nothing did.
-fn pump_or_wait(h : &mut H3, c : &mut Conn) -> Result<i32, Failure> {
+/// Read what came, and wait when nothing did. `writing` is the stream that waits for room to
+/// write, or -1.
+fn pump_or_wait(h : &mut H3, c : &mut Conn, writing : i32) -> Result<i32, Failure> {
   if !pump(h, c)? {
-    let _w = c.quic_wait()?;
+    let _w = c.quic_wait(writing)?;
   }
   return Result<i32, Failure>::Ok(0);
 }
@@ -748,7 +749,7 @@ fn send_all(h : &mut H3, c : &mut Conn, s : i32, bytes : &Vec<u8>, fin : bool)
       return Result<bool, Failure>::Ok(true);
     }
     if n < piece.len() {
-      let _p = pump_or_wait(h, c)?;
+      let _p = pump_or_wait(h, c, s)?;
       if s == h.request && (h.end_stream || h.reset) {
         return Result<bool, Failure>::Ok(false);
       }
@@ -968,7 +969,7 @@ pub fn h3_read_head(h : &mut H3, c : &mut Conn) -> Result<ResponseHead, Failure>
       f.conn_ok = true;
       return Result<ResponseHead, Failure>::Err(f);
     }
-    let _w = pump_or_wait(h, c)?;
+    let _w = pump_or_wait(h, c, -1)?;
   }
 }
 
@@ -1000,7 +1001,7 @@ pub fn h3_next_data(h : &mut H3, c : &mut Conn) -> Result<Vec<u8>, Failure> {
       h3_stream_done(h, c);
       return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
     }
-    let _w = pump_or_wait(h, c)?;
+    let _w = pump_or_wait(h, c, -1)?;
   }
 }
 
@@ -1017,7 +1018,7 @@ pub fn h3_end_without_body(h : &mut H3, c : &mut Conn) -> Result<i32, Failure> {
       return Result<i32, Failure>::Err(h3_conn_error(h, c, H3_MESSAGE_ERROR));
     }
     if ev.kind == H3_EV_NONE {
-      let _w = pump_or_wait(h, c)?;
+      let _w = pump_or_wait(h, c, -1)?;
     }
   }
 }

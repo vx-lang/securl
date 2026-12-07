@@ -186,8 +186,15 @@ extern "C" {
   // `tv` points at a `struct timeval`: two `i64`, the seconds and the microseconds.
   fn SSL_get_event_timeout(ssl : *mut i8, tv : *mut i64, is_infinite : *mut i32) -> i32;
   fn SSL_handle_events(ssl : *mut i8) -> i32;
-  fn SSL_new_stream(ssl : *mut i8, flags : u64) -> *mut i8;
-  fn SSL_accept_stream(ssl : *mut i8, flags : u64) -> *mut i8;
+  // The streams come as addresses, which `quic_ready` gives to SSL_poll.
+  fn SSL_new_stream(ssl : *mut i8, flags : u64) -> u64;
+  fn SSL_accept_stream(ssl : *mut i8, flags : u64) -> u64;
+  // The connection of `ssl`, which is `ssl` for a connection, as an address.
+  fn SSL_get0_connection(ssl : *mut i8) -> u64;
+  // `items` points at `SSL_POLL_ITEM`s of four `u64`: the type of the descriptor, the address
+  // of the `SSL`, the events asked for and those that came. `timeout` is a `struct timeval`.
+  fn SSL_poll(items : *mut u64, count : u64, stride : u64, timeout : *mut i64, flags : u64,
+    found : *mut u64) -> i32;
   fn SSL_get_stream_id(ssl : *mut i8) -> u64;
   fn SSL_write_ex2(ssl : *mut i8, buffer : *const u8, len : u64, flags : u64, written : *mut u64)
     -> i32;
@@ -317,6 +324,16 @@ const SSL_STREAM_FLAG_UNI : u64 = 1u64;
 const SSL_STREAM_FLAG_NO_BLOCK : u64 = 2u64;
 const SSL_ACCEPT_STREAM_NO_BLOCK : u64 = 1u64;
 const SSL_WRITE_FLAG_CONCLUDE : u64 = 1u64;
+const BIO_POLL_DESCRIPTOR_TYPE_SSL : u64 = 2u64;
+const SSL_POLL_FLAG_NO_HANDLE_EVENTS : u64 = 1u64;
+const SSL_POLL_EVENT_EC : u64 = 4u64;
+const SSL_POLL_EVENT_ECD : u64 = 8u64;
+const SSL_POLL_EVENT_ER : u64 = 16u64;
+const SSL_POLL_EVENT_EW : u64 = 32u64;
+const SSL_POLL_EVENT_R : u64 = 64u64;
+const SSL_POLL_EVENT_W : u64 = 128u64;
+const SSL_POLL_EVENT_ISB : u64 = 512u64;
+const SSL_POLL_EVENT_ISU : u64 = 1024u64;
 const SSL_STREAM_STATE_RESET_REMOTE : i32 = 5;
 const SSL_STREAM_STATE_CONN_CLOSED : i32 = 6;
 const SSL_CONN_CLOSE_FLAG_LOCAL : u64 = 1u64;
@@ -1296,9 +1313,10 @@ struct NetStream {
   trace : TlsTrace,
   tls_part : i64,
   plain_part : i64,
-  // QUIC: the `SSL` object of each stream that `quic_open` and `quic_accept` gave, by handle.
-  // A stream that `quic_free` freed is null.
+  // QUIC: the `SSL` object of each stream that `quic_open` and `quic_accept` gave, by handle,
+  // and its address. A stream that `quic_free` freed is null, at address 0.
   streams : Vec<*mut i8>,
+  stream_addrs : Vec<u64>,
 
   invariant true,
 }
@@ -1411,7 +1429,8 @@ impl NetStream {
       trace : TlsTrace::none(),
       tls_part : TRC_SSL,
       plain_part : plain_part,
-      streams : Vec<*mut i8>::new()
+      streams : Vec<*mut i8>::new(),
+      stream_addrs : Vec<u64>::new()
     };
   }
 
@@ -2966,7 +2985,7 @@ impl NetStream {
       let e = unsafe { SSL_get_error(ssl, r) };
       if e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE {
         unsafe { ERR_clear_error(); }
-        if !self.quic_wait(until)? {
+        if !self.quic_wait(until, -1)? {
           return Result<i32, TlsError>::Err(timed_out());
         }
         continue;
@@ -2995,14 +3014,56 @@ impl NetStream {
     unsafe { ERR_clear_error(); }
   }
 
+  /// Whether the QUIC connection has something for the program now, with no tick: bytes or
+  /// the end on one of its streams, a new stream of the peer, the end of the connection, or
+  /// room to write on the stream `writing` (-1 for none).
+  pub fn quic_ready(self : &NetStream, writing : i32) -> bool {
+    let mut items = Vec<u64>::new();
+    items.push(BIO_POLL_DESCRIPTOR_TYPE_SSL);
+    items.push(unsafe { SSL_get0_connection(self.ssl) });
+    items.push(SSL_POLL_EVENT_EC + SSL_POLL_EVENT_ECD + SSL_POLL_EVENT_ISB + SSL_POLL_EVENT_ISU);
+    items.push(0u64);
+    let mut h = 0;
+    while h < self.stream_addrs.len() {
+      let a = self.stream_addrs.get(h);
+      if a != 0u64 {
+        let mut events = SSL_POLL_EVENT_R + SSL_POLL_EVENT_ER;
+        if h == writing {
+          events = events + SSL_POLL_EVENT_W + SSL_POLL_EVENT_EW;
+        }
+        items.push(BIO_POLL_DESCRIPTOR_TYPE_SSL);
+        items.push(a);
+        items.push(events);
+        items.push(0u64);
+      }
+      h = h + 1;
+    }
+    let mut now = Vec<i64>::new();
+    now.push(0i64);
+    now.push(0i64);
+    let mut found = Vec<u64>::new();
+    found.push(0u64);
+    let polled = unsafe {
+      SSL_poll(items.as_mut_ptr(), (items.len() / 4) as u64, 32u64, now.as_mut_ptr(),
+        SSL_POLL_FLAG_NO_HANDLE_EVENTS, found.as_mut_ptr())
+    };
+    unsafe { ERR_clear_error(); }
+    return polled == 1 && found.get(0) > 0u64;
+  }
+
   /// Wait until a datagram arrives, the timer of OpenSSL is due, or `until`, and then let
   /// OpenSSL handle what is due. False when `until` came. A cancel of the task gives a
-  /// timeout.
-  pub fn quic_wait(self : &mut NetStream, until : Instant) -> Result<bool, TlsError> {
+  /// timeout. `writing` is the stream that waits for room to write, or -1.
+  pub fn quic_wait(self : &mut NetStream, until : Instant, writing : i32) -> Result<bool, TlsError> {
     let ssl = self.ssl;
     self.quic_tick();
     if past_deadline(until) {
       return Result<bool, TlsError>::Ok(false);
+    }
+    // The tick may have brought what the caller waits for, such as the credit to send more.
+    // A wait for the next datagram would then wait for one that the peer does not send.
+    if self.quic_ready(writing) {
+      return Result<bool, TlsError>::Ok(true);
     }
     let mut tv = Vec<i64>::new();
     tv.push(0i64);
@@ -3041,24 +3102,28 @@ impl NetStream {
     if uni {
       flags = flags + SSL_STREAM_FLAG_UNI;
     }
-    let s = unsafe { SSL_new_stream(self.ssl, flags) };
-    if is_null(s as *const i8) {
+    let a = unsafe { SSL_new_stream(self.ssl, flags) };
+    let s = unsafe { a as *mut i8 };
+    if a == 0u64 {
       unsafe { ERR_clear_error(); }
       return Result<i32, TlsError>::Err(tls_error(CURLE_SEND_ERROR,
         lit("QUIC: the server allows no new stream")));
     }
     self.streams.push(s);
+    self.stream_addrs.push(a);
     return Result<i32, TlsError>::Ok(self.streams.len() - 1);
   }
 
   /// The next stream that the server opened, by handle, or -1 when there is none.
   pub fn quic_accept(self : &mut NetStream) -> i32 {
-    let s = unsafe { SSL_accept_stream(self.ssl, SSL_ACCEPT_STREAM_NO_BLOCK) };
-    if is_null(s as *const i8) {
+    let a = unsafe { SSL_accept_stream(self.ssl, SSL_ACCEPT_STREAM_NO_BLOCK) };
+    let s = unsafe { a as *mut i8 };
+    if a == 0u64 {
       unsafe { ERR_clear_error(); }
       return -1;
     }
     self.streams.push(s);
+    self.stream_addrs.push(a);
     return self.streams.len() - 1;
   }
 
@@ -3158,6 +3223,7 @@ impl NetStream {
     if !is_null(s as *const i8) {
       unsafe { SSL_free(s); }
       let _set = self.streams.set(h, unsafe { 0 as *mut i8 });
+      let _gone = self.stream_addrs.set(h, 0u64);
     }
   }
 
