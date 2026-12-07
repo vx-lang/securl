@@ -9,15 +9,18 @@ resident memory. nginx serves the files from build/bench over HTTP, HTTPS (HTTP/
 HTTP/2) and HTTP/3; the compressed cases are over HTTP, so that they time the decoder. The
 reference curl should be a release build: a build with no CMAKE_BUILD_TYPE has no -O.
 
-It needs nginx with HTTP/3 (1.25 or newer), and gzip, zstd and brotli to make the compressed
-files. SECURL, CURL, NGINX, BROTLI and RUNS name the programs and the number of runs.
+It needs nginx with HTTP/3 (1.25 or newer) and DAV, and gzip, zstd and brotli to make the
+compressed files. SECURL, CURL, NGINX, BROTLI and RUNS name the programs and the number of
+runs. CASES=text runs only the cases whose name has that text, such as CASES=upload.
 """
 import os
 import random
 import socket
 import statistics
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -87,6 +90,7 @@ def start_nginx(plain, tls):
         " add_header Content-Encoding %s; }\n" % (name, WWW, name)
         for name in ("gzip", "br", "zstd"))
     conf = os.path.join(WORK, "nginx.conf")
+    os.makedirs(os.path.join(WORK, "put"), exist_ok=True)
     with open(conf, "w") as f:
         f.write("""worker_processes 2;
 pid %(w)s/nginx.pid;
@@ -107,6 +111,7 @@ http {
     http2 on; http3 on;
     ssl_certificate %(c)s/server.pem; ssl_certificate_key %(c)s/server.key;
     root %(www)s;
+    location /put/ { alias %(w)s/put/; dav_methods PUT; client_max_body_size 0; }
   }
 }
 """ % {"w": WORK, "www": WWW, "plain": plain, "tls": tls, "c": certs, "enc": encodings})
@@ -133,14 +138,21 @@ def stop_nginx():
 
 
 def run_once(program, args):
-    """Wall seconds, CPU seconds and peak resident KB of one run, or None when it fails."""
+    """Wall seconds, CPU seconds and peak resident KB of one run, or None when it fails or
+    takes more than LIMIT seconds (120)."""
     err = os.path.join(WORK, "stderr")
     with open(err, "wb") as e:
         start = time.perf_counter()
         p = subprocess.Popen([program, "-sS"] + args, stdout=subprocess.DEVNULL, stderr=e)
+        timer = threading.Timer(float(os.environ.get("LIMIT", "120")), p.kill)
+        timer.start()
         _, status, usage = os.wait4(p.pid, 0)
+        timer.cancel()
         wall = time.perf_counter() - start
     p.returncode = os.waitstatus_to_exitcode(status)
+    if p.returncode == -signal.SIGKILL:
+        print("  %s took too long" % os.path.basename(program))
+        return None
     if p.returncode != 0:
         with open(err) as e:
             print("  %s failed with exit %d: %s" % (os.path.basename(program), p.returncode,
@@ -168,12 +180,17 @@ def main():
     https = "https://localhost:%d" % tls
     ca = ["--cacert", CA]
     small = "%s/1k?[1-1000]" % https
+    big = os.path.join(WWW, "100m")
     cases = [
         ("1 request, HTTP", [http + "/1k", "-o", "/dev/null"]),
         ("1 request, HTTPS", ca + [https + "/1k", "-o", "/dev/null"]),
         ("100 MB, HTTP/1.1", ca + ["--http1.1", https + "/100m", "-o", "/dev/null"]),
         ("100 MB, HTTP/2", ca + ["--http2", https + "/100m", "-o", "/dev/null"]),
         ("100 MB, HTTP/3", ca + ["--http3-only", https + "/100m", "-o", "/dev/null"]),
+        ("100 MB, HTTP with no TLS", [http + "/100m", "-o", "/dev/null"]),
+        ("100 MB upload, HTTP/1.1", ca + ["--http1.1", "-T", big, https + "/put/1"]),
+        ("100 MB upload, HTTP/2", ca + ["--http2", "-T", big, https + "/put/2"]),
+        ("100 MB upload, HTTP/3", ca + ["--http3-only", "-T", big, https + "/put/3"]),
         ("100 MB of text, gzip", ["--compressed", http + "/gzip/text.gz", "-o", "/dev/null"]),
         ("100 MB of text, brotli", ["--compressed", http + "/br/text.br", "-o", "/dev/null"]),
         ("100 MB of text, zstd", ["--compressed", http + "/zstd/text.zst", "-o", "/dev/null"]),
@@ -185,6 +202,8 @@ def main():
         ("1000 requests, 50 at a time, HTTP/2",
          ca + ["--http2", "-Z", "--parallel-max", "50", small, "--out-null"]),
     ]
+    only = os.environ.get("CASES", "")
+    cases = [c for c in cases if only.lower() in c[0].lower()]
     curl_h3 = has_http3(curl)
     print("securl: %s" % subprocess.run([securl, "-V"], capture_output=True,
                                        text=True).stdout.splitlines()[0])
@@ -194,6 +213,8 @@ def main():
     print("| Case | securl | curl | securl / curl | CPU securl | CPU curl "
           "| memory securl | memory curl |")
     print("|---|---|---|---|---|---|---|---|")
+    # A bench stopped with SIGTERM stops its nginx too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     start_nginx(plain, tls)
     try:
         for name, args in cases:
