@@ -33,29 +33,33 @@ passes them too, and a curl built with ngtcp2 passes `tests/h3/run.sh`.
 ## Benchmarks
 
 `CURL=/path/to/curl make bench` times securl and that curl on the same transfers from a local
-nginx 1.25 or newer, as `tests/bench/run.py` says: one request, 100 MB over HTTP/1.1, 2 and 3,
-gzip, brotli and zstd, and 1000 small requests in a row and 50 at a time. It gives the median
+nginx 1.25 or newer, as `tests/bench/run.py` says: one request, 100 MB over HTTP/1.1, 2 and 3
+and with no TLS, uploads, gzip, brotli and zstd, and 1000 small requests in a row and 50 at a
+time. `CASES=upload` runs the cases whose name has that text. It gives the median
 of 5 runs of each. Use a release build of curl (a CMake build with no `CMAKE_BUILD_TYPE` has no
 `-O`) and a machine with nothing else running.
 
-The first run, on 2026-12-06 at 8fd4008 (0.7.0), against curl 8.23 built with `-O3`, both with
-OpenSSL 3.5.9, on 16 cores of x86-64. Times are the median wall time:
+Two runs against curl 8.23 built with `-O3`, both with OpenSSL 3.5.9, on 16 cores of x86-64:
+0.7.0 (8fd4008, 2026-12-06), and after the fixes of #28 to #35 with Vx 59791f9 (2026-12-07).
+Times are the median wall time:
 
-| Case | securl | curl | securl / curl |
-|---|---|---|---|
-| 1 request, HTTP | 8.0 ms | 2.6 ms | 3.1 |
-| 1 request, HTTPS | 5.9 ms | 4.0 ms | 1.5 |
-| 100 MB, HTTP/1.1 | 499 ms | 56 ms | 8.9 |
-| 100 MB, HTTP/2 | 974 ms | 61 ms | 16 |
-| 100 MB, HTTP/3 | 884 ms | 196 ms | 4.5 |
-| 100 MB of text, gzip | 3013 ms | 260 ms | 12 |
-| 100 MB of text, brotli | 3616 ms | 160 ms | 23 |
-| 100 MB of text, zstd | 2373 ms | 93 ms | 25 |
-| 1000 requests, HTTP/1.1 | 140 ms | 61 ms | 2.3 |
-| 1000 requests, HTTP/2 | 21003 ms | 67 ms | 312 |
-| 1000 requests, HTTP/3 | 198 ms | 78 ms | 2.5 |
-| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 42 ms | 8.3 |
-| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 20 ms | 21 |
+| Case | 0.7.0 | now | curl | now / curl |
+|---|---|---|---|---|
+| 1 request, HTTP | 8.0 ms | 2.0 ms | 2.5 ms | 0.8 |
+| 1 request, HTTPS | 5.9 ms | 5.3 ms | 4.1 ms | 1.3 |
+| 100 MB, HTTP/1.1 | 499 ms | 58 ms | 57 ms | 1.0 |
+| 100 MB, HTTP/2 | 974 ms | 61 ms | 59 ms | 1.0 |
+| 100 MB, HTTP/3 | 884 ms | 231 ms | 197 ms | 1.2 |
+| 100 MB of text, gzip | 3013 ms | 296 ms | 261 ms | 1.1 |
+| 100 MB of text, brotli | 3616 ms | 319 ms | 159 ms | 2.0 |
+| 100 MB of text, zstd | 2373 ms | 236 ms | 94 ms | 2.5 |
+| 1000 requests, HTTP/1.1 | 140 ms | 74 ms | 61 ms | 1.2 |
+| 1000 requests, HTTP/2 | 21003 ms | 81 ms | 66 ms | 1.2 |
+| 1000 requests, HTTP/3 | 198 ms | 102 ms | 79 ms | 1.3 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 100 ms | 43 ms | 2.3 |
+| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 105 ms | 21 ms | 5.0 |
+
+An upload of 100 MB takes 1.3 to 2.4 times curl's time, and as much memory as the file (#36).
 
 ## Task blocks
 
