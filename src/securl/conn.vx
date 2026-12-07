@@ -1987,22 +1987,31 @@ impl Conn {
   /// Give up to `max` bytes, the buffered ones first. An empty result means that the peer
   /// closed the connection.
   pub fn read_some(self : &mut Conn, max : i64) -> Result<Vec<u8>, Failure> {
+    let mut out = Vec<u8>::new();
+    let _n = self.read_some_into(max, &mut out)?;
+    return Result<Vec<u8>, Failure>::Ok(out);
+  }
+
+  /// As `read_some`, into `out`, which keeps its memory for the next read: a loop over a body
+  /// then allocates nothing for each read. Gives the number of bytes, 0 at the end.
+  pub fn read_some_into(self : &mut Conn, max : i64, out : &mut Vec<u8>) -> Result<i32, Failure> {
+    out.clear();
     if self.start == self.end {
       let more = self.fill()?;
       if !more {
-        return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+        return Result<i32, Failure>::Ok(0);
       }
     }
     let mut stop = self.end;
     if ((stop - self.start) as i64) > max {
       stop = self.start + (max as i32);
     }
-    let out = range_of(&self.buffer, self.start, stop);
+    append_range(out, &self.buffer, self.start, stop);
     if self.tapping && !self.tap_whole {
-      append(&mut self.tapped, &out);
+      append(&mut self.tapped, out);
     }
     self.start = stop;
-    return Result<Vec<u8>, Failure>::Ok(out);
+    return Result<i32, Failure>::Ok(out.len());
   }
 
   /// From now on, a wait redraws the meters each second with `clock`.
