@@ -29,6 +29,28 @@ fn main() -> i32 {
   assert(rfind_byte(&lit("a/b/c"), 47u8) == 3, "the last slash");
   assert(starts_lit_nocase(&lit("HTTP/1.1 200"), "http/"), "starts with http/");
   assert(hex_value(102u8) == 15 && hex_value(71u8) == -1, "hex digits");
+  // The copies of ranges, which go in one step.
+  let abc = lit("abcdef");
+  assert(eq_lit(&range_of(&abc, 1, 4), "bcd"), "range 1 to 4");
+  assert(range_of(&abc, 4, 2).len() == 0 && range_of(&abc, 3, 3).len() == 0, "empty ranges");
+  assert(eq_lit(&rest_from(&abc, 6), "") && eq_lit(&rest_from(&abc, 0), "abcdef"), "rest_from");
+  let mut joined = clone_bytes(&abc);
+  append(&mut joined, &lit("gh"));
+  append_range(&mut joined, &abc, 0, 2);
+  append_range(&mut joined, &abc, 5, 1);
+  append(&mut joined, &Vec<u8>::new());
+  assert(eq_lit(&joined, "abcdefghab"), "append and append_range");
+  assert(eq_lit(&abc, "abcdef"), "the source stays");
+  // A long copy: more than one growth of the buffer.
+  let mut big = Vec<u8>::new();
+  let mut k = 0;
+  while k < 100000 {
+    big.push((k % 251) as u8);
+    k = k + 1;
+  }
+  let part = range_of(&big, 777, 99999);
+  assert(part.len() == 99222 && part.get(0) == (777 % 251) as u8
+    && part.get(99221) == (99998 % 251) as u8, "a long range");
   match to_string(&lit("127.0.0.1:80")) {
     Option<String>::Some(s) => {
       assert(s.len() == 12, "the String has 12 bytes");

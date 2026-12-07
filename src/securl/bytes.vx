@@ -4,25 +4,23 @@ import core::option;
 import core::result;
 import std::string;
 import std::vec;
+import sys::copy;
 import sys::text;
 
 /// A copy of `src`.
 pub fn clone_bytes(src : &Vec<u8>) -> Vec<u8> {
   let mut out = Vec<u8>::with_capacity(src.len());
-  for b in src.iter() {
-    out.push(*b);
-  }
+  extend_range(&mut out, src, 0, src.len());
   return out;
 }
 
 /// The bytes of `src` from `start` up to `end`, without `end`.
 pub fn range_of(src : &Vec<u8>, start : i32, end : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
-  let mut i = start;
-  while i < end {
-    out.push(src.get(i));
-    i = i + 1;
+  if end <= start {
+    return Vec<u8>::new();
   }
+  let mut out = Vec<u8>::with_capacity(end - start);
+  extend_range(&mut out, src, start, end);
   return out;
 }
 
@@ -33,17 +31,13 @@ pub fn rest_from(src : &Vec<u8>, start : i32) -> Vec<u8> {
 
 /// Add all bytes of `src` to the end of `dst`.
 pub fn append(dst : &mut Vec<u8>, src : &Vec<u8>) -> void {
-  for b in src.iter() {
-    dst.push(*b);
-  }
+  extend_range(dst, src, 0, src.len());
 }
 
 /// Add the bytes of `src` from `start` up to `end` to the end of `dst`.
 pub fn append_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) -> void {
-  let mut i = start;
-  while i < end {
-    dst.push(src.get(i));
-    i = i + 1;
+  if end > start {
+    extend_range(dst, src, start, end);
   }
 }
 

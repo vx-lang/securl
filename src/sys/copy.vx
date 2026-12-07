@@ -1,0 +1,21 @@
+// Copies of byte ranges in one step.
+//
+// TRUSTED CODE. Vx's `Vec` has no safe copy of a range of another `Vec`, so a copy is one `push`
+// per byte. `extend_range` checks the range against the length of `src`, and then copies it with
+// `extend_from_raw`, which is one `memcpy`. `dst` and `src` cannot be the same `Vec`, as one is
+// borrowed `&mut` and the other `&`.
+import core::ptr;
+import std::vec;
+
+/// Add the bytes of `src` from `start` up to `end` to the end of `dst`. Stops the program when
+/// the range is not inside `src`.
+pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) -> void {
+  if start < 0 || end < start || end > src.len() {
+    panic("extend_range: the range is not inside the bytes");
+  }
+  if end == start {
+    return;
+  }
+  let p = add(src.as_mut_ptr() as *const u8, start as usize);
+  let _copied = unsafe { dst.extend_from_raw(p, end - start) };
+}
