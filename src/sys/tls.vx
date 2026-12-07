@@ -673,33 +673,65 @@ fn socket_error(e : NetError, code : i32, message : *const i8) -> TlsError {
 /// The settings of TLS that all connections of a run share: the certificate authorities that
 /// securl trusts, and whether it checks the certificate of the server at all.
 struct TlsConfig {
+  verify : bool,
+  // `--no-alpn` turns ALPN off, and `--no-sessionid` the reuse of TLS sessions.
+  alpn : bool,
+  sessions : bool,
+  // `--cert-status`: the handshakes ask for the OCSP status of the certificate of the server,
+  // and check it.
+  status_request : bool,
+  // What the setters asked for, and the OpenSSL contexts, which the first TLS connection makes
+  // with it, as libcurl makes its context for each connection: a run with no TLS connection
+  // makes none, which saves more than a millisecond.
+  wants : TlsWants,
+  made : Mutex<TlsMade>,
+
+  invariant true,
+}
+
+/// The settings of a `TlsConfig` for its contexts, which apply in the order that libcurl's
+/// `ossl_init_ctx` applies them: the versions, the cipher lists, the client certificate, the
+/// curves and signature algorithms, and the file of `--crlfile`.
+struct TlsWants {
+  has_versions : bool,
+  min : i32,
+  max : i32,
+  has_ciphers : bool,
+  list12 : Vec<u8>,
+  list13 : Vec<u8>,
+  cipher_min : i32,
+  cipher_max : i32,
+  client : Option<ClientCert>,
+  curves : Vec<u8>,
+  sigalgs : Vec<u8>,
+  has_crl : bool,
+  crl : Vec<u8>,
+}
+
+/// The contexts of a `TlsConfig`, once made, and what came of its settings.
+struct TlsMade {
+  made : bool,
   ctx : *mut i8,
   // The context of the QUIC connections of HTTP/3, or null when OpenSSL could not make one. It
   // shares the store of certificate authorities of `ctx`, and gets the same settings.
   quic_ctx : *mut i8,
-  verify : bool,
-  // The certificate authorities, which load at the first TLS connection.
-  ca : Mutex<CaState>,
+  // The certificate authorities, which load with the contexts.
+  ca : CaState,
   // A setting could not be applied: a list of `--ciphers` and the like, or the client
   // certificate. Each TLS connection fails with this error.
   has_cert_error : bool,
   cert_error : TlsError,
   // curl's lines of `-v` for the lists that it set, which each connection writes first.
   setup_notes : Vec<Vec<u8>>,
-  // `--no-alpn` turns ALPN off, and `--no-sessionid` the reuse of TLS sessions.
-  alpn : bool,
-  sessions : bool,
   // The file of `--crlfile` that it loaded, for `-v`, or empty. When it did not load, each TLS
   // connection that checks the server fails with `crl_error` after its client hello.
   crl_file : Vec<u8>,
   has_crl_error : bool,
   crl_error : Vec<u8>,
-  // `--cert-status`: the handshakes ask for the OCSP status of the certificate of the server,
-  // and check it.
-  status_request : bool,
-
-  invariant true,
 }
+
+// The contexts move between the tasks of `--parallel` only inside the lock of their `TlsConfig`.
+unsafe impl Send for TlsMade {}
 
 /// The client certificate of `--cert`, `--key`, `--pass`, `--cert-type` and `--key-type`, or
 /// of their `--proxy-` forms. An empty type is PEM. With no `has_key`, the key is in the file of
@@ -817,14 +849,69 @@ impl TlsConfig {
   /// The TLS settings for a run. `insecure` (`-k`) turns the check of the server off.
   /// `ca_file` (`--cacert`) and `ca_dir` (`--capath`) name the certificate authorities to
   /// trust. As in libcurl, an empty one is the one of the system, even when the other one is
-  /// given. Reading them needs the right to open files.
+  /// given. Reading them needs the right to open files. The contexts wait for the first TLS
+  /// connection.
   pub fn new(files : &Files, insecure : bool, ca_file : &Vec<u8>, ca_dir : &Vec<u8>)
   -> Result<TlsConfig, TlsError> {
+    let none = Vec<u8>::new();
+    let mut ca = ca_state(&none, &none, true);
+    if !insecure {
+      let mut dir = clone_of(ca_dir);
+      if ca_dir.len() == 0 {
+        dir = system_ca_dir(files);
+      }
+      ca = ca_state(ca_file, &dir, false);
+    }
+    return Result<TlsConfig, TlsError>::Ok(TlsConfig {
+      verify : !insecure,
+      alpn : true,
+      sessions : true,
+      status_request : false,
+      wants : TlsWants {
+        has_versions : false,
+        min : 0,
+        max : 0,
+        has_ciphers : false,
+        list12 : Vec<u8>::new(),
+        list13 : Vec<u8>::new(),
+        cipher_min : 0,
+        cipher_max : 0,
+        client : Option<ClientCert>::None(),
+        curves : Vec<u8>::new(),
+        sigalgs : Vec<u8>::new(),
+        has_crl : false,
+        crl : Vec<u8>::new()
+      },
+      made : Mutex<TlsMade>::new(TlsMade {
+        made : false,
+        ctx : null_mut<i8>(),
+        quic_ctx : null_mut<i8>(),
+        ca : ca,
+        has_cert_error : false,
+        cert_error : tls_error(0, Vec<u8>::new()),
+        setup_notes : Vec<Vec<u8>>::new(),
+        crl_file : Vec<u8>::new(),
+        has_crl_error : false,
+        crl_error : Vec<u8>::new()
+      })
+    });
+  }
+
+  /// Make the contexts of `s`, once, with the settings, as libcurl's `ossl_init_ctx`, and load
+  /// the certificate authorities. The caller holds the lock of `s`.
+  fn make(self : &TlsConfig, s : &mut TlsMade) -> void {
+    if s.made {
+      return;
+    }
+    s.made = true;
     let ctx = unsafe { SSL_CTX_new(TLS_client_method()) };
     if is_null(ctx as *const i8) {
-      return Result<TlsConfig, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
-        lit("SSL: could not create a context")));
+      s.has_cert_error = true;
+      s.cert_error = tls_error(CURLE_SSL_CONNECT_ERROR, lit("SSL: could not create a context"));
+      unsafe { ERR_clear_error(); }
+      return;
     }
+    s.ctx = ctx;
     let _min = unsafe {
       SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, 0 as *mut i8)
     };
@@ -832,50 +919,84 @@ impl TlsConfig {
     // tickets of TLS 1.2 (a TLS 1.2 session resumes by its ID), no compression, no SSL 3.
     let _options = unsafe { SSL_CTX_set_options(ctx, CURL_SSL_OPTIONS) };
     let quic_ctx = unsafe { SSL_CTX_new(OSSL_QUIC_client_method()) };
-    let none = Vec<u8>::new();
-    let mut config = TlsConfig {
-      ctx : ctx,
-      quic_ctx : quic_ctx,
-      verify : !insecure,
-      ca : Mutex<CaState>::new(ca_state(&none, &none, true)),
-      has_cert_error : false,
-      cert_error : tls_error(0, Vec<u8>::new()),
-      setup_notes : Vec<Vec<u8>>::new(),
-      alpn : true,
-      sessions : true,
-      crl_file : Vec<u8>::new(),
-      has_crl_error : false,
-      crl_error : Vec<u8>::new(),
-      status_request : false
-    };
-    if insecure {
+    s.quic_ctx = quic_ctx;
+    if !self.verify {
       unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
       if !is_null(quic_ctx as *const i8) {
         unsafe { SSL_CTX_set_verify(quic_ctx, SSL_VERIFY_NONE, 0 as *mut i8); }
       }
-      return Result<TlsConfig, TlsError>::Ok(config);
-    }
-    unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
-    if !is_null(quic_ctx as *const i8) {
-      unsafe { SSL_CTX_set_verify(quic_ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
-    }
-    let mut dir = clone_of(ca_dir);
-    if ca_dir.len() == 0 {
-      dir = system_ca_dir(files);
-    }
-    config.ca = Mutex<CaState>::new(ca_state(ca_file, &dir, false));
-    // libcurl's flags of the store. `use_crl_file` takes the partial chains away again, as
-    // libcurl does with a CRL file.
-    let store = unsafe { SSL_CTX_get_cert_store(ctx as *const i8) };
-    if !is_null(store as *const i8) {
-      let _flags = unsafe { X509_STORE_set_flags(store, ANCHOR_FLAGS) };
-      // QUIC trusts the same certificate authorities, and later the same revocation lists.
+    } else {
+      unsafe { SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
       if !is_null(quic_ctx as *const i8) {
-        unsafe { SSL_CTX_set1_cert_store(quic_ctx, store); }
+        unsafe { SSL_CTX_set_verify(quic_ctx, SSL_VERIFY_PEER, 0 as *mut i8); }
+      }
+      // libcurl's flags of the store. `use_crl_file` takes the partial chains away again, as
+      // libcurl does with a CRL file.
+      let store = unsafe { SSL_CTX_get_cert_store(ctx as *const i8) };
+      if !is_null(store as *const i8) {
+        let _flags = unsafe { X509_STORE_set_flags(store, ANCHOR_FLAGS) };
+        // QUIC trusts the same certificate authorities, and later the same revocation lists.
+        if !is_null(quic_ctx as *const i8) {
+          unsafe { SSL_CTX_set1_cert_store(quic_ctx, store); }
+        }
       }
     }
     unsafe { ERR_clear_error(); }
-    return Result<TlsConfig, TlsError>::Ok(config);
+    let w = &self.wants;
+    if w.has_versions {
+      s.apply_versions(w.min, w.max);
+    }
+    if w.has_ciphers {
+      s.apply_cipher_lists(&w.list12, &w.list13, w.cipher_min, w.cipher_max);
+    }
+    match &w.client {
+      Option<ClientCert>::Some(client) => {
+        s.apply_client_cert(client);
+      },
+      Option<ClientCert>::None() => {}
+    }
+    if w.curves.len() > 0 || w.sigalgs.len() > 0 {
+      s.apply_groups(&w.curves, &w.sigalgs);
+    }
+    if w.has_crl && self.verify {
+      s.apply_crl_file(&w.crl);
+    }
+    s.load_cas();
+  }
+
+  /// The context of the TLS connections, made at the first.
+  fn ctx(self : &TlsConfig) -> *mut i8 {
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    return s.ctx;
+  }
+
+  /// The context of the QUIC connections, made at the first TLS or QUIC connection, or null.
+  fn quic_ctx(self : &TlsConfig) -> *mut i8 {
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    return s.quic_ctx;
+  }
+
+  /// Whether a setting could not be applied, so that each TLS connection fails.
+  pub fn cert_failed(self : &TlsConfig) -> bool {
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    return s.has_cert_error;
+  }
+
+  /// The error of a setting that could not be applied, or of the contexts.
+  fn cert_problem(self : &TlsConfig) -> Option<TlsError> {
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    if s.has_cert_error {
+      return Option<TlsError>::Some(tls_error(s.cert_error.code, clone_of(&s.cert_error.message)));
+    }
+    return Option<TlsError>::None();
   }
 }
 
@@ -895,18 +1016,18 @@ impl TlsConfig {
 
   /// The file of certificate authorities that the connections trust, or empty.
   pub fn ca_file(self : &TlsConfig) -> Vec<u8> {
-    let mut g = self.ca.lock();
+    let mut g = self.made.lock();
     let s = g.get();
-    self.load_cas(s);
-    return clone_of(&s.ca_file);
+    self.make(s);
+    return clone_of(&s.ca.ca_file);
   }
 
   /// The folder of certificate authorities that the connections trust, or empty.
   pub fn ca_dir(self : &TlsConfig) -> Vec<u8> {
-    let mut g = self.ca.lock();
+    let mut g = self.made.lock();
     let s = g.get();
-    self.load_cas(s);
-    return clone_of(&s.ca_dir);
+    self.make(s);
+    return clone_of(&s.ca.ca_dir);
   }
 
   /// Why the certificate authorities did not load, when the connections check the server.
@@ -914,23 +1035,36 @@ impl TlsConfig {
     if !self.verify {
       return Option<Vec<u8>>::None();
     }
-    let mut g = self.ca.lock();
+    let mut g = self.made.lock();
     let s = g.get();
-    self.load_cas(s);
-    if s.has_ca_error {
-      return Option<Vec<u8>>::Some(clone_of(&s.ca_error));
+    self.make(s);
+    if s.ca.has_ca_error {
+      return Option<Vec<u8>>::Some(clone_of(&s.ca.ca_error));
     }
     return Option<Vec<u8>>::None();
   }
 
-  /// Load the certificate authorities of `s` into the store, once, as libcurl does for its
-  /// first connection. The caller holds the lock of `s`.
-  fn load_cas(self : &TlsConfig, s : &mut CaState) -> void {
+  /// The versions of TLS that a connection may use, as curl numbers them for `--tlsv1.0` to
+  /// `--tlsv1.3` and `--tls-max`: 1 to 4 for TLS 1.0 to 1.3, and 0 for curl's default, which
+  /// is TLS 1.2 and up. As curl's `tlsversion`, a maximum below 1.2 with no minimum is the
+  /// minimum too.
+  pub fn set_versions(self : &mut TlsConfig, min : i32, max : i32) -> void {
+    self.wants.has_versions = true;
+    self.wants.min = min;
+    self.wants.max = max;
+  }
+}
+
+impl TlsMade {
+  /// Load the certificate authorities into the store, once, as libcurl does for its first
+  /// connection.
+  fn load_cas(self : &mut TlsMade) -> void {
+    let ctx = self.ctx;
+    let s = &mut self.ca;
     if s.loaded {
       return;
     }
     s.loaded = true;
-    let ctx = self.ctx;
     if s.want_file.len() > 0 {
       s.ca_file = clone_of(&s.want_file);
       if !load_ca_file(ctx, &s.want_file) {
@@ -959,11 +1093,8 @@ impl TlsConfig {
     unsafe { ERR_clear_error(); }
   }
 
-  /// The versions of TLS that a connection may use, as curl numbers them for `--tlsv1.0` to
-  /// `--tlsv1.3` and `--tls-max`: 1 to 4 for TLS 1.0 to 1.3, and 0 for curl's default, which
-  /// is TLS 1.2 and up. As curl's `tlsversion`, a maximum below 1.2 with no minimum is the
-  /// minimum too.
-  pub fn set_versions(self : &mut TlsConfig, min : i32, max : i32) -> void {
+  /// The versions of `TlsConfig::set_versions`.
+  fn apply_versions(self : &mut TlsMade, min : i32, max : i32) -> void {
     let mut low = min;
     if low == 0 {
       low = 3;
@@ -1011,10 +1142,25 @@ fn load_ca_dir(ctx : *mut i8, dir : &Vec<u8>) -> bool {
 
 impl TlsConfig {
   /// Load the client certificate `client` and its key, as libcurl's `client_cert` does, with
-  /// its messages. An error waits for the first TLS connection, as in curl, where a plain
-  /// `http://` URL does not load the certificate. Reading the files needs the right to open
-  /// files.
+  /// its messages. It loads with the contexts: an error waits for the first TLS connection, as
+  /// in curl, where a plain `http://` URL does not load the certificate. Reading the files needs
+  /// the right to open files.
   pub fn use_client_cert(self : &mut TlsConfig, _files : &Files, client : &ClientCert) -> void {
+    self.wants.client = Option<ClientCert>::Some(ClientCert {
+      cert : clone_of(&client.cert),
+      cert_type : clone_of(&client.cert_type),
+      has_key : client.has_key,
+      key : clone_of(&client.key),
+      key_type : clone_of(&client.key_type),
+      has_pass : client.has_pass,
+      pass : clone_of(&client.pass)
+    });
+  }
+}
+
+impl TlsMade {
+  /// The client certificate of `TlsConfig::use_client_cert`.
+  fn apply_client_cert(self : &mut TlsMade, client : &ClientCert) -> void {
     if self.has_cert_error {
       return;
     }
@@ -1041,9 +1187,63 @@ impl TlsConfig {
   /// with curl's message after its client hello, where curl loads them. Reading the file needs
   /// the right to open files.
   pub fn use_crl_file(self : &mut TlsConfig, _files : &Files, file : &Vec<u8>) -> void {
-    if !self.verify {
-      return;
+    self.wants.has_crl = true;
+    self.wants.crl = clone_of(file);
+  }
+
+  /// The file of `--crlfile` that the connections check against, or empty.
+  pub fn crl_file(self : &TlsConfig) -> Vec<u8> {
+    if !self.wants.has_crl {
+      return Vec<u8>::new();
     }
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    return clone_of(&s.crl_file);
+  }
+
+  /// Whether the connections fail because the file of `--crlfile` did not load.
+  pub fn crl_failed(self : &TlsConfig) -> bool {
+    if !self.verify || !self.wants.has_crl {
+      return false;
+    }
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    return s.has_crl_error;
+  }
+
+  /// The error of the file of `--crlfile`, when it did not load and the connections check the
+  /// server.
+  fn crl_problem(self : &TlsConfig) -> Option<Vec<u8>> {
+    if !self.verify || !self.wants.has_crl {
+      return Option<Vec<u8>>::None();
+    }
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    if s.has_crl_error {
+      return Option<Vec<u8>>::Some(clone_of(&s.crl_error));
+    }
+    return Option<Vec<u8>>::None();
+  }
+
+  /// `--cert-status`: each handshake asks for the OCSP status of the certificate of the server,
+  /// and the response that the server staples must say that it is good, as libcurl's
+  /// `verifystatus` checks it.
+  pub fn request_status(self : &mut TlsConfig) -> void {
+    self.status_request = true;
+  }
+
+  /// Whether the handshakes check the OCSP status of the certificate of the server.
+  pub fn requests_status(self : &TlsConfig) -> bool {
+    return self.status_request;
+  }
+}
+
+impl TlsMade {
+  /// The revocation lists of `TlsConfig::use_crl_file`.
+  fn apply_crl_file(self : &mut TlsMade, file : &Vec<u8>) -> void {
     let store = unsafe { SSL_CTX_get_cert_store(self.ctx as *const i8) };
     let mut loaded = false;
     if !is_null(store as *const i8) {
@@ -1074,28 +1274,6 @@ impl TlsConfig {
     }
     unsafe { ERR_clear_error(); }
   }
-
-  /// The file of `--crlfile` that the connections check against, or empty.
-  pub fn crl_file(self : &TlsConfig) -> Vec<u8> {
-    return clone_of(&self.crl_file);
-  }
-
-  /// Whether the connections fail because the file of `--crlfile` did not load.
-  pub fn crl_failed(self : &TlsConfig) -> bool {
-    return self.verify && self.has_crl_error;
-  }
-
-  /// `--cert-status`: each handshake asks for the OCSP status of the certificate of the server,
-  /// and the response that the server staples must say that it is good, as libcurl's
-  /// `verifystatus` checks it.
-  pub fn request_status(self : &mut TlsConfig) -> void {
-    self.status_request = true;
-  }
-
-  /// Whether the handshakes check the OCSP status of the certificate of the server.
-  pub fn requests_status(self : &TlsConfig) -> bool {
-    return self.status_request;
-  }
 }
 
 impl TlsConfig {
@@ -1104,6 +1282,56 @@ impl TlsConfig {
   /// in libcurl, the list for TLS 1.2 counts only with a minimum below TLS 1.3, and the one for
   /// TLS 1.3 only with no maximum below it, in the numbers of `set_versions`.
   pub fn set_cipher_lists(self : &mut TlsConfig, list12 : &Vec<u8>, list13 : &Vec<u8>, min : i32,
+  max : i32) -> void {
+    self.wants.has_ciphers = true;
+    self.wants.list12 = clone_of(list12);
+    self.wants.list13 = clone_of(list13);
+    self.wants.cipher_min = min;
+    self.wants.cipher_max = max;
+  }
+
+  /// `--curves` and `--sigalgs`, which libcurl sets after the client certificate.
+  pub fn set_groups(self : &mut TlsConfig, curves : &Vec<u8>, sigalgs : &Vec<u8>) -> void {
+    self.wants.curves = clone_of(curves);
+    self.wants.sigalgs = clone_of(sigalgs);
+  }
+
+  /// `--no-alpn`: no ALPN in the handshakes, so no HTTP/2 over TLS.
+  pub fn no_alpn(self : &mut TlsConfig) -> void {
+    self.alpn = false;
+  }
+
+  /// Whether the handshakes offer protocols with ALPN.
+  pub fn offers_alpn(self : &TlsConfig) -> bool {
+    return self.alpn;
+  }
+
+  /// `--no-sessionid`: no TLS session is kept or resumed.
+  pub fn no_sessions(self : &mut TlsConfig) -> void {
+    self.sessions = false;
+  }
+
+  /// Whether the connections keep and resume TLS sessions.
+  pub fn keeps_sessions(self : &TlsConfig) -> bool {
+    return self.sessions;
+  }
+
+  /// curl's lines of `-v` for the lists of `set_cipher_lists`.
+  pub fn notes(self : &TlsConfig) -> Vec<Vec<u8>> {
+    let mut out = Vec<Vec<u8>>::new();
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    for n in s.setup_notes.iter() {
+      out.push(clone_of(n));
+    }
+    return out;
+  }
+}
+
+impl TlsMade {
+  /// The lists of `TlsConfig::set_cipher_lists`.
+  fn apply_cipher_lists(self : &mut TlsMade, list12 : &Vec<u8>, list13 : &Vec<u8>, min : i32,
   max : i32) -> void {
     if self.has_cert_error {
       return;
@@ -1131,8 +1359,8 @@ impl TlsConfig {
     }
   }
 
-  /// `--curves` and `--sigalgs`, which libcurl sets after the client certificate.
-  pub fn set_groups(self : &mut TlsConfig, curves : &Vec<u8>, sigalgs : &Vec<u8>) -> void {
+  /// The lists of `TlsConfig::set_groups`.
+  fn apply_groups(self : &mut TlsMade, curves : &Vec<u8>, sigalgs : &Vec<u8>) -> void {
     if self.has_cert_error {
       return;
     }
@@ -1154,36 +1382,7 @@ impl TlsConfig {
     }
   }
 
-  /// `--no-alpn`: no ALPN in the handshakes, so no HTTP/2 over TLS.
-  pub fn no_alpn(self : &mut TlsConfig) -> void {
-    self.alpn = false;
-  }
-
-  /// Whether the handshakes offer protocols with ALPN.
-  pub fn offers_alpn(self : &TlsConfig) -> bool {
-    return self.alpn;
-  }
-
-  /// `--no-sessionid`: no TLS session is kept or resumed.
-  pub fn no_sessions(self : &mut TlsConfig) -> void {
-    self.sessions = false;
-  }
-
-  /// Whether the connections keep and resume TLS sessions.
-  pub fn keeps_sessions(self : &TlsConfig) -> bool {
-    return self.sessions;
-  }
-
-  /// curl's lines of `-v` for the lists of `set_cipher_lists`.
-  pub fn notes(self : &TlsConfig) -> Vec<Vec<u8>> {
-    let mut out = Vec<Vec<u8>>::new();
-    for n in self.setup_notes.iter() {
-      out.push(clone_of(n));
-    }
-    return out;
-  }
-
-  fn list_error(self : &mut TlsConfig, what : *const i8, list : &Vec<u8>, quoted : bool) -> void {
+  fn list_error(self : &mut TlsMade, what : *const i8, list : &Vec<u8>, quoted : bool) -> void {
     let mut m = lit(what);
     if quoted {
       push_bytes(&mut m, &lit("'"));
@@ -1332,9 +1531,13 @@ unsafe impl Send for NetStream {}
 
 impl Drop for TlsConfig {
   fn drop(self : &mut TlsConfig) -> void {
-    unsafe { SSL_CTX_free(self.ctx); }
-    if !is_null(self.quic_ctx as *const i8) {
-      unsafe { SSL_CTX_free(self.quic_ctx); }
+    let mut g = self.made.lock();
+    let m = g.get();
+    if !is_null(m.ctx as *const i8) {
+      unsafe { SSL_CTX_free(m.ctx); }
+    }
+    if !is_null(m.quic_ctx as *const i8) {
+      unsafe { SSL_CTX_free(m.quic_ctx); }
     }
   }
 }
@@ -1585,9 +1788,11 @@ impl NetStream {
   /// `start_tls`, with `part` the part of curl's trace of the handshake.
   fn begin_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
   offer : i32, trace : &TlsTrace, session : &Vec<u8>, part : i64) -> Result<i32, TlsError> {
-    if config.has_cert_error {
-      return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
-        clone_of(&config.cert_error.message)));
+    match config.cert_problem() {
+      Option<TlsError>::Some(e) => {
+        return Result<i32, TlsError>::Err(e);
+      },
+      Option<TlsError>::None() => {}
     }
     match config.ca_problem() {
       Option<Vec<u8>>::Some(m) => {
@@ -1598,7 +1803,7 @@ impl NetStream {
     if self.is_tls() {
       return self.start_inner_tls(config, host, host_is_ip, offer, trace, session, part);
     }
-    let ssl = unsafe { SSL_new(config.ctx) };
+    let ssl = unsafe { SSL_new(config.ctx()) };
     if is_null(ssl as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a connection")));
@@ -1682,7 +1887,7 @@ impl NetStream {
   fn start_inner_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
   host_is_ip : bool, offer : i32, trace : &TlsTrace, session : &Vec<u8>, part : i64)
   -> Result<i32, TlsError> {
-    let ssl = unsafe { SSL_new(config.ctx) };
+    let ssl = unsafe { SSL_new(config.ctx()) };
     if is_null(ssl as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a connection")));
@@ -2087,9 +2292,11 @@ offer : i32) -> Result<PeerIdentity, TlsError> {
 /// The error of a CRL file that did not load, which a connection that checks the server fails
 /// with once its client hello went.
 fn crl_check(config : &TlsConfig) -> Result<i32, TlsError> {
-  if config.verify && config.has_crl_error {
-    return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CRL_BADFILE,
-      clone_of(&config.crl_error)));
+  match config.crl_problem() {
+    Option<Vec<u8>>::Some(m) => {
+      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CRL_BADFILE, m));
+    },
+    Option<Vec<u8>>::None() => {}
   }
   return Result<i32, TlsError>::Ok(0);
 }
@@ -2103,7 +2310,7 @@ impl NetStream {
     if !config.status_request {
       return Result<i32, TlsError>::Ok(0);
     }
-    let checked = cert_status(ssl, config.ctx);
+    let checked = cert_status(ssl, config.ctx());
     unsafe { ERR_clear_error(); }
     self.status_note = checked.note;
     if checked.failed {
@@ -2999,9 +3206,11 @@ impl NetStream {
   pub fn start_quic(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
   host_is_ip : bool, until : Instant) -> Result<i32, TlsError> {
     assert(self.is_quic() && !self.is_tls(), "start_quic on a stream that is no new UDP socket");
-    if config.has_cert_error {
-      return Result<i32, TlsError>::Err(tls_error(config.cert_error.code,
-        clone_of(&config.cert_error.message)));
+    match config.cert_problem() {
+      Option<TlsError>::Some(e) => {
+        return Result<i32, TlsError>::Err(e);
+      },
+      Option<TlsError>::None() => {}
     }
     match config.ca_problem() {
       Option<Vec<u8>>::Some(m) => {
@@ -3009,11 +3218,12 @@ impl NetStream {
       },
       Option<Vec<u8>>::None() => {}
     }
-    if is_null(config.quic_ctx as *const i8) {
+    let quic_ctx = config.quic_ctx();
+    if is_null(quic_ctx as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a QUIC context")));
     }
-    let ssl = unsafe { SSL_new(config.quic_ctx) };
+    let ssl = unsafe { SSL_new(quic_ctx) };
     if is_null(ssl as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a connection")));

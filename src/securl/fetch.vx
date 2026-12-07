@@ -3168,7 +3168,7 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   // libcurl loads the client certificate first: a key that does not load fails before these.
   // With `--cert-status` it resumes no session: the check needs a whole handshake.
   let mut resume = Vec<u8>::new();
-  if !config.has_cert_error && config.keeps_sessions() && !config.requests_status() {
+  if !config.cert_failed() && config.keeps_sessions() && !config.requests_status() {
     match sessions.take(peer) {
       Option<TlsSession>::Some(s) => {
         if config.verifies() && s.verify_result != 0i64 {
@@ -3197,7 +3197,7 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
       Option<TlsSession>::None() => {}
     }
   }
-  if verbose && !config.has_cert_error {
+  if verbose && !config.cert_failed() {
     if config.offers_alpn() {
       verbose_info(console, &alpn_offer_line(offer));
     }
