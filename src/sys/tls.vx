@@ -530,7 +530,15 @@ fn wait_for(fd : i32, events : i32, deadline : Instant) -> bool {
     if cancelled() || past_deadline(deadline) {
       return false;
     }
-    let n = unsafe { poll(pollfd.as_mut_ptr(), 1u64, POLL_SLICE_MS) };
+    // A slice, or less when the deadline comes first: a wait of 1 ms is not one of 20.
+    let mut slice = POLL_SLICE_MS;
+    if deadline != Instant::never() {
+      let ms = ((deadline - Instant::now()).as_nanos_i64() + 999999i64) / 1000000i64;
+      if ms < (POLL_SLICE_MS as i64) {
+        slice = ms as i32;
+      }
+    }
+    let n = unsafe { poll(pollfd.as_mut_ptr(), 1u64, slice) };
     if n != 0 {
       // Ready, or an error that the next call of OpenSSL reports.
       return true;
