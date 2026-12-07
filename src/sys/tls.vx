@@ -975,12 +975,25 @@ impl TlsConfig {
     return s.ctx;
   }
 
-  /// The context of the QUIC connections, made at the first TLS or QUIC connection, or null.
-  fn quic_ctx(self : &TlsConfig) -> *mut i8 {
+  /// What a new connection needs, with one lock: the context of TLS, or with `quic` the one of
+  /// QUIC (null when OpenSSL could not make one), or the error of a setting or of the
+  /// certificate authorities, which each connection fails with.
+  fn ready(self : &TlsConfig, quic : bool) -> Result<*mut i8, TlsError> {
     let mut g = self.made.lock();
     let s = g.get();
     self.make(s);
-    return s.quic_ctx;
+    if s.has_cert_error {
+      return Result<*mut i8, TlsError>::Err(tls_error(s.cert_error.code,
+        clone_of(&s.cert_error.message)));
+    }
+    if self.verify && s.ca.has_ca_error {
+      return Result<*mut i8, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
+        clone_of(&s.ca.ca_error)));
+    }
+    if quic {
+      return Result<*mut i8, TlsError>::Ok(s.quic_ctx);
+    }
+    return Result<*mut i8, TlsError>::Ok(s.ctx);
   }
 
   /// Whether a setting could not be applied, so that each TLS connection fails.
@@ -991,16 +1004,6 @@ impl TlsConfig {
     return s.has_cert_error;
   }
 
-  /// The error of a setting that could not be applied, or of the contexts.
-  fn cert_problem(self : &TlsConfig) -> Option<TlsError> {
-    let mut g = self.made.lock();
-    let s = g.get();
-    self.make(s);
-    if s.has_cert_error {
-      return Option<TlsError>::Some(tls_error(s.cert_error.code, clone_of(&s.cert_error.message)));
-    }
-    return Option<TlsError>::None();
-  }
 }
 
 /// The OpenSSL version of TLS 1.`n - 1` (1 to 4), or 0 for none.
@@ -1033,19 +1036,6 @@ impl TlsConfig {
     return clone_of(&s.ca.ca_dir);
   }
 
-  /// Why the certificate authorities did not load, when the connections check the server.
-  fn ca_problem(self : &TlsConfig) -> Option<Vec<u8>> {
-    if !self.verify {
-      return Option<Vec<u8>>::None();
-    }
-    let mut g = self.made.lock();
-    let s = g.get();
-    self.make(s);
-    if s.ca.has_ca_error {
-      return Option<Vec<u8>>::Some(clone_of(&s.ca.ca_error));
-    }
-    return Option<Vec<u8>>::None();
-  }
 
   /// The versions of TLS that a connection may use, as curl numbers them for `--tlsv1.0` to
   /// `--tlsv1.3` and `--tls-max`: 1 to 4 for TLS 1.0 to 1.3, and 0 for curl's default, which
@@ -1791,22 +1781,11 @@ impl NetStream {
   /// `start_tls`, with `part` the part of curl's trace of the handshake.
   fn begin_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
   offer : i32, trace : &TlsTrace, session : &Vec<u8>, part : i64) -> Result<i32, TlsError> {
-    match config.cert_problem() {
-      Option<TlsError>::Some(e) => {
-        return Result<i32, TlsError>::Err(e);
-      },
-      Option<TlsError>::None() => {}
-    }
-    match config.ca_problem() {
-      Option<Vec<u8>>::Some(m) => {
-        return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE, m));
-      },
-      Option<Vec<u8>>::None() => {}
-    }
+    let ctx = config.ready(false)?;
     if self.is_tls() {
-      return self.start_inner_tls(config, host, host_is_ip, offer, trace, session, part);
+      return self.start_inner_tls(ctx, config, host, host_is_ip, offer, trace, session, part);
     }
-    let ssl = unsafe { SSL_new(config.ctx()) };
+    let ssl = unsafe { SSL_new(ctx) };
     if is_null(ssl as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a connection")));
@@ -1887,10 +1866,10 @@ impl NetStream {
 
   /// Start TLS inside the TLS connection to an HTTPS proxy, through its tunnel. The handshake
   /// goes through the memory BIOs.
-  fn start_inner_tls(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
+  fn start_inner_tls(self : &mut NetStream, ctx : *mut i8, config : &TlsConfig, host : &Vec<u8>,
   host_is_ip : bool, offer : i32, trace : &TlsTrace, session : &Vec<u8>, part : i64)
   -> Result<i32, TlsError> {
-    let ssl = unsafe { SSL_new(config.ctx()) };
+    let ssl = unsafe { SSL_new(ctx) };
     if is_null(ssl as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a connection")));
@@ -3209,19 +3188,7 @@ impl NetStream {
   pub fn start_quic(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
   host_is_ip : bool, until : Instant) -> Result<i32, TlsError> {
     assert(self.is_quic() && !self.is_tls(), "start_quic on a stream that is no new UDP socket");
-    match config.cert_problem() {
-      Option<TlsError>::Some(e) => {
-        return Result<i32, TlsError>::Err(e);
-      },
-      Option<TlsError>::None() => {}
-    }
-    match config.ca_problem() {
-      Option<Vec<u8>>::Some(m) => {
-        return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE, m));
-      },
-      Option<Vec<u8>>::None() => {}
-    }
-    let quic_ctx = config.quic_ctx();
+    let quic_ctx = config.ready(true)?;
     if is_null(quic_ctx as *const i8) {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
         lit("SSL: could not create a QUIC context")));
