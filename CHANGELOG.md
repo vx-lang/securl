@@ -18,6 +18,12 @@
   half as long (#34).
 - **`-T` streams the file:** as curl, the upload of a file reads it as it goes, so it no longer
   takes as much memory as the file (100 MB: 12 MB in the place of 112 to 144 MB) (#36).
+- **`-Z` shares HTTP/2 connections:** as curl multiplexes them, the transfers of `--parallel`
+  share an HTTP/2 connection, each on a stream of its own, and a transfer waits for the
+  connection that another one opens, unless `--parallel-immediate`. A task of its own owns each
+  connection. 1000 requests, 50 at a time: 70 ms in the place of 105 (curl: 20) (#31).
+- **A request goes again up to 5 times,** as in libcurl, when its connection died in the pool
+  or the server refused its stream, not once.
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good
