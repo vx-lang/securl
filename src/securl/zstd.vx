@@ -293,8 +293,21 @@ fn back_bits(src : &Vec<u8>, start : i32, end : i32) -> Option<BackBits> {
   });
 }
 
-/// Read `n` bits of a backward stream.
+/// Read `n` bits of a backward stream. Most reads take them from the window: this part is
+/// small, so that the compiler puts it in the loop of the sequences.
 fn back_read(src : &Vec<u8>, r : &mut BackBits, n : i32) -> i64 {
+  let lo = r.offset - (n as i64);
+  if r.win_lo >= 0i64 && lo >= r.win_lo && r.offset <= r.win_lo + 64i64 {
+    r.offset = lo;
+    let mask = (1u64 << (n as u64)) - 1u64;
+    return ((r.win >> ((lo - r.win_lo) as u64)) & mask) as i64;
+  }
+  return back_read_refill(src, r, n);
+}
+
+/// `back_read` when the window does not have the bits: it loads the 8 bytes that end with
+/// them, or, past the start of the stream, gives 0 for the missing bits.
+fn back_read_refill(src : &Vec<u8>, r : &mut BackBits, n : i32) -> i64 {
   if n == 0 {
     return 0i64;
   }
@@ -816,13 +829,7 @@ fn xxh_merge(acc : u64, v : u64) -> u64 {
 }
 
 fn le64(src : &Vec<u8>, at : i32) -> u64 {
-  let mut v : u64 = 0u64;
-  let mut k = 7;
-  while k >= 0 {
-    v = (v << 8u64) | (src.get(at + k) as u64);
-    k = k - 1;
-  }
-  return v;
+  return le64_at(src, at);
 }
 
 impl Zstd {
