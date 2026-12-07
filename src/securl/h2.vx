@@ -201,6 +201,25 @@ fn write_frame(c : &mut Conn, kind : i32, flags : i32, stream : i32, payload : &
   return c.send(&out);
 }
 
+/// `write_frame` with the bytes of `src` from `start` to `end` as the payload, with no copy of
+/// them first: a DATA frame of a body.
+fn write_frame_range(c : &mut Conn, kind : i32, flags : i32, stream : i32, src : &Vec<u8>,
+start : i32, end : i32) -> Result<i32, Failure> {
+  if kind != FRAME_CONTINUATION && c.traces(TRC_HTTP2) {
+    trace_frame(c, " -> ", kind, flags, stream, &range_of(src, start, end));
+  }
+  let n = end - start;
+  let mut out = Vec<u8>::with_capacity(n + 9);
+  out.push(((n / 65536) % 256) as u8);
+  out.push(((n / 256) % 256) as u8);
+  out.push((n % 256) as u8);
+  out.push(kind as u8);
+  out.push(flags as u8);
+  push_u32(&mut out, stream as i64);
+  append_range(&mut out, src, start, end);
+  return c.send(&out);
+}
+
 /// Exactly `n` bytes from the connection, while `stream` is the stream of the request.
 fn read_exact(c : &mut Conn, n : i32, stream : i32) -> Result<Vec<u8>, Failure> {
   let mut out = Vec<u8>::new();
@@ -859,7 +878,7 @@ body : &Vec<u8>, has_body : bool) -> Result<i32, Failure> {
     if end == body.len() {
       f = FLAG_END_STREAM;
     }
-    let _d = write_frame(c, FRAME_DATA, f, h.stream, &range_of(body, sent, end))?;
+    let _d = write_frame_range(c, FRAME_DATA, f, h.stream, body, sent, end)?;
     h.send_conn = h.send_conn - size;
     h.send_stream = h.send_stream - size;
     sent = end;

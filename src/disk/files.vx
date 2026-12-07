@@ -6,6 +6,7 @@ import std::fs;
 import std::io;
 import std::string;
 import std::vec;
+import sys::copy;
 import sys::text;
 import securl::bytes;
 import securl::failure;
@@ -88,13 +89,25 @@ pub fn read_path(files : &Files, name : &Vec<u8>) -> Result<Vec<u8>, Failure> {
       match File::open(files, &path, OpenMode::Read()) {
         Result<File, FileError>::Ok(f) => {
           let mut file = f;
+          // A file whose size is known goes into a list of that size in one read, with no
+          // growth and no copy of it; a pipe or a file that grew goes on in pieces.
           let mut out = Vec<u8>::new();
-          let mut chunk = Vec<u8>::new();
-          let mut i = 0;
-          while i < 65536 {
-            chunk.push(0u8);
-            i = i + 1;
+          let size = size_of_open(&mut file);
+          if size < 0i64 {
+            return Result<Vec<u8>, Failure>::Err(failure);
           }
+          if size > 0i64 && size < 1073741824i64 {
+            out = zeroed_bytes(size as i32);
+            match file.read(&mut out) {
+              Result<u64, FileError>::Ok(n) => {
+                out.truncate(n as i32);
+              },
+              Result<u64, FileError>::Err(_e) => {
+                return Result<Vec<u8>, Failure>::Err(failure);
+              }
+            }
+          }
+          let mut chunk = zeroed_bytes(65536);
           loop {
             match file.read(&mut chunk) {
               Result<u64, FileError>::Ok(n) => {
@@ -118,6 +131,25 @@ pub fn read_path(files : &Files, name : &Vec<u8>) -> Result<Vec<u8>, Failure> {
       return Result<Vec<u8>, Failure>::Err(failure);
     }
   }
+}
+
+/// The size of the open file `file`, which is then at its start again, or 0 when it has no
+/// size that a seek can tell, as a pipe, or -1 when it could not go back to its start.
+fn size_of_open(file : &mut File) -> i64 {
+  match file.seek_to(SeekFrom::End(0i64)) {
+    Result<u64, FileError>::Ok(end) => {
+      match file.seek_to(SeekFrom::Start(0u64)) {
+        Result<u64, FileError>::Ok(_start) => {
+          return end as i64;
+        },
+        Result<u64, FileError>::Err(_e) => {
+          return -1i64;
+        }
+      }
+    },
+    Result<u64, FileError>::Err(_e) => {}
+  }
+  return 0i64;
 }
 
 /// Why the file `name` does not open for reading, as the C library's `strerror` says it, for

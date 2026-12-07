@@ -131,3 +131,12 @@ pub fn le64_at(v : &Vec<u8>, at : i32) -> u64 {
       | ((read(add(p, 6usize)) as u64) << 48u64) | ((read(add(p, 7usize)) as u64) << 56u64)
   };
 }
+
+/// `n` zero bytes, for a buffer that a read then fills in one call. Stops the program when `n`
+/// is below 0.
+pub fn zeroed_bytes(n : i32) -> Vec<u8> {
+  if n < 0 {
+    panic("zeroed_bytes: a length below 0");
+  }
+  return unsafe { Vec<u8>::zeroed(n) };
+}
