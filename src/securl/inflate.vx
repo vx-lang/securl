@@ -5,12 +5,15 @@
 // A decoder takes the body in pieces as it arrives and gives the bytes that it could decode.
 // Each block header and each symbol of the compressed data is decoded whole or not at all: when
 // a piece ends inside one, the decoder goes back to its start and waits for the next piece. The
-// Huffman decoding follows zlib's `puff.c`, the simple and careful decoder of Mark Adler.
+// Huffman decoding follows zlib's `puff.c`, the simple and careful decoder of Mark Adler, with a
+// table for the codes of up to FAST_BITS bits, as zlib's `inflate_fast` has, which decodes each
+// of them in one step.
 import core::option;
 import core::result;
 import std::vec;
 import sys::text;
 import securl::bytes;
+import securl::prefix;
 
 // How a decoder unwraps its data.
 const WRAP_GZIP : i32 = 1;
@@ -37,10 +40,13 @@ const FAILED : i32 = -2;
 const WINDOW_SIZE : i32 = 32768;
 
 /// A canonical Huffman code: how many codes each length from 0 to 15 has, and the symbols in
-/// the order of their codes.
+/// the order of their codes. `fast`, by the next FAST_BITS bits of the input, gives
+/// `symbol * 32 + length` for a code of up to FAST_BITS bits, or 0 for a longer one. It is empty
+/// for a code that has no symbols or too many.
 struct Huffman {
   counts : Vec<i32>,
   symbols : Vec<i32>,
+  fast : Vec<i32>,
 }
 
 /// A decoder of one content coding.
@@ -58,9 +64,9 @@ struct Inflate {
   lencode : Huffman,
   distcode : Huffman,
   stored_left : i32,
-  // The last 32 KiB of output, for the distances of the DEFLATE data.
+  // The last 32 KiB of the output of the pieces before this one, the oldest first, for the
+  // distances of the DEFLATE data. The output of this piece is in the output itself.
   window : Vec<u8>,
-  wpos : i32,
   total : i64,
   // The check of the wrapper: CRC-32 for gzip, Adler-32 for zlib.
   crc : u64,
@@ -81,7 +87,8 @@ struct Inflate {
 fn empty_huffman() -> Huffman {
   return Huffman {
     counts : Vec<i32>::new(),
-    symbols : Vec<i32>::new()
+    symbols : Vec<i32>::new(),
+    fast : Vec<i32>::new()
   };
 }
 
@@ -108,12 +115,6 @@ fn make_crc_table() -> Vec<u64> {
 
 /// A decoder for `gzip` (WRAP_GZIP), `deflate` (WRAP_ZLIB) or raw DEFLATE (WRAP_RAW).
 pub fn new_inflate(wrap : i32) -> Inflate {
-  let mut window = Vec<u8>::with_capacity(WINDOW_SIZE);
-  let mut i = 0;
-  while i < WINDOW_SIZE {
-    window.push(0u8);
-    i = i + 1;
-  }
   let mut wstate = W_HEADER;
   if wrap == WRAP_RAW {
     wstate = W_DATA;
@@ -129,8 +130,7 @@ pub fn new_inflate(wrap : i32) -> Inflate {
     lencode : empty_huffman(),
     distcode : empty_huffman(),
     stored_left : 0,
-    window : window,
-    wpos : 0,
+    window : Vec<u8>::new(),
     total : 0i64,
     crc : 4294967295u64,
     adler_a : 1u64,
@@ -158,7 +158,6 @@ pub fn idle_inflate() -> Inflate {
     distcode : empty_huffman(),
     stored_left : 0,
     window : Vec<u8>::new(),
-    wpos : 0,
     total : 0i64,
     crc : 0u64,
     adler_a : 1u64,
@@ -255,6 +254,7 @@ fn build_huffman(lengths : &Vec<i32>, out : &mut Huffman) -> i32 {
     }
     symbol = symbol + 1;
   }
+  out.fast = fast_table(&counts, &symbols);
   out.counts = counts;
   out.symbols = symbols;
   return left;
@@ -297,28 +297,53 @@ impl Inflate {
     return FAILED;
   }
 
-  /// `n` bits, the first one in the lowest place, or NEED_MORE.
+  /// How many bits of input are left.
+  fn bits_left(self : &Inflate) -> i32 {
+    return (self.input.len() - self.pos) * 8 - self.bit;
+  }
+
+  /// The next `n` bits (at most 24), the first one in the lowest place, without using them.
+  /// The input must have them.
+  fn peek(self : &Inflate, n : i32) -> i32 {
+    return peek_bits(&self.input, self.pos, self.bit, n);
+  }
+
+  /// Use `n` bits of the input.
+  fn skip(self : &mut Inflate, n : i32) -> void {
+    let total = self.bit + n;
+    self.pos = self.pos + (total >> 3);
+    self.bit = total & 7;
+  }
+
+  /// `n` bits (at most 16), the first one in the lowest place, or NEED_MORE.
   fn bits(self : &mut Inflate, n : i32) -> i32 {
-    let mut value = 0;
-    let mut i = 0;
-    while i < n {
-      if self.pos >= self.input.len() {
-        return NEED_MORE;
-      }
-      let b = ((self.input.get(self.pos) as i32) / (1 << self.bit)) % 2;
-      value = value + b * (1 << i);
-      self.bit = self.bit + 1;
-      if self.bit == 8 {
-        self.bit = 0;
-        self.pos = self.pos + 1;
-      }
-      i = i + 1;
+    if n == 0 {
+      return 0;
     }
+    if self.bits_left() < n {
+      return NEED_MORE;
+    }
+    let value = self.peek(n);
+    self.skip(n);
     return value;
   }
 
   /// The next symbol of the code `h`, or NEED_MORE, or -3 for a code that `h` does not have.
   fn decode(self : &mut Inflate, which : i32) -> i32 {
+    if self.bits_left() >= FAST_BITS {
+      let next = self.peek(FAST_BITS);
+      let mut entry = 0;
+      if which == 0 && self.lencode.fast.len() > 0 {
+        entry = self.lencode.fast.get(next);
+      }
+      if which != 0 && self.distcode.fast.len() > 0 {
+        entry = self.distcode.fast.get(next);
+      }
+      if entry > 0 {
+        self.skip(entry & 31);
+        return entry >> 5;
+      }
+    }
     let mut code = 0;
     let mut first = 0;
     let mut index = 0;
@@ -352,9 +377,21 @@ impl Inflate {
   /// Add one byte of output.
   fn emit(self : &mut Inflate, out : &mut Vec<u8>, b : u8) -> void {
     out.push(b);
-    self.window.set(self.wpos, b);
-    self.wpos = (self.wpos + 1) % WINDOW_SIZE;
     self.total = self.total + 1i64;
+  }
+
+  /// Keep the last WINDOW_SIZE bytes of the output, of which `out` from `from` on is new.
+  fn remember(self : &mut Inflate, out : &Vec<u8>, from : i32) -> void {
+    let fresh = out.len() - from;
+    if fresh >= WINDOW_SIZE {
+      self.window = range_of(out, out.len() - WINDOW_SIZE, out.len());
+      return;
+    }
+    let keep = WINDOW_SIZE - fresh;
+    if self.window.len() > keep {
+      self.window = rest_from(&self.window, self.window.len() - keep);
+    }
+    append_range(&mut self.window, out, from, out.len());
   }
 
   /// The header of the next block. ST_STORED, ST_CODES or NEED_MORE or FAILED.
@@ -565,13 +602,20 @@ impl Inflate {
       if (dist as i64) > self.total {
         return self.fail("invalid distance too far back");
       }
+      // The bytes `dist` back are in the output, or before it in the window.
       let mut k = 0;
       while k < len {
-        let from = (self.wpos - dist + WINDOW_SIZE) % WINDOW_SIZE;
-        let b = self.window.get(from);
-        self.emit(out, b);
+        let o = out.len();
+        let mut b = 0u8;
+        if dist <= o {
+          b = out.get(o - dist);
+        } else {
+          b = self.window.get(self.window.len() - (dist - o));
+        }
+        out.push(b);
         k = k + 1;
       }
+      self.total = self.total + (len as i64);
     }
   }
 
@@ -598,12 +642,14 @@ impl Inflate {
         continue;
       }
       if self.state == ST_STORED {
-        while self.stored_left > 0 && self.pos < self.input.len() {
-          let b = self.input.get(self.pos);
-          self.emit(out, b);
-          self.pos = self.pos + 1;
-          self.stored_left = self.stored_left - 1;
+        let mut n = self.input.len() - self.pos;
+        if n > self.stored_left {
+          n = self.stored_left;
         }
+        append_range(out, &self.input, self.pos, self.pos + n);
+        self.pos = self.pos + n;
+        self.stored_left = self.stored_left - n;
+        self.total = self.total + (n as i64);
         if self.stored_left > 0 {
           return NEED_MORE;
         }
@@ -623,20 +669,24 @@ impl Inflate {
   }
 
   /// Update the check of the wrapper with the new output `bytes`.
-  fn check_output(self : &mut Inflate, bytes : &Vec<u8>) -> void {
+  fn check_output(self : &mut Inflate, bytes : &Vec<u8>, from : i32) -> void {
     if self.wrap == WRAP_GZIP {
       let mut c = self.crc;
-      for b in bytes.iter() {
-        c = self.crc_table.get(((c ^ (*b as u64)) % 256u64) as i32) ^ (c / 256u64);
+      let mut i = from;
+      while i < bytes.len() {
+        c = self.crc_table.get(((c ^ (bytes.get(i) as u64)) & 255u64) as i32) ^ (c >> 8);
+        i = i + 1;
       }
       self.crc = c;
     }
     if self.wrap == WRAP_ZLIB {
       let mut a = self.adler_a;
       let mut b2 = self.adler_b;
-      for b in bytes.iter() {
-        a = (a + (*b as u64)) % 65521u64;
+      let mut i = from;
+      while i < bytes.len() {
+        a = (a + (bytes.get(i) as u64)) % 65521u64;
         b2 = (b2 + a) % 65521u64;
+        i = i + 1;
       }
       self.adler_a = a;
       self.adler_b = b2;
@@ -802,8 +852,8 @@ impl Inflate {
         let next = self.deflate_data(&mut out);
         if out.len() > before {
           self.can_fall_back = false;
-          let fresh = rest_from(&out, before);
-          self.check_output(&fresh);
+          self.check_output(&out, before);
+          self.remember(&out, before);
         }
         if next != ST_DONE {
           return self.result_of(next, out);

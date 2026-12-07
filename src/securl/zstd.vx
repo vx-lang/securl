@@ -912,6 +912,8 @@ impl Zstd {
   /// Decode the block `block`, which is the whole content of a compressed block, into `out`.
   /// False when it is bad, with the reason in `error`.
   fn compressed_block(self : &mut Zstd, block : &Vec<u8>, out : &mut Vec<u8>) -> bool {
+    // The output of the block goes to the history, and to `out` in one copy at its end.
+    let start = self.hist.len();
     let end = block.len();
     // The literals section.
     if end < 1 {
@@ -1137,10 +1139,8 @@ impl Zstd {
               return self.bad_block();
             }
             let lit_end = lit_pos + (lit_len as i32);
-            while lit_pos < lit_end {
-              self.emit(out, lits.get(lit_pos));
-              lit_pos = lit_pos + 1;
-            }
+            append_range(&mut self.hist, &lits, lit_pos, lit_end);
+            lit_pos = lit_end;
             self.frame_out = self.frame_out + lit_len;
             // The offset, maybe one of the three last ones.
             let offset = self.offset_of(offset_value, lit_len);
@@ -1149,12 +1149,19 @@ impl Zstd {
               return self.bad_block();
             }
             let back = offset as i32;
-            let mut k = 0;
             let n = match_len as i32;
-            while k < n {
-              let b = self.hist.get(self.hist.len() - back);
-              self.emit(out, b);
-              k = k + 1;
+            if back >= n && n >= 32 {
+              // No overlap: one copy.
+              let from = self.hist.len() - back;
+              let piece = range_of(&self.hist, from, from + n);
+              append(&mut self.hist, &piece);
+            } else {
+              let mut k = 0;
+              while k < n {
+                let b = self.hist.get(self.hist.len() - back);
+                self.hist.push(b);
+                k = k + 1;
+              }
             }
             self.frame_out = self.frame_out + match_len;
             i = i + 1;
@@ -1178,11 +1185,9 @@ impl Zstd {
     if block_out > self.block_max {
       return self.bad_block();
     }
-    while lit_pos < lits.len() {
-      self.emit(out, lits.get(lit_pos));
-      lit_pos = lit_pos + 1;
-    }
+    append_range(&mut self.hist, &lits, lit_pos, lits.len());
     self.frame_out = self.frame_out + (rest as i64);
+    append_range(out, &self.hist, start, self.hist.len());
     return true;
   }
 
@@ -1326,12 +1331,8 @@ impl Zstd {
         }
         let before = out.len();
         if self.block_type == BLOCK_RAW {
-          let mut i = 0;
-          while i < need {
-            let b = self.input.get(self.pos + i);
-            self.emit(&mut out, b);
-            i = i + 1;
-          }
+          append_range(&mut out, &self.input, self.pos, self.pos + need);
+          append_range(&mut self.hist, &self.input, self.pos, self.pos + need);
           self.frame_out = self.frame_out + (need as i64);
         }
         if self.block_type == BLOCK_RLE {

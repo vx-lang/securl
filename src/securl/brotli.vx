@@ -17,6 +17,7 @@ import std::vec;
 import sys::text;
 import securl::brotli_tables;
 import securl::bytes;
+import securl::prefix;
 
 // Results of a unit besides a value: more input is needed, or the data is bad, with the exit
 // code 61 or 23 of libcurl.
@@ -55,6 +56,8 @@ struct PrefixCode {
   counts : Vec<i32>,
   symbols : Vec<i32>,
   single : i32,
+  // The table of `securl::prefix` for the codes of up to FAST_BITS bits, or empty.
+  fast : Vec<i32>,
 }
 
 /// Where the next bit is: byte `pos` of the input, bit `bit` of that byte.
@@ -123,7 +126,8 @@ fn empty_prefix_code() -> PrefixCode {
   return PrefixCode {
     counts : Vec<i32>::new(),
     symbols : Vec<i32>::new(),
-    single : -1
+    single : -1,
+    fast : Vec<i32>::new()
   };
 }
 
@@ -228,6 +232,15 @@ fn read_symbol(input : &Vec<u8>, b : &mut BitPos, h : &PrefixCode) -> i32 {
   if h.single >= 0 {
     return h.single;
   }
+  if h.fast.len() > 0 && (input.len() - b.pos) * 8 - b.bit >= FAST_BITS {
+    let entry = h.fast.get(peek_bits(input, b.pos, b.bit, FAST_BITS));
+    if entry > 0 {
+      let total = b.bit + (entry & 31);
+      b.pos = b.pos + (total >> 3);
+      b.bit = total & 7;
+      return entry >> 5;
+    }
+  }
   let mut code = 0;
   let mut first = 0;
   let mut index = 0;
@@ -312,6 +325,10 @@ fn build_code(lengths : &Vec<i32>, h : &mut PrefixCode) -> void {
       offsets.set(l, offsets.get(l) + 1);
     }
     s = s + 1;
+  }
+  h.fast = Vec<i32>::new();
+  if nonzero > 1 {
+    h.fast = fast_table(&counts, &symbols);
   }
   h.counts = counts;
   h.symbols = symbols;

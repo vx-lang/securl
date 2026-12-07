@@ -1,0 +1,74 @@
+// The lookup table of a canonical prefix (Huffman) code, for DEFLATE and brotli, whose codes
+// come with their first bit in the lowest place of the input. A code of up to FAST_BITS bits
+// decodes in one step, as with zlib's `inflate_fast`. A longer code, or one near the end of
+// the input, goes the slow way: one bit at a time, which the table gives the same result as.
+import std::vec;
+
+// The codes of up to this many bits are in the table.
+const FAST_BITS : i32 = 9;
+const FAST_SIZE : i32 = 512;
+
+/// The lowest `n` bits of `code` in the reverse order: the first bit of a prefix code is its
+/// highest, and the first bit of the input is the lowest.
+fn reverse_bits(code : i32, n : i32) -> i32 {
+  let mut out = 0;
+  let mut c = code;
+  let mut i = 0;
+  while i < n {
+    out = (out << 1) | (c & 1);
+    c = c >> 1;
+    i = i + 1;
+  }
+  return out;
+}
+
+/// The table of the canonical code with `counts` codes of each length (index 1 to 15) and the
+/// `symbols` in the order of their codes. By the next FAST_BITS bits of the input it gives
+/// `symbol * 32 + length` for a code of up to FAST_BITS bits, or 0 for a longer one.
+pub fn fast_table(counts : &Vec<i32>, symbols : &Vec<i32>) -> Vec<i32> {
+  let mut fast = Vec<i32>::with_capacity(FAST_SIZE);
+  let mut i = 0;
+  while i < FAST_SIZE {
+    fast.push(0);
+    i = i + 1;
+  }
+  // The codes of each length follow those of the length before.
+  let mut first = 0;
+  let mut index = 0;
+  let mut len = 1;
+  while len <= FAST_BITS && len < counts.len() {
+    let count = counts.get(len);
+    let mut k = 0;
+    // A code that is too full has codes past the last one of a length, which the slow way never
+    // finds, and its shorter codes come first, as the slow way finds them.
+    while k < count && index + k < symbols.len() && first + k < (1 << len) {
+      let entry = symbols.get(index + k) * 32 + len;
+      let mut at = reverse_bits(first + k, len);
+      while at < FAST_SIZE {
+        if fast.get(at) == 0 {
+          fast.set(at, entry);
+        }
+        at = at + (1 << len);
+      }
+      k = k + 1;
+    }
+    index = index + count;
+    first = (first + count) * 2;
+    len = len + 1;
+  }
+  return fast;
+}
+
+/// The next `n` bits (at most 24) of `input` from bit `bit` of byte `pos`, the first one in the
+/// lowest place, without using them. The input must have them.
+pub fn peek_bits(input : &Vec<u8>, pos : i32, bit : i32, n : i32) -> i32 {
+  let mut at = pos;
+  let mut value = (input.get(at) as i32) >> bit;
+  let mut got = 8 - bit;
+  while got < n {
+    at = at + 1;
+    value = value | ((input.get(at) as i32) << got);
+    got = got + 8;
+  }
+  return value & ((1 << n) - 1);
+}
