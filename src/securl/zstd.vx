@@ -1251,7 +1251,7 @@ impl Zstd {
       keep = BLOCK_MAX as i64;
     }
     if (self.hist.len() as i64) > keep * 2i64 + (BLOCK_MAX as i64) {
-      self.hist = rest_from(&self.hist, self.hist.len() - (keep as i32));
+      keep_last(&mut self.hist, keep as i32);
     }
   }
 

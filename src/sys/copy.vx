@@ -4,8 +4,17 @@
 // per byte. `extend_range` checks the range against the length of `src`, and then copies it with
 // `extend_from_raw`, which is one `memcpy`. `dst` and `src` cannot be the same `Vec`, as one is
 // borrowed `&mut` and the other `&`.
+//
+// A short copy goes 16 bytes at a time, as zstd's and zlib's copies do, because a call of
+// `memcpy` for a few bytes costs more than the copy. It first makes room for 16 bytes past the
+// end, writes whole chunks of 16 there, and then sets the length to the end of the copy. The
+// bytes past the length are only room: nothing reads them, and the next copy overwrites them.
 import core::ptr;
 import std::vec;
+
+// The bytes of one chunk, and the longest copy that goes in chunks: a longer one is one `memcpy`.
+const CHUNK : i32 = 16;
+const SHORT : i32 = 256;
 
 /// Add the bytes of `src` from `start` up to `end` to the end of `dst`. Stops the program when
 /// the range is not inside `src`.
@@ -13,33 +22,87 @@ pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) 
   if start < 0 || end < start || end > src.len() {
     panic("extend_range: the range is not inside the bytes");
   }
-  if end == start {
+  let n = end - start;
+  if n == 0 {
     return;
   }
   let p = add(src.as_mut_ptr() as *const u8, start as usize);
-  let _copied = unsafe { dst.extend_from_raw(p, end - start) };
+  // A chunk reads at most 15 bytes past `end`, so they must be in `src` too.
+  if n <= SHORT && end <= src.len() - CHUNK {
+    let len = dst.len();
+    dst.reserve(n + CHUNK);
+    let d = dst.as_mut_ptr();
+    let mut k = 0;
+    while k < n {
+      unsafe { copy_nonoverlapping(add(p, k as usize), add_mut(d, (len + k) as usize), 16usize); }
+      k = k + CHUNK;
+    }
+    unsafe { dst.set_len(len + n); }
+    return;
+  }
+  let _copied = unsafe { dst.extend_from_raw(p, n) };
 }
 
 /// Add `n` bytes to the end of `v`, the first of them from `from`, as the copy of LZ77 does: when
 /// the copy reaches the bytes that it adds, it goes on with them. Stops the program when `from`
-/// is not inside `v`. Room for all `n` comes first, so the buffer does not move during the copy,
-/// and each step copies at most the bytes from its start to the end of `v`, so a step never
-/// reads the bytes that it writes.
+/// is not inside `v`. Room for all `n` comes first, so the buffer does not move during the copy.
 pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
   if n < 0 || from < 0 || from >= v.len() {
     panic("extend_within: the copy does not start inside the bytes");
   }
-  v.reserve(n);
-  let mut at = from;
-  let mut left = n;
-  while left > 0 {
-    let mut step = v.len() - at;
-    if step > left {
-      step = left;
+  let len = v.len();
+  let back = len - from;
+  if back < CHUNK && n > SHORT {
+    // A long run with a short distance: each step copies all the bytes from `at` to the end,
+    // so the steps double, and a step never reads the bytes that it writes.
+    v.reserve(n);
+    let mut at = from;
+    let mut left = n;
+    while left > 0 {
+      let mut step = v.len() - at;
+      if step > left {
+        step = left;
+      }
+      let p = add(v.as_mut_ptr() as *const u8, at as usize);
+      let _copied = unsafe { v.extend_from_raw(p, step) };
+      at = at + step;
+      left = left - step;
     }
-    let p = add(v.as_mut_ptr() as *const u8, at as usize);
-    let _copied = unsafe { v.extend_from_raw(p, step) };
-    at = at + step;
-    left = left - step;
+    return;
   }
+  v.reserve(n + CHUNK);
+  let d = v.as_mut_ptr();
+  let s = d as *const u8;
+  let mut k = 0;
+  if back >= CHUNK {
+    // The chunk from `from + k` ends at or before `len + k`, where the chunk goes: it reads only
+    // bytes that are there, or that the chunks before wrote.
+    while k < n {
+      unsafe { copy_nonoverlapping(add(s, (from + k) as usize), add_mut(d, (len + k) as usize),
+        16usize); }
+      k = k + CHUNK;
+    }
+  } else {
+    while k < n {
+      unsafe { write(add_mut(d, (len + k) as usize), read(add(s, (from + k) as usize))); }
+      k = k + 1;
+    }
+  }
+  unsafe { v.set_len(len + n); }
+}
+
+/// Keep only the last `n` bytes of `v`, moved to its start, in the same buffer: a history that
+/// drops its old bytes keeps its room, and does not grow again. Stops the program when `v` has
+/// fewer than `n` bytes.
+pub fn keep_last(v : &mut Vec<u8>, n : i32) -> void {
+  if n < 0 || n > v.len() {
+    panic("keep_last: there are not that many bytes");
+  }
+  let from = v.len() - n;
+  if from == 0 {
+    return;
+  }
+  let d = v.as_mut_ptr();
+  unsafe { copy(add(d as *const u8, from as usize), d, n as usize); }
+  v.truncate(n);
 }

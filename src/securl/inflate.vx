@@ -391,13 +391,15 @@ impl Inflate {
   /// Keep the last WINDOW_SIZE bytes of the output, of which `out` from `from` on is new.
   fn remember(self : &mut Inflate, out : &Vec<u8>, from : i32) -> void {
     let fresh = out.len() - from;
+    // The window stays in its own buffer, with no allocation.
     if fresh >= WINDOW_SIZE {
-      self.window = range_of(out, out.len() - WINDOW_SIZE, out.len());
+      self.window.clear();
+      append_range(&mut self.window, out, out.len() - WINDOW_SIZE, out.len());
       return;
     }
     let keep = WINDOW_SIZE - fresh;
     if self.window.len() > keep {
-      self.window = rest_from(&self.window, self.window.len() - keep);
+      keep_last(&mut self.window, keep);
     }
     append_range(&mut self.window, out, from, out.len());
   }
