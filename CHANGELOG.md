@@ -24,6 +24,10 @@
   connection. 1000 requests, 50 at a time: 70 ms in the place of 105 (curl: 20) (#31).
 - **A request goes again up to 5 times,** as in libcurl, when its connection died in the pool
   or the server refused its stream, not once.
+- **`-Z` reuses its threads:** at most `--parallel-max` workers run the transfers, one after
+  another, where each transfer had a thread of its own, which costs more to start than a small
+  transfer takes. 1000 requests, 50 at a time: 91 ms in the place of 106 over HTTP/1.1 and 64
+  in the place of 72 over HTTP/2, in half the memory.
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good

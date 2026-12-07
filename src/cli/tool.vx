@@ -1947,7 +1947,10 @@ struct ParallelDone {
   index : i32,
   code : i32,
   stop : bool,
-  left : SessionLeft,
+  left : Option<SessionLeft>,
+  // The worker that ran it, which takes another one now. With `index` -1, the worker is ready
+  // for its first one: its mailbox is in the list of mailboxes.
+  worker : i32,
 }
 
 /// The host and port of the URL `text`, in lower case, or empty when it does not parse.
@@ -2073,45 +2076,134 @@ struct ParallelInput {
   done : Sender<ParallelDone>,
 }
 
-/// Put `input` on the list that the tasks of `--parallel` take their inputs from.
-fn put_input(inputs : &Mutex<Vec<ParallelInput>>, input : ParallelInput) -> void {
-  let mut g = inputs.lock();
-  g.get().push(input);
+/// The mailboxes of the workers of `--parallel`, by worker: each worker puts the end of its
+/// channel that sends here, and `run_jobs` takes it once the worker says that it is ready.
+struct Mailboxes {
+  slots : Vec<Option<Sender<Option<ParallelInput>>>>,
 }
 
-/// Take an input from the list. Each task takes one, and each one was put there before the
-/// task started, so the list is never empty then. Which one a task takes does not matter.
-fn take_input(inputs : &Mutex<Vec<ParallelInput>>) -> Option<ParallelInput> {
-  let mut g = inputs.lock();
-  return g.get().pop();
+fn post_mailbox(boxes : &Mutex<Mailboxes>, worker : i32, mailbox : Sender<Option<ParallelInput>>)
+-> void {
+  let mut g = boxes.lock();
+  let b = g.get();
+  while b.slots.len() <= worker {
+    b.slots.push(Option<Sender<Option<ParallelInput>>>::None());
+  }
+  let _set = b.slots.set(worker, Option<Sender<Option<ParallelInput>>>::Some(mailbox));
 }
 
-/// One transfer of `--parallel`, in a task of its own, with a console and a session of its
-/// own on what the run shares. Its input comes from `inputs`: the task copies only references
-/// at its `spawn`, as vxc at 6c2d5b1 makes the copy of some structs too small, and a moved
-/// `Receiver` arrives closed.
-fn parallel_task(network : &Network, files : &Files, tls : &TlsSettings, cfg : &Config,
+fn take_mailbox(boxes : &Mutex<Mailboxes>, worker : i32) -> Option<Sender<Option<ParallelInput>>> {
+  let mut g = boxes.lock();
+  let b = g.get();
+  let mut i = 0;
+  for slot in b.slots.iter_mut() {
+    if i == worker {
+      return slot.take();
+    }
+    i = i + 1;
+  }
+  return Option<Sender<Option<ParallelInput>>>::None();
+}
+
+/// The worker `worker` of `--parallel`: it runs the transfers that `run_jobs` sends to its
+/// mailbox, one after another, until it gets none. The workers start once for the run, as a
+/// thread costs more to start than a small transfer takes. Each one has a mailbox of its own,
+/// so that a transfer wakes only the worker that runs it. The worker makes its channel itself,
+/// as a task copies only references at its `spawn` (Vx #4633), and tells `run_jobs` on `ready`.
+fn parallel_worker(network : &Network, files : &Files, tls : &TlsSettings, cfg : &Config,
 headers : &Vec<Vec<u8>>, request_body : &Vec<u8>, query : &Vec<u8>, form_boundary : &Vec<u8>,
-forms : &Vec<FormPart>, inputs : &Mutex<Vec<ParallelInput>>) -> void {
-  match take_input(inputs) {
-    Option<ParallelInput>::Some(given) => {
-      let x = given;
-      let mut console = console_of(x.console_seed);
-      let mut session = session_of(x.session_seed);
-      let node = cfg.nodes.get_ref(x.job.node);
-      let no_stdin = Vec<u8>::new();
-      let step = run_url(network, files, &no_stdin, &mut console, tls, cfg, headers,
-        request_body, query, x.other_kind, form_boundary, forms, &mut session, x.first,
-        x.index == 0, node, &x.job.url, x.job.uploads, &x.job.upload_name, &x.job.out_glob);
-      let _sent = x.done.send(ParallelDone {
-        index : x.index,
-        code : step.code,
-        stop : step.stop,
-        left : session.leave()
+forms : &Vec<FormPart>, boxes : &Mutex<Mailboxes>, ready : &Mutex<Option<Sender<ParallelDone>>>,
+numbers : &Mutex<Numbers>) -> void {
+  let worker = next_number(numbers);
+  let (mailbox, inbox) = channel<Option<ParallelInput>>(2i64);
+  post_mailbox(boxes, worker, mailbox);
+  match ready_sender(ready) {
+    Option<Sender<ParallelDone>>::Some(done) => {
+      let _ready = done.send(ParallelDone {
+        index : -1,
+        code : 0,
+        stop : false,
+        left : Option<SessionLeft>::None(),
+        worker : worker
       });
     },
-    Option<ParallelInput>::None() => {}
+    Option<Sender<ParallelDone>>::None() => {
+      return;
+    }
   }
+  loop {
+    let got = inbox.recv();
+    match got {
+      Result<Option<ParallelInput>, RecvError>::Ok(item) => {
+        match item {
+          Option<ParallelInput>::Some(input) => {
+            parallel_transfer(network, files, tls, cfg, headers, request_body, query,
+              form_boundary, forms, input, worker);
+          },
+          Option<ParallelInput>::None() => {
+            return;
+          }
+        }
+      },
+      Result<Option<ParallelInput>, RecvError>::Err(_e) => {
+        return;
+      }
+    }
+  }
+}
+
+/// The next number for a worker.
+struct Numbers {
+  next : i32,
+}
+
+/// The number of a worker: each takes the next one, as a task copies only references at its
+/// `spawn`.
+fn next_number(numbers : &Mutex<Numbers>) -> i32 {
+  let mut g = numbers.lock();
+  let n = g.get();
+  let mine = n.next;
+  n.next = mine + 1;
+  return mine;
+}
+
+/// A copy of the sender in `ready`.
+fn ready_sender(ready : &Mutex<Option<Sender<ParallelDone>>>) -> Option<Sender<ParallelDone>> {
+  let mut g = ready.lock();
+  let slot = g.get();
+  let taken = slot.take();
+  match taken {
+    Option<Sender<ParallelDone>>::Some(s) => {
+      let copy = s.clone();
+      let _back = replace(slot, Option<Sender<ParallelDone>>::Some(s));
+      return Option<Sender<ParallelDone>>::Some(copy);
+    },
+    Option<Sender<ParallelDone>>::None() => {
+      return Option<Sender<ParallelDone>>::None();
+    }
+  }
+}
+
+/// One transfer of `--parallel`, with a console and a session of its own on what the run
+/// shares. It tells `run_jobs` how it ended.
+fn parallel_transfer(network : &Network, files : &Files, tls : &TlsSettings, cfg : &Config,
+headers : &Vec<Vec<u8>>, request_body : &Vec<u8>, query : &Vec<u8>, form_boundary : &Vec<u8>,
+forms : &Vec<FormPart>, input : ParallelInput, worker : i32) -> void {
+  let x = input;
+  let mut console = console_of(x.console_seed);
+  let mut session = session_of(x.session_seed);
+  let node = cfg.nodes.get_ref(x.job.node);
+  let no_stdin = Vec<u8>::new();
+  let step = run_url(network, files, &no_stdin, &mut console, tls, cfg, headers,
+    request_body, query, x.other_kind, form_boundary, forms, &mut session, x.first,
+    x.index == 0, node, &x.job.url, x.job.uploads, &x.job.upload_name, &x.job.out_glob);
+  let _sent = x.done.send(ParallelDone {
+    index : x.index,
+    code : step.code,
+    stop : step.stop,
+    left : Option<SessionLeft>::Some(session.leave()),
+    worker : worker
+  });
 }
 
 /// How many of the transfers that run go to `host`.
@@ -2170,8 +2262,23 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
     hosts.push(clone_bytes(&job.host));
     running.push(false);
   }
-  let (tx, rx) = channel<ParallelDone>(count as i64 + 1i64);
-  let inputs = Mutex<Vec<ParallelInput>>::new(Vec<ParallelInput>::new());
+  // The workers, at most one for each transfer that may run, their mailboxes once they are
+  // ready, and those that wait for a transfer.
+  let mut workers = cfg.parallel_max;
+  if count < workers {
+    workers = count;
+  }
+  let (tx, rx) = channel<ParallelDone>((count + workers) as i64 + 1i64);
+  let boxes = Mutex<Mailboxes>::new(Mailboxes {
+    slots : Vec<Option<Sender<Option<ParallelInput>>>>::new()
+  });
+  let ready = Mutex<Option<Sender<ParallelDone>>>::new(
+    Option<Sender<ParallelDone>>::Some(tx.clone()));
+  let numbers = Mutex<Numbers>::new(Numbers {
+    next : 0
+  });
+  let mut mailboxes = Vec<Option<Sender<Option<ParallelInput>>>>::new();
+  let mut idle = Vec<i32>::new();
   let mut started = Vec<bool>::new();
   let mut k = 0;
   while k < count {
@@ -2181,6 +2288,8 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
   let mut live = 0;
   let mut ended = 0;
   let mut exit_code = 0;
+  // The first job that did not start.
+  let mut first = 0;
   session.pool.set_max_idle(2 * cfg.parallel_max);
   // The jobs go into the tasks in their order. A job that waits for its host lets the ones
   // after it start, as libcurl's limit of connections by host does.
@@ -2190,9 +2299,21 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
     spawn {
       run_hub(hub_given, hub_pool)
     };
+    let mut w = 0;
+    while w < workers {
+      spawn {
+        parallel_worker(network, files, tls, cfg, headers, request_body, query, form_boundary,
+          forms, &boxes, &ready, &numbers)
+      };
+      mailboxes.push(Option<Sender<Option<ParallelInput>>>::None());
+      w = w + 1;
+    }
     while ended < count {
-      let mut i = 0;
-      while i < count && live < cfg.parallel_max {
+      while first < count && started.get(first) {
+        first = first + 1;
+      }
+      let mut i = first;
+      while i < count && live < cfg.parallel_max && idle.len() > 0 {
         if !started.get(i) && (cfg.parallel_host == 0
            || running_to(&hosts, &running, hosts.get_ref(i)) < cfg.parallel_host) {
           let _s = started.set(i, true);
@@ -2202,7 +2323,11 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
           let console_seed = console.seed(i, (i as i64) - 1i64);
           let session_seed = session.seed();
           let done = tx.clone();
-          put_input(&inputs, ParallelInput {
+          // An idle worker: the loop runs only while there is one. (A `match` on the
+          // `Option<i32>` of `pop` fails in vxc's code generator.)
+          let worker = idle.get(idle.len() - 1);
+          idle.truncate(idle.len() - 1);
+          give_job(&mut mailboxes, worker, ParallelInput {
             job : job,
             index : i,
             first : fail_first && i == 0,
@@ -2211,19 +2336,28 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
             session_seed : session_seed,
             done : done
           });
-          spawn {
-            parallel_task(network, files, tls, cfg, headers, request_body, query, form_boundary,
-              forms, &inputs)
-          };
         }
         i = i + 1;
       }
-      match rx.recv() {
+      let got = rx.recv();
+      match got {
         Result<ParallelDone, RecvError>::Ok(d) => {
+          if d.index < 0 {
+            // A worker is ready.
+            let _m = mailboxes.set(d.worker, take_mailbox(&boxes, d.worker));
+            idle.push(d.worker);
+            continue;
+          }
+          idle.push(d.worker);
           live = live - 1;
           ended = ended + 1;
           let _r = running.set(d.index, false);
-          session.absorb(d.left);
+          match d.left {
+            Option<SessionLeft>::Some(left) => {
+              session.absorb(left);
+            },
+            Option<SessionLeft>::None() => {}
+          }
           // libcurl writes the alt-svc cache of a transfer when it closes the transfer.
           save_alt_svc(files, &session.alt_svc);
           if d.code != 0 {
@@ -2239,9 +2373,64 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
         }
       }
     }
+    // Each worker ends: one that said it is ready, one whose mailbox waits in `boxes`, and one
+    // that comes later, which finds no sender in `ready`.
+    take_ready(&ready);
+    sweep_mailboxes(&boxes, &mut mailboxes);
+    loop {
+      match mailboxes.pop() {
+        Option<Option<Sender<Option<ParallelInput>>>>::Some(m) => {
+          match m {
+            Option<Sender<Option<ParallelInput>>>::Some(mailbox) => {
+              let _end = mailbox.send(Option<ParallelInput>::None());
+            },
+            Option<Sender<Option<ParallelInput>>>::None() => {}
+          }
+        },
+        Option<Option<Sender<Option<ParallelInput>>>>::None() => {
+          break;
+        }
+      }
+    }
     let _stop = hub_tx.send(mux_cmd(CMD_STOP, 0, 0i64, 0i64));
   };
   return exit_code;
+}
+
+/// Send the transfer `input` to the mailbox of `worker`.
+fn give_job(mailboxes : &mut Vec<Option<Sender<Option<ParallelInput>>>>, worker : i32,
+input : ParallelInput) -> void {
+  let mut i = 0;
+  for slot in mailboxes.iter_mut() {
+    if i == worker {
+      let taken = slot.take();
+      match taken {
+        Option<Sender<Option<ParallelInput>>>::Some(mailbox) => {
+          let _sent = mailbox.send(Option<ParallelInput>::Some(input));
+          let _back = replace(slot, Option<Sender<Option<ParallelInput>>>::Some(mailbox));
+        },
+        Option<Sender<Option<ParallelInput>>>::None() => {}
+      }
+      return;
+    }
+    i = i + 1;
+  }
+}
+
+/// Take the mailboxes that wait in `boxes` into `mailboxes`.
+fn sweep_mailboxes(boxes : &Mutex<Mailboxes>,
+mailboxes : &mut Vec<Option<Sender<Option<ParallelInput>>>>) -> void {
+  let mut g = boxes.lock();
+  let b = g.get();
+  for slot in b.slots.iter_mut() {
+    mailboxes.push(slot.take());
+  }
+}
+
+/// Take the sender out of `ready`, so that a worker that is not ready yet ends at once.
+fn take_ready(ready : &Mutex<Option<Sender<ParallelDone>>>) -> void {
+  let mut g = ready.lock();
+  let _gone = g.get().take();
 }
 
 /// A copy of the job `job`, for its task.

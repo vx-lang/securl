@@ -53,13 +53,13 @@ does not have).
 - **`-w`:** curl's variables, `%header{}`, `%output{}`, and `%{json}`. securl has no
   `%{certs}` or `%{num_certs}`, so `%{json}` gives them as for a transfer with no certificate.
 - **`--retry` and `-C`:** curl's retry rules and waits, and its resume checks.
-- **`-Z`:** the transfers run at the same time, each in a task of its own, with
-  `--parallel-max` and `--parallel-max-host`. They share the cookies, HSTS, TLS sessions and
-  the idle connections, and they multiplex on HTTP/2 connections, as curl does: a transfer
-  waits for the connection that another one opens, unless `--parallel-immediate`. A proxy,
-  HTTP/3, `-T` of a file, `--limit-rate`, `--speed-limit` and a trace keep a transfer on a
-  connection of its own. `--libcurl`, `--rate`, an upload from standard input, a trace file
-  and `--doh-url` make the transfers run one after another.
+- **`-Z`:** the transfers run at the same time, on at most `--parallel-max` workers, with
+  `--parallel-max-host`. They share the cookies, HSTS, TLS sessions and the idle connections,
+  and they multiplex on HTTP/2 connections, as curl does: a transfer waits for the connection
+  that another one opens, unless `--parallel-immediate`. A proxy, HTTP/3, `-T` of a file,
+  `--limit-rate`, `--speed-limit` and a trace keep a transfer on a connection of its own.
+  `--libcurl`, `--rate`, an upload from standard input, a trace file and `--doh-url` make the
+  transfers run one after another.
 - **`--ip-tos` and `--vlan-priority`:** curl sets them before the connect. Over TCP, securl
   sets them after it, because Vx's `std::net` connects in one call (Vx #4634). So the
   handshake goes without them, and only the connection that securl keeps can warn. Over

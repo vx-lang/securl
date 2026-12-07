@@ -26,11 +26,12 @@ Open:
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
 - [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed in the Vx that securl uses (59791f9): a channel end moved into a task in a loop could be the end of a later pass.
-- [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so `-Z` hands its tasks their inputs through a shared list, and `make task-blocks` checks each block.
+- [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so the tasks of `-Z` take only references: each worker makes its own mailbox, the task of the shared connections takes its receiver from a `Mutex`, and `make task-blocks` checks each block.
 - [#4634](https://github.com/vx-lang/Vx/issues/4634): `std::net` sets no socket option before the connect, so `--ip-tos` and `--vlan-priority` come after it, and there is no `--tcp-fastopen` or `--mptcp`.
 - [#4777](https://github.com/vx-lang/Vx/issues/4777): each unlock of a `std::sync::Mutex` wakes every waiting thread, so `-Z` with many transfers at once spends most of its time on the locks that they share.
 - [#4814](https://github.com/vx-lang/Vx/issues/4814): inside an `if`, vxc does not free the value of `&f()?`, an argument that unwraps a `Result`, so `tools/check-vx-leaks.sh` refuses the form.
 - Not filed yet: on Linux, `scripts/release/package.sh` leaves `lib/libvx_solver.so` naming the `libvx_std_core.so` of the build folder by its full path, so vxc on another machine cannot load its solver and fails with E8006. `tools/fix-vx-solver.sh` names the one beside it, and `tools/build-vx.sh` and CI run it.
+- Not filed yet: in `run_jobs` of `src/cli/tool.vx`, a `match` on the `Option<i32>` of `Vec<i32>::pop` fails the MLIR check ("'llvm.load' op operand #0 must be LLVM pointer type"), so the code reads the last value instead. A small program with the same `match` compiles.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
