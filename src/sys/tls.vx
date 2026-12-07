@@ -321,6 +321,9 @@ const SSL_DEFAULT_STREAM_MODE_NONE : u32 = 0u32;
 const SSL_INCOMING_STREAM_POLICY_ACCEPT : i32 = 1;
 const SSL_VALUE_CLASS_FEATURE_REQUEST : u32 = 1u32;
 const SSL_VALUE_QUIC_IDLE_TIMEOUT : u32 = 5u32;
+const SSL_VALUE_CLASS_GENERIC : u32 = 0u32;
+const SSL_VALUE_EVENT_HANDLING_MODE : u32 = 6u32;
+const SSL_VALUE_EVENT_HANDLING_MODE_EXPLICIT : u64 = 2u64;
 const SSL_STREAM_FLAG_UNI : u64 = 1u64;
 const SSL_STREAM_FLAG_NO_BLOCK : u64 = 2u64;
 const SSL_ACCEPT_STREAM_NO_BLOCK : u64 = 1u64;
@@ -3249,6 +3252,13 @@ impl NetStream {
       let r = unsafe { SSL_connect(ssl) };
       if r == 1 {
         let _named = check_peer_name(ssl, &identity)?;
+        // From now on, a read or a write on a stream does not handle the events of the
+        // connection, as in curl: `quic_wait` does it, once for each wait. Each read would
+        // else receive and send datagrams.
+        let _explicit = unsafe {
+          SSL_set_value_uint(ssl, SSL_VALUE_CLASS_GENERIC, SSL_VALUE_EVENT_HANDLING_MODE,
+            SSL_VALUE_EVENT_HANDLING_MODE_EXPLICIT)
+        };
         return Result<i32, TlsError>::Ok(0);
       }
       let e = unsafe { SSL_get_error(ssl, r) };
@@ -3446,12 +3456,17 @@ impl NetStream {
       code : 0i64,
       closed : false
     };
-    let mut buffer = unsafe { Vec<u8>::zeroed(max) };
+    // OpenSSL writes the bytes into the room of the buffer, and the length covers only them.
+    let mut buffer = Vec<u8>::with_capacity(max);
     let mut got = Vec<u64>::new();
     got.push(0u64);
     let r = unsafe { SSL_read_ex(s, buffer.as_mut_ptr(), max as u64, got.as_mut_ptr()) };
     if r == 1 {
-      buffer.truncate(got.get(0) as i32);
+      let n = got.get(0) as i32;
+      if n < 0 || n > max {
+        panic("quic_read: OpenSSL read more than it was given room for");
+      }
+      unsafe { buffer.set_len(n); }
       out.data = buffer;
       return out;
     }
