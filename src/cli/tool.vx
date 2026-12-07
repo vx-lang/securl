@@ -180,7 +180,8 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     trace_file : Option<File>::None(),
     trace_started : false,
     trace_time : false,
-    meter_slot : 0
+    meter_slot : 0,
+    meters : no_meters_yet()
   };
   let mut stdin = root.stdin;
   let args = words_of(&command_line);
@@ -1748,7 +1749,7 @@ fn shared_hsts_text(shared : &Arc<Mutex<Hsts>>) -> Vec<u8> {
 fn load_jar(shared : &Arc<Mutex<CookieJar>>, cfg : &Config, texts : &Vec<Vec<u8>>) -> void {
   let mut g = shared.get().lock();
   let jar = g.get();
-  jar.enabled = cfg.cookie_files.len() > 0 || cfg.has_cookie_jar;
+  jar.enabled = cookie_engine_on(cfg);
   for text in texts.iter() {
     load_cookie_text(jar, text, cfg.junk_session_cookies);
   }

@@ -69,6 +69,11 @@ impl Screen {
     }
   }
 
+  /// Whether one of the meters draws.
+  pub fn any_meter(self : &Screen) -> bool {
+    return self.progress.shown || self.bar.shown || self.meter.shown;
+  }
+
   /// The counts that the bar took, to the meter of `--parallel`, for the transfer in `slot`.
   pub fn meter_counts(self : &mut Screen, slot : i32) -> void {
     let text = self.meter.counts(slot, self.bar.dl_total, self.bar.dl_now, self.bar.ul_total,

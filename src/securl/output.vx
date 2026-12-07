@@ -4,6 +4,7 @@
 // file and gives the open `File` to `file_output`. It writes to standard output and standard
 // error only with the rights in a `Console`, which `main` makes from its `Root`.
 import core::mem;
+import core::sync::atomic;
 import core::option;
 import core::result;
 import std::fs;
@@ -71,6 +72,9 @@ struct Console {
   // The slot of the transfer in the meter of `--parallel`: 0, or one for each transfer that
   // runs at the same time as others.
   meter_slot : i32,
+  // Whether a meter of the screen draws. When none does, as with `-s`, the counts of a transfer
+  // go nowhere, and it takes no lock on the screen, which the transfers of `--parallel` share.
+  meters : Arc<AtomicBool>,
 }
 
 /// What a transfer of `--parallel` needs to make its own console in its task: the screen that
@@ -85,6 +89,12 @@ struct ConsoleSeed {
   trace_started : bool,
   trace_time : bool,
   meter_slot : i32,
+  meters : Arc<AtomicBool>,
+}
+
+/// The flag of `Console.meters` for a new screen, which has no meter.
+pub fn no_meters_yet() -> Arc<AtomicBool> {
+  return Arc<AtomicBool>::new(AtomicBool::new(false));
 }
 
 /// The console of a transfer of `--parallel`, in its task.
@@ -105,7 +115,8 @@ pub fn console_of(seed : ConsoleSeed) -> Console {
     trace_file : Option<File>::None(),
     trace_started : seed.trace_started,
     trace_time : seed.trace_time,
-    meter_slot : seed.meter_slot
+    meter_slot : seed.meter_slot,
+    meters : seed.meters
   };
 }
 
@@ -122,7 +133,8 @@ impl Console {
       trace_stdout : self.trace_stdout,
       trace_started : self.trace_started,
       trace_time : self.trace_time,
-      meter_slot : slot
+      meter_slot : slot,
+      meters : self.meters.clone()
     };
   }
 
@@ -609,16 +621,30 @@ impl Console {
     self.open_text(&m);
   }
 
+  /// Whether a meter draws, so that the counts of the transfer go to the screen.
+  fn drawing(self : &Console) -> bool {
+    return self.meters.get().load(AtomicOrdering::Relaxed);
+  }
+
+  /// After a change of the meters of `s`: whether one of them draws.
+  fn note_meters(self : &Console, s : &Screen) -> void {
+    self.meters.get().store(s.any_meter(), AtomicOrdering::Relaxed);
+  }
+
   /// Draw `bar` for the transfer that starts, in the place of the bar before.
   pub fn bar_start(self : &mut Console, bar : ProgressBar) -> void {
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.bar = bar;
+    self.note_meters(s);
   }
 
   /// The counts of the download for the progress bar and the meter: the length of the body, or
   /// -1, and the bytes so far.
   pub fn progress_download(self : &mut Console, total : i64, now : i64) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let line = s.progress.download(total, now);
@@ -630,6 +656,9 @@ impl Console {
 
   /// The counts of the upload, as `progress_download`.
   pub fn progress_upload(self : &mut Console, total : i64, now : i64) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let line = s.progress.upload(total, now);
@@ -644,23 +673,34 @@ impl Console {
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.progress = m;
+    self.note_meters(s);
   }
 
   /// The transfer of the URL ended: no meter until the next one starts.
   pub fn progress_end(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.progress = hidden_meter();
+    self.note_meters(s);
   }
 
   /// A request of the transfer starts: the first, a redirect, or one again with credentials.
   pub fn request_starts(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     g.get().progress.start_request();
   }
 
   /// The connection of the request is up, and the progress meter draws its first line.
   pub fn request_connected(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let line = s.progress.connect_done();
@@ -670,6 +710,9 @@ impl Console {
   /// The request ended. `complete` says that all of the response came, and `follows` that a
   /// redirect or the same request again follows it.
   pub fn request_ends(self : &mut Console, complete : bool, follows : bool) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let line = s.progress.request_done(complete, follows);
@@ -686,10 +729,14 @@ impl Console {
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.meter = meter;
+    self.note_meters(s);
   }
 
   /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
   pub fn meter_try(self : &mut Console, kept : i64) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.progress.start_try();
@@ -699,12 +746,18 @@ impl Console {
 
   /// The try failed, and the transfer goes again.
   pub fn meter_retry(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     g.get().meter.retry(self.meter_slot);
   }
 
   /// The transfer ended.
   pub fn meter_done(self : &mut Console) -> void {
+    if !self.drawing() {
+      return;
+    }
     let mut g = self.screen.get().lock();
     g.get().meter.done(self.meter_slot);
   }
@@ -715,6 +768,7 @@ impl Console {
     let s = g.get();
     let text = s.meter.finish();
     s.to_stderr_if_any(&text);
+    self.note_meters(s);
   }
 
   /// End the progress bar of the transfer.
@@ -723,6 +777,7 @@ impl Console {
     let s = g.get();
     let text = s.bar.finish();
     s.to_stderr_if_any(&text);
+    self.note_meters(s);
   }
 }
 

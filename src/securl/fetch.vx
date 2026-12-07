@@ -1853,7 +1853,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let cookie_path = path_of(&req_path);
   let secure_context = secure || (!proxy.used && (eq_lit_nocase(&cookie_host, "localhost")
     || eq_lit(&cookie_host, "127.0.0.1") || eq_lit(&cookie_host, "::1")));
-  let cookies = jar_header(&session.jar, &cookie_host, &cookie_path, secure_context);
+  let cookies = jar_header(&session.jar, cookie_engine_on(cfg), &cookie_host, &cookie_path,
+    secure_context);
   let sends_body_now = sends_body && !probe;
   let mut body_length = -1i64;
   if sends_body {
@@ -1992,8 +1993,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // libcurl's notes about the cookies and the HSTS header of a head come before their lines.
   let mut notes = head_notes_of(&head);
   // Skip each informational response, such as `100 Continue`. With `-i`, curl shows it.
-  let mut set_cookies = take_cookies(&session.jar, &head, &cookie_host, &cookie_path,
-    secure_context, 0, &mut notes);
+  let mut set_cookies = take_cookies(&session.jar, cookie_engine_on(cfg), &head, &cookie_host,
+    &cookie_path, secure_context, 0, &mut notes);
   take_hsts(&session.hsts, &head, u, secure, &mut notes);
   take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, c.is_quic(), &mut notes);
   // The bytes of the heads of this request, for libcurl's limit of all of them.
@@ -2011,8 +2012,8 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
     request_heads = request_heads + (head.raw.len() as i64);
     notes = head_notes_of(&head);
-    set_cookies = take_cookies(&session.jar, &head, &cookie_host, &cookie_path,
-      secure_context, set_cookies, &mut notes);
+    set_cookies = take_cookies(&session.jar, cookie_engine_on(cfg), &head, &cookie_host,
+      &cookie_path, secure_context, set_cookies, &mut notes);
     take_hsts(&session.hsts, &head, u, secure, &mut notes);
     take_alt_svc(&mut session.alt_svc, &head, u, secure, use_h2, c.is_quic(), &mut notes);
   }
@@ -2542,15 +2543,29 @@ fn path_of(target : &Vec<u8>) -> Vec<u8> {
 /// Each header goes as libcurl gives it to its cookie engine: from the first byte after the
 /// colon and its blanks, with its line end. libcurl's lines of `-v` about the cookies go to
 /// `notes`.
-/// The Cookie header of a request to `host` and `path` from the shared jar.
-fn jar_header(shared : &Arc<Mutex<CookieJar>>, host : &Vec<u8>, path : &Vec<u8>, secure : bool)
--> Vec<u8> {
+/// Whether the cookie engine runs for the transfers of `cfg`: when `-b` names a file or `-c` a
+/// jar. `main` turns the jar on for each group with it, and a transfer with the engine off
+/// takes no lock on the jar, which the transfers of `--parallel` share.
+pub fn cookie_engine_on(cfg : &Config) -> bool {
+  return cfg.cookie_files.len() > 0 || cfg.has_cookie_jar;
+}
+
+/// The Cookie header of a request to `host` and `path` from the shared jar, when the engine
+/// `runs`.
+fn jar_header(shared : &Arc<Mutex<CookieJar>>, runs : bool, host : &Vec<u8>, path : &Vec<u8>,
+secure : bool) -> Vec<u8> {
+  if !runs {
+    return Vec<u8>::new();
+  }
   let mut g = shared.get().lock();
   return cookie_header(g.get(), host, path, secure);
 }
 
-fn take_cookies(shared : &Arc<Mutex<CookieJar>>, head : &ResponseHead, host : &Vec<u8>,
-path : &Vec<u8>, secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
+fn take_cookies(shared : &Arc<Mutex<CookieJar>>, runs : bool, head : &ResponseHead,
+host : &Vec<u8>, path : &Vec<u8>, secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
+  if !runs {
+    return count;
+  }
   let mut g = shared.get().lock();
   return take_cookies_in(g.get(), head, host, path, secure, count, notes);
 }
@@ -2591,8 +2606,24 @@ secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
 /// `notes`.
 fn take_hsts(shared : &Arc<Mutex<Hsts>>, head : &ResponseHead, u : &Url, secure : bool,
 notes : &mut HeadNotes) -> void {
+  // Most heads have no such header, and take no lock on the cache.
+  if !secure || !has_sts_header(head) {
+    return;
+  }
   let mut g = shared.get().lock();
   take_hsts_in(g.get(), head, u, secure, notes);
+}
+
+fn has_sts_header(head : &ResponseHead) -> bool {
+  let lines = head_lines(&head.raw);
+  let mut at = 1;
+  while at < lines.len() {
+    if starts_lit_nocase(lines.get_ref(at), "Strict-Transport-Security:") {
+      return true;
+    }
+    at = at + 1;
+  }
+  return false;
 }
 
 fn take_hsts_in(hsts : &mut Hsts, head : &ResponseHead, u : &Url, secure : bool,
@@ -2812,6 +2843,9 @@ fn limit_encodings(head : &mut ResponseHead) -> void {
 /// libcurl's `hsts_upgrade`. A port that the URL gives stays.
 fn hsts_upgrade(console : &mut Console, cfg : &Config, shared : &Arc<Mutex<Hsts>>, u : Url)
 -> Url {
+  if !eq_lit(&u.scheme, "http") {
+    return u;
+  }
   let mut g = shared.get().lock();
   return hsts_upgrade_in(console, cfg, g.get(), u);
 }
