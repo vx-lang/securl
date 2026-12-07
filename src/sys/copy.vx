@@ -83,9 +83,18 @@ pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
       k = k + CHUNK;
     }
   } else {
-    while k < n {
-      unsafe { write(add_mut(d, (len + k) as usize), read(add(s, (from + k) as usize))); }
-      k = k + 1;
+    // The same with chunks of 8 from 8 or more back, and else one byte at a time.
+    if back >= 8 {
+      while k < n {
+        unsafe { copy_nonoverlapping(add(s, (from + k) as usize), add_mut(d, (len + k) as usize),
+          8usize); }
+        k = k + 8;
+      }
+    } else {
+      while k < n {
+        unsafe { write(add_mut(d, (len + k) as usize), read(add(s, (from + k) as usize))); }
+        k = k + 1;
+      }
     }
   }
   unsafe { v.set_len(len + n); }
@@ -105,4 +114,20 @@ pub fn keep_last(v : &mut Vec<u8>, n : i32) -> void {
   let d = v.as_mut_ptr();
   unsafe { copy(add(d as *const u8, from as usize), d, n as usize); }
   v.truncate(n);
+}
+
+/// The 8 bytes of `v` from `at` on, as a number with the first byte lowest. One check of the
+/// range for all 8, which the compiler then reads in one load. Stops the program when they are
+/// not all in `v`.
+pub fn le64_at(v : &Vec<u8>, at : i32) -> u64 {
+  if at < 0 || at > v.len() - 8 {
+    panic("le64_at: the 8 bytes are not all there");
+  }
+  let p = add(v.as_mut_ptr() as *const u8, at as usize);
+  return unsafe {
+    (read(p) as u64) | ((read(add(p, 1usize)) as u64) << 8u64)
+      | ((read(add(p, 2usize)) as u64) << 16u64) | ((read(add(p, 3usize)) as u64) << 24u64)
+      | ((read(add(p, 4usize)) as u64) << 32u64) | ((read(add(p, 5usize)) as u64) << 40u64)
+      | ((read(add(p, 6usize)) as u64) << 48u64) | ((read(add(p, 7usize)) as u64) << 56u64)
+  };
 }

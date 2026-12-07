@@ -3,6 +3,7 @@
 // decodes in one step, as with zlib's `inflate_fast`. A longer code, or one near the end of
 // the input, goes the slow way: one bit at a time, which the table gives the same result as.
 import std::vec;
+import sys::copy;
 
 // The codes of up to this many bits are in the table.
 const FAST_BITS : i32 = 9;
@@ -62,6 +63,10 @@ pub fn fast_table(counts : &Vec<i32>, symbols : &Vec<i32>) -> Vec<i32> {
 /// The next `n` bits (at most 24) of `input` from bit `bit` of byte `pos`, the first one in the
 /// lowest place, without using them. The input must have them.
 pub fn peek_bits(input : &Vec<u8>, pos : i32, bit : i32, n : i32) -> i32 {
+  // With 8 bytes there, one load has them all.
+  if pos <= input.len() - 8 {
+    return ((le64_at(input, pos) >> (bit as u64)) & ((1u64 << (n as u64)) - 1u64)) as i32;
+  }
   let mut at = pos;
   let mut value = (input.get(at) as i32) >> bit;
   let mut got = 8 - bit;

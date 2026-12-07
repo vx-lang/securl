@@ -305,16 +305,18 @@ fn back_read(src : &Vec<u8>, r : &mut BackBits, n : i32) -> i64 {
       // The 8 bytes that end at the byte of the last bit, or fewer at the start of the stream.
       let end_byte = ((hi + 7i64) >> 3i64) as i32;
       let mut first_byte = end_byte - 8;
-      if first_byte < 0 {
+      if first_byte >= 0 {
+        r.win = le64_at(src, r.start + first_byte);
+      } else {
         first_byte = 0;
+        let mut v : u64 = 0u64;
+        let mut k = end_byte - 1;
+        while k >= first_byte {
+          v = (v << 8u64) | (src.get(r.start + k) as u64);
+          k = k - 1;
+        }
+        r.win = v;
       }
-      let mut v : u64 = 0u64;
-      let mut k = end_byte - 1;
-      while k >= first_byte {
-        v = (v << 8u64) | (src.get(r.start + k) as u64);
-        k = k - 1;
-      }
-      r.win = v;
       r.win_lo = (first_byte as i64) * 8i64;
     }
     let mask = (1u64 << (n as u64)) - 1u64;

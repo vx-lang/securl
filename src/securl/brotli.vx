@@ -224,6 +224,13 @@ fn read_bits(input : &Vec<u8>, b : &mut BitPos, n : i32) -> i32 {
   if have < (n as i64) {
     return BR_NEED_MORE;
   }
+  if n <= 24 {
+    let bits = peek_bits(input, b.pos, b.bit, n);
+    let total = b.bit + n;
+    b.pos = b.pos + (total >> 3);
+    b.bit = total & 7;
+    return bits;
+  }
   let mut value = 0;
   let mut got = 0;
   while got < n {
@@ -1422,7 +1429,7 @@ impl Brotli {
     let out = rest_from(&self.hist, from);
     let keep = self.window + 16i64;
     if (self.hist.len() as i64) > keep * 2i64 + 65536i64 {
-      self.hist = rest_from(&self.hist, self.hist.len() - (keep as i32));
+      keep_last(&mut self.hist, keep as i32);
     }
     return Result<Vec<u8>, i32>::Ok(out);
   }

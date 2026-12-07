@@ -101,6 +101,15 @@ fn main() -> i32 {
   check_within(&src, 19, 1);
   check_within(&src, 10, 400);
   check_within(&src, 4, 17);
+  // Eight bytes in one load, the first lowest, and a history cut in its own buffer.
+  assert(le64_at(&src, 1) == 578437695752307201u64 && le64_at(&src, 92) == 7161393424017284444u64,
+    "le64_at");
+  let mut h = clone_bytes(&src);
+  keep_last(&mut h, 30);
+  assert(h.len() == 30 && h.get(0) == 70u8 && h.get(29) == 99u8, "keep_last");
+  keep_last(&mut h, 30);
+  keep_last(&mut h, 0);
+  assert(h.len() == 0, "keep_last of all and of none");
   match to_string(&lit("127.0.0.1:80")) {
     Option<String>::Some(s) => {
       assert(s.len() == 12, "the String has 12 bytes");
