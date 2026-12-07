@@ -24,7 +24,7 @@ jobs:
         run: |
           wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
           sudo bash /tmp/llvm.sh 22
-          sudo apt-get install -y -qq z3 llvm-22 mlir-22-tools libclang-rt-22-dev
+          sudo apt-get install -y -qq z3 llvm-22 mlir-22-tools libclang-rt-22-dev patchelf
       - name: Restore Vx
         id: vx
         uses: actions/cache/restore@v4
@@ -40,6 +40,9 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           RUSTUP_TOOLCHAIN=$RUST_VERSION tools/build-vx.sh "$VX_COMMIT" ~/vx
           df -h /
+      # A Vx from the cache: its solver library may name the build folder of another machine.
+      - name: The solver library of Vx
+        run: tools/fix-vx-solver.sh ~/vx
       # Saved now, so that a test that fails does not build Vx again on the next run.
       - name: Save Vx
         if: steps.vx.outputs.cache-hit != 'true'

@@ -8,6 +8,7 @@
 set -euo pipefail
 commit=$1
 dir=$2
+tools=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 git clone -q --filter=blob:none https://github.com/vx-lang/Vx "$work/vx"
 cd "$work/vx"
@@ -23,5 +24,6 @@ mkdir -p "$dir"
 cp -R "dist/vx-$commit-x86_64-unknown-linux-gnu/." "$dir"
 # What Vx's installer writes: where this machine has LLVM.
 printf 'VX_LLVM_BIN="%s"\n' "$(llvm-config-22 --bindir)" > "$dir/etc/llvm-env.sh"
+"$tools/fix-vx-solver.sh" "$dir"
 "$dir/bin/vxc" --version
 echo "The build is in $work; it can go."
