@@ -60,6 +60,21 @@ struct PrefixCode {
   fast : Vec<i32>,
 }
 
+/// The block type and count of one category, to go back to when a unit needs more input.
+struct BlockMark {
+  current : i32,
+  previous : i32,
+  count : i64,
+}
+
+fn mark_of(b : &Blocks) -> BlockMark {
+  return BlockMark {
+    current : b.current,
+    previous : b.previous,
+    count : b.count
+  };
+}
+
 /// Where the next bit is: byte `pos` of the input, bit `bit` of that byte.
 struct BitPos {
   pos : i32,
@@ -1107,11 +1122,19 @@ impl Brotli {
     }
     let back = distance as i32;
     let n = self.copy_len as i32;
-    let mut k = 0;
-    while k < n {
-      let b = self.hist.get(self.hist.len() - back);
-      self.emit(b);
-      k = k + 1;
+    if back >= n && n >= 16 {
+      // No overlap: one copy.
+      let from = self.hist.len() - back;
+      let piece = range_of(&self.hist, from, from + n);
+      append(&mut self.hist, &piece);
+      self.emitted(n);
+    } else {
+      let mut k = 0;
+      while k < n {
+        let b = self.hist.get(self.hist.len() - back);
+        self.emit(b);
+        k = k + 1;
+      }
     }
     self.left = self.left - self.copy_len;
     return 0;
@@ -1240,13 +1263,17 @@ impl Brotli {
           } else {
             if self.state == S_UNCOMPRESSED || self.state == S_METADATA {
               // Bytes as they are, or bytes to skip, as many as there are.
-              while self.left > 0i64 && self.br.pos < self.input.len() {
-                if self.state == S_UNCOMPRESSED {
-                  let b = self.input.get(self.br.pos);
-                  self.emit(b);
-                }
-                self.br.pos = self.br.pos + 1;
-                self.left = self.left - 1i64;
+              let mut n = self.input.len() - self.br.pos;
+              if (n as i64) > self.left {
+                n = self.left as i32;
+              }
+              if n > 0 && self.state == S_UNCOMPRESSED {
+                append_range(&mut self.hist, &self.input, self.br.pos, self.br.pos + n);
+                self.emitted(n);
+              }
+              if n > 0 {
+                self.br.pos = self.br.pos + n;
+                self.left = self.left - (n as i64);
               }
               if self.left > 0i64 {
                 // The bytes so far are used: no going back.
@@ -1354,42 +1381,48 @@ impl Brotli {
   }
 
   /// The block state of category `which` (0 literals, 1 commands, 2 distances), to go back to.
-  fn saved_blocks(self : &Brotli, which : i32) -> Vec<i64> {
-    let mut v = Vec<i64>::new();
+  fn saved_blocks(self : &Brotli, which : i32) -> BlockMark {
     if which == 0 {
-      v.push(self.lit.current as i64);
-      v.push(self.lit.previous as i64);
-      v.push(self.lit.count);
+      return mark_of(&self.lit);
     }
     if which == 1 {
-      v.push(self.cmd.current as i64);
-      v.push(self.cmd.previous as i64);
-      v.push(self.cmd.count);
+      return mark_of(&self.cmd);
     }
-    if which == 2 {
-      v.push(self.dst.current as i64);
-      v.push(self.dst.previous as i64);
-      v.push(self.dst.count);
-    }
-    return v;
+    return mark_of(&self.dst);
   }
 
-  fn restore_blocks(self : &mut Brotli, which : i32, v : &Vec<i64>) -> void {
+  fn restore_blocks(self : &mut Brotli, which : i32, m : &BlockMark) -> void {
     if which == 0 {
-      self.lit.current = v.get(0) as i32;
-      self.lit.previous = v.get(1) as i32;
-      self.lit.count = v.get(2);
+      self.lit.current = m.current;
+      self.lit.previous = m.previous;
+      self.lit.count = m.count;
     }
     if which == 1 {
-      self.cmd.current = v.get(0) as i32;
-      self.cmd.previous = v.get(1) as i32;
-      self.cmd.count = v.get(2);
+      self.cmd.current = m.current;
+      self.cmd.previous = m.previous;
+      self.cmd.count = m.count;
     }
     if which == 2 {
-      self.dst.current = v.get(0) as i32;
-      self.dst.previous = v.get(1) as i32;
-      self.dst.count = v.get(2);
+      self.dst.current = m.current;
+      self.dst.previous = m.previous;
+      self.dst.count = m.count;
     }
+  }
+
+  /// After `n` bytes went to the end of the history in one copy: the count, and the last two
+  /// bytes, which `emit` keeps for the context of the literals.
+  fn emitted(self : &mut Brotli, n : i32) -> void {
+    if n <= 0 {
+      return;
+    }
+    self.total = self.total + (n as i64);
+    let h = self.hist.len();
+    if n >= 2 {
+      self.p2 = self.hist.get(h - 2) as i32;
+    } else {
+      self.p2 = self.p1;
+    }
+    self.p1 = self.hist.get(h - 1) as i32;
   }
 
   /// The output since `from`, and the history cut to what a copy can still reach.
