@@ -14,6 +14,7 @@ import core::num;
 import core::option;
 import core::result;
 import std::vec;
+import sys::copy;
 import sys::text;
 import securl::brotli_tables;
 import securl::bytes;
@@ -1122,19 +1123,10 @@ impl Brotli {
     }
     let back = distance as i32;
     let n = self.copy_len as i32;
-    if back >= n && n >= 16 {
-      // No overlap: one copy.
+    if n > 0 {
       let from = self.hist.len() - back;
-      let piece = range_of(&self.hist, from, from + n);
-      append(&mut self.hist, &piece);
+      extend_within(&mut self.hist, from, n);
       self.emitted(n);
-    } else {
-      let mut k = 0;
-      while k < n {
-        let b = self.hist.get(self.hist.len() - back);
-        self.emit(b);
-        k = k + 1;
-      }
     }
     self.left = self.left - self.copy_len;
     return 0;

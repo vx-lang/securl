@@ -19,3 +19,27 @@ pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) 
   let p = add(src.as_mut_ptr() as *const u8, start as usize);
   let _copied = unsafe { dst.extend_from_raw(p, end - start) };
 }
+
+/// Add `n` bytes to the end of `v`, the first of them from `from`, as the copy of LZ77 does: when
+/// the copy reaches the bytes that it adds, it goes on with them. Stops the program when `from`
+/// is not inside `v`. Room for all `n` comes first, so the buffer does not move during the copy,
+/// and each step copies at most the bytes from its start to the end of `v`, so a step never
+/// reads the bytes that it writes.
+pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
+  if n < 0 || from < 0 || from >= v.len() {
+    panic("extend_within: the copy does not start inside the bytes");
+  }
+  v.reserve(n);
+  let mut at = from;
+  let mut left = n;
+  while left > 0 {
+    let mut step = v.len() - at;
+    if step > left {
+      step = left;
+    }
+    let p = add(v.as_mut_ptr() as *const u8, at as usize);
+    let _copied = unsafe { v.extend_from_raw(p, step) };
+    at = at + step;
+    left = left - step;
+  }
+}

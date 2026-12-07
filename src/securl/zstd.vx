@@ -11,6 +11,7 @@ import core::num;
 import core::option;
 import core::result;
 import std::vec;
+import sys::copy;
 import sys::text;
 import securl::bytes;
 
@@ -78,6 +79,10 @@ struct HufTable {
 struct BackBits {
   start : i32,
   offset : i64,
+  // Up to 64 bits of the stream from bit `win_lo`, which is at the start of a byte, so that most
+  // reads take their bits from it. `win_lo` is -1 before the first read.
+  win : u64,
+  win_lo : i64,
 }
 
 /// XXH64 with seed 0, fed in pieces.
@@ -282,7 +287,9 @@ fn back_bits(src : &Vec<u8>, start : i32, end : i32) -> Option<BackBits> {
   let padding = 8 - high_bit(last);
   return Option<BackBits>::Some(BackBits {
     start : start,
-    offset : ((end - start) as i64) * 8i64 - (padding as i64)
+    offset : ((end - start) as i64) * 8i64 - (padding as i64),
+    win : 0u64,
+    win_lo : -1i64
   });
 }
 
@@ -293,7 +300,25 @@ fn back_read(src : &Vec<u8>, r : &mut BackBits, n : i32) -> i64 {
   }
   r.offset = r.offset - (n as i64);
   if r.offset >= 0i64 {
-    return le_bits(src, r.start, src.len(), r.offset, n);
+    let hi = r.offset + (n as i64);
+    if r.win_lo < 0i64 || r.offset < r.win_lo || hi > r.win_lo + 64i64 {
+      // The 8 bytes that end at the byte of the last bit, or fewer at the start of the stream.
+      let end_byte = ((hi + 7i64) >> 3i64) as i32;
+      let mut first_byte = end_byte - 8;
+      if first_byte < 0 {
+        first_byte = 0;
+      }
+      let mut v : u64 = 0u64;
+      let mut k = end_byte - 1;
+      while k >= first_byte {
+        v = (v << 8u64) | (src.get(r.start + k) as u64);
+        k = k - 1;
+      }
+      r.win = v;
+      r.win_lo = (first_byte as i64) * 8i64;
+    }
+    let mask = (1u64 << (n as u64)) - 1u64;
+    return ((r.win >> ((r.offset - r.win_lo) as u64)) & mask) as i64;
   }
   // Fewer bits are left than asked for: the missing low bits are 0.
   let have = (n as i64) + r.offset;
@@ -1150,18 +1175,9 @@ impl Zstd {
             }
             let back = offset as i32;
             let n = match_len as i32;
-            if back >= n && n >= 32 {
-              // No overlap: one copy.
+            if n > 0 {
               let from = self.hist.len() - back;
-              let piece = range_of(&self.hist, from, from + n);
-              append(&mut self.hist, &piece);
-            } else {
-              let mut k = 0;
-              while k < n {
-                let b = self.hist.get(self.hist.len() - back);
-                self.hist.push(b);
-                k = k + 1;
-              }
+              extend_within(&mut self.hist, from, n);
             }
             self.frame_out = self.frame_out + match_len;
             i = i + 1;

@@ -1,5 +1,6 @@
 // Checks the byte-list helpers of securl::bytes.
 import std::vec;
+import sys::copy;
 import sys::text;
 import securl::bytes;
 
@@ -51,6 +52,19 @@ fn main() -> i32 {
   let part = range_of(&big, 777, 99999);
   assert(part.len() == 99222 && part.get(0) == (777 % 251) as u8
     && part.get(99221) == (99998 % 251) as u8, "a long range");
+  // Copies within one list, as LZ77 makes them: apart, and over the bytes that they add.
+  let mut lz = lit("abc");
+  extend_within(&mut lz, 0, 3);
+  assert(eq_lit(&lz, "abcabc"), "a copy of 3 from 3 back");
+  extend_within(&mut lz, 5, 4);
+  assert(eq_lit(&lz, "abcabccccc"), "a copy of 4 from 1 back");
+  extend_within(&mut lz, 7, 7);
+  assert(eq_lit(&lz, "abcabcccccccccccc"), "a copy of 7 from 3 back");
+  let mut ab = lit("xab");
+  extend_within(&mut ab, 1, 5);
+  assert(eq_lit(&ab, "xabababa"), "a copy of 5 from 2 back");
+  extend_within(&mut ab, 0, 0);
+  assert(ab.len() == 8, "a copy of nothing");
   match to_string(&lit("127.0.0.1:80")) {
     Option<String>::Some(s) => {
       assert(s.len() == 12, "the String has 12 bytes");

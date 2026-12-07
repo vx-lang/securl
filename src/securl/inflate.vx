@@ -11,6 +11,7 @@
 import core::option;
 import core::result;
 import std::vec;
+import sys::copy;
 import sys::text;
 import securl::bytes;
 import securl::prefix;
@@ -609,18 +610,16 @@ impl Inflate {
       if (dist as i64) > self.total {
         return self.fail("invalid distance too far back");
       }
-      // The bytes `dist` back are in the output, or before it in the window.
+      // The bytes `dist` back are in the output, or first some before it in the window.
       let mut k = 0;
-      while k < len {
-        let o = out.len();
-        let mut b = 0u8;
-        if dist <= o {
-          b = out.get(o - dist);
-        } else {
-          b = self.window.get(self.window.len() - (dist - o));
-        }
+      while k < len && dist > out.len() {
+        let b = self.window.get(self.window.len() - (dist - out.len()));
         out.push(b);
         k = k + 1;
+      }
+      if k < len {
+        let from = out.len() - dist;
+        extend_within(out, from, len - k);
       }
       self.total = self.total + (len as i64);
     }
