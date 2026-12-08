@@ -1000,33 +1000,34 @@ fn next_base(e : u64) -> i32 {
 
 /// The offset of a sequence from its offset value, with `reps` then updated: a value above 3 is
 /// a new offset, and 1 to 3 pick one of the last three, one further when the sequence has no
-/// literals, where the 4th is the last one less 1.
+/// literals, where the 4th is the last one less 1. Each step is a choice of a value, with no
+/// branch, as the picks follow no pattern that the processor could guess.
 fn seq_offset(reps : &mut Reps, offset_value : i64, lit_len : i64) -> i64 {
-  if offset_value > 3i64 {
-    let offset = offset_value - 3i64;
-    reps.r2 = reps.r1;
-    reps.r1 = reps.r0;
-    reps.r0 = offset;
-    return offset;
-  }
+  // 0 to 3 for a pick, 3 or more for a new offset.
   let mut idx = offset_value - 1i64;
   if lit_len == 0i64 {
     idx = idx + 1i64;
   }
-  if idx == 0i64 {
-    return reps.r0;
-  }
   let mut offset = reps.r0 - 1i64;
+  if idx == 0i64 {
+    offset = reps.r0;
+  }
   if idx == 1i64 {
     offset = reps.r1;
   }
   if idx == 2i64 {
     offset = reps.r2;
   }
+  if offset_value > 3i64 {
+    offset = offset_value - 3i64;
+  }
+  // The pick of the last one keeps the three as they are; the others move them down.
   if idx > 1i64 {
     reps.r2 = reps.r1;
   }
-  reps.r1 = reps.r0;
+  if idx != 0i64 {
+    reps.r1 = reps.r0;
+  }
   reps.r0 = offset;
   return offset;
 }

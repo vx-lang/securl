@@ -129,11 +129,12 @@ pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32, to
     out = out + ll;
     let m = add(base as *const u8, (out - off) as usize);
     if off >= (CHUNK as u64) {
-      // Most matches: two chunks, whatever the length, as most are not longer, and then the rest
-      // in chunks. The room of `v` takes the 31 bytes past the end.
-      chunks(m, d, 32usize);
-      if ml > 32u64 {
-        chunks(add(m, 32usize), add_mut(d, 32usize), (ml - 32u64) as usize);
+      // Most matches: four chunks, whatever the length, as most are not longer, so that the
+      // processor need not guess which, and then the rest in chunks. The room of `v` takes the
+      // 63 bytes past the end, and the chunks past the match read bytes of `v` before them.
+      chunks(m, d, 64usize);
+      if ml > 64u64 {
+        chunks(add(m, 64usize), add_mut(d, 64usize), (ml - 64u64) as usize);
       }
     } else {
       lz_copy(d, m, off as i32, ml as i32);
