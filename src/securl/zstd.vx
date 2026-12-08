@@ -1087,7 +1087,7 @@ impl Zstd {
 
   /// Decode the block `block`, which is the whole content of a compressed block, into `out`.
   /// False when it is bad, with the reason in `error`.
-  fn compressed_block(self : &mut Zstd, block : &Vec<u8>, out : &mut Vec<u8>) -> bool {
+  fn compressed_block(self : &mut Zstd, block : &mut Vec<u8>, out : &mut Vec<u8>) -> bool {
     // The output of the block goes to the history, and to `out` in one copy at its end.
     let start = self.hist.len();
     let end = block.len();
@@ -1323,7 +1323,11 @@ impl Zstd {
   /// The tables and the sequences are local variables during the loop, and go back at the end, so
   /// that the compiler knows that the writes of the loop do not change the tables. Each state
   /// is masked to below TABLE_SIZE, so the reads of the tables need one comparison each.
-  fn decode_seqs(self : &mut Zstd, block : &Vec<u8>, p : i32, end : i32, nb_seq : i32) -> bool {
+  fn decode_seqs(self : &mut Zstd, block : &mut Vec<u8>, p : i32, end : i32, nb_seq : i32)
+  -> bool {
+    // The block too, so that its length and its bytes stay in registers.
+    let mut b = Vec<u8>::new();
+    swap(&mut b, block);
     let ll = replace(&mut self.ll.seq, Vec<u64>::new());
     let ml = replace(&mut self.ml.seq, Vec<u64>::new());
     let of = replace(&mut self.of.seq, Vec<u64>::new());
@@ -1337,12 +1341,12 @@ impl Zstd {
     if ll.len() < TABLE_SIZE || ml.len() < TABLE_SIZE || of.len() < TABLE_SIZE {
       count = 0;
     }
-    match back_bits(block, p, end) {
+    match back_bits(&b, p, end) {
       Option<BackBits>::Some(r0) => {
         let mut r = r0;
-        let mut ll_state = back_read(block, &mut r, self.ll.log) as i32;
-        let mut of_state = back_read(block, &mut r, self.of.log) as i32;
-        let mut ml_state = back_read(block, &mut r, self.ml.log) as i32;
+        let mut ll_state = back_read(&b, &mut r, self.ll.log) as i32;
+        let mut of_state = back_read(&b, &mut r, self.of.log) as i32;
+        let mut ml_state = back_read(&b, &mut r, self.ml.log) as i32;
         // The bits of the stream that are left, in a local variable that the compiler keeps in
         // a register: the reads near the start of the stream make a reader of their own.
         let mut off = r.offset;
@@ -1367,7 +1371,7 @@ impl Zstd {
             // there before `used` goes over 21, and 42 after, so `w` is loaded again once at
             // most, and `used` stays below 64.
             let mut top = ((off + 7i64) >> 3i64) as i32;
-            let mut w = le64_at(block, p + top - 8);
+            let mut w = le64_at(&b, p + top - 8);
             let mut used = ((top as i64) * 8i64 - off) as u64;
             offset_value = code_base(of_e) + take(w, used, extra_bits(of_e));
             used = used + extra_bits(of_e);
@@ -1376,7 +1380,7 @@ impl Zstd {
             if used > 21u64 {
               let left = (top as i64) * 8i64 - (used as i64);
               top = ((left + 7i64) >> 3i64) as i32;
-              w = le64_at(block, p + top - 8);
+              w = le64_at(&b, p + top - 8);
               used = ((top as i64) * 8i64 - left) as u64;
             }
             lit_len = code_base(ll_e) + take(w, used, extra_bits(ll_e));
@@ -1399,16 +1403,16 @@ impl Zstd {
               win : 0u64,
               win_lo : -1i64
             };
-            offset_value = code_base(of_e) + back_read(block, &mut r, extra_bits(of_e) as i32);
-            match_len = code_base(ml_e) + back_read(block, &mut r, extra_bits(ml_e) as i32);
-            lit_len = code_base(ll_e) + back_read(block, &mut r, extra_bits(ll_e) as i32);
+            offset_value = code_base(of_e) + back_read(&b, &mut r, extra_bits(of_e) as i32);
+            match_len = code_base(ml_e) + back_read(&b, &mut r, extra_bits(ml_e) as i32);
+            lit_len = code_base(ll_e) + back_read(&b, &mut r, extra_bits(ll_e) as i32);
             if i != count - 1 {
               ll_state = next_base(ll_e)
-                + (back_read(block, &mut r, state_bits(ll_e) as i32) as i32);
+                + (back_read(&b, &mut r, state_bits(ll_e) as i32) as i32);
               ml_state = next_base(ml_e)
-                + (back_read(block, &mut r, state_bits(ml_e) as i32) as i32);
+                + (back_read(&b, &mut r, state_bits(ml_e) as i32) as i32);
               of_state = next_base(of_e)
-                + (back_read(block, &mut r, state_bits(of_e) as i32) as i32);
+                + (back_read(&b, &mut r, state_bits(of_e) as i32) as i32);
             }
             off = r.offset;
           }
@@ -1463,6 +1467,7 @@ impl Zstd {
     self.ml.seq = ml;
     self.of.seq = of;
     self.seqs = seqs;
+    swap(&mut b, block);
     return result;
   }
 
@@ -1588,8 +1593,8 @@ impl Zstd {
           self.frame_out = self.frame_out + (self.block_size as i64);
         }
         if self.block_type == BLOCK_COMPRESSED {
-          let block = range_of(&self.input, self.pos, self.pos + need);
-          if !self.compressed_block(&block, &mut out) {
+          let mut block = range_of(&self.input, self.pos, self.pos + need);
+          if !self.compressed_block(&mut block, &mut out) {
             return Result<Vec<u8>, i32>::Err(-2);
           }
         }
