@@ -132,6 +132,8 @@ struct Brotli {
   p1 : i32,
   p2 : i32,
   lookup : Vec<u8>,
+  // For each command symbol, its lengths (`command_table`).
+  commands : Vec<u64>,
   dictionary : Vec<u8>,
   // Some input came, so the end of the body must also be the end of the stream.
   started : bool,
@@ -202,6 +204,7 @@ pub fn idle_brotli() -> Brotli {
     p1 : 0,
     p2 : 0,
     lookup : Vec<u8>::new(),
+    commands : Vec<u64>::new(),
     dictionary : Vec<u8>::new(),
     started : false,
     error_code : 0
@@ -212,11 +215,44 @@ pub fn idle_brotli() -> Brotli {
 pub fn new_brotli() -> Brotli {
   let mut b = idle_brotli();
   b.lookup = context_lookup();
+  b.commands = command_table();
   return b;
+}
+
+/// For each of the 704 command symbols (RFC 7932, section 5), in one number: the base of its
+/// insert length (bits 0 to 23) and the extra bits of it (24 to 31), and the base of its copy
+/// length (32 to 55) and the extra bits of it (56 to 63).
+fn command_table() -> Vec<u64> {
+  let insert_codes = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16];
+  let copy_codes = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16];
+  let mut table = Vec<u64>::with_capacity(704);
+  let mut sym = 0;
+  while sym < 704 {
+    let cell = sym >> 6;
+    let ic = insert_codes[cell] + ((sym >> 3) & 7);
+    let cc = copy_codes[cell] + (sym & 7);
+    table.push((insert_base(ic) as u64) | ((insert_bits(ic) as u64) << 24u64)
+      | ((copy_base(cc) as u64) << 32u64) | ((copy_bits(cc) as u64) << 56u64));
+    sym = sym + 1;
+  }
+  return table;
 }
 
 /// `n` bits (at most 24), the first one in the lowest place, or BR_NEED_MORE.
 fn read_bits(input : &Vec<u8>, b : &mut BitPos, n : i32) -> i32 {
+  // Most reads: 8 bytes are there, and one load has the bits.
+  if n <= 24 && b.pos <= input.len() - 8 {
+    let bits = ((le64_at(input, b.pos) >> (b.bit as u64)) & ((1u64 << (n as u64)) - 1u64)) as i32;
+    let total = b.bit + n;
+    b.pos = b.pos + (total >> 3);
+    b.bit = total & 7;
+    return bits;
+  }
+  return read_bits_near_end(input, b, n);
+}
+
+/// `read_bits` near the end of the input, or for more than 24 bits.
+fn read_bits_near_end(input : &Vec<u8>, b : &mut BitPos, n : i32) -> i32 {
   if n == 0 {
     return 0;
   }
@@ -252,6 +288,23 @@ fn read_bits(input : &Vec<u8>, b : &mut BitPos, n : i32) -> i32 {
 
 /// The next symbol of the code `h`, or BR_NEED_MORE, or BR_BAD for a code it does not have.
 fn read_symbol(input : &Vec<u8>, b : &mut BitPos, h : &PrefixCode) -> i32 {
+  // Most symbols: the table has the code, and 8 bytes of input are there.
+  if h.fast.len() == FAST_SIZE && b.pos <= input.len() - 8 {
+    let entry = h.fast.get(((le64_at(input, b.pos) >> (b.bit as u64))
+      & ((FAST_SIZE - 1) as u64)) as i32);
+    if entry > 0 {
+      let total = b.bit + (entry & 31);
+      b.pos = b.pos + (total >> 3);
+      b.bit = total & 7;
+      return entry >> 5;
+    }
+  }
+  return read_symbol_slow(input, b, h);
+}
+
+/// `read_symbol` for a code of one symbol, a code longer than FAST_BITS bits, or near the end of
+/// the input.
+fn read_symbol_slow(input : &Vec<u8>, b : &mut BitPos, h : &PrefixCode) -> i32 {
   if h.single >= 0 {
     return h.single;
   }
@@ -418,6 +471,7 @@ fn read_code(input : &Vec<u8>, b : &mut BitPos, size : i32, h : &mut PrefixCode)
     if nsym == 1 {
       h.counts = Vec<i32>::new();
       h.symbols = Vec<i32>::new();
+      h.fast = Vec<i32>::new();
       h.single = syms.get(0);
       return 0;
     }
@@ -1029,22 +1083,18 @@ impl Brotli {
     if sym < 0 {
       return sym;
     }
-    let cell = sym >> 6;
-    let insert_codes = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16];
-    let copy_codes = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16];
-    let ic = insert_codes[cell] + ((sym >> 3) & 7);
-    let cc = copy_codes[cell] + (sym & 7);
-    let ie = read_bits(&self.input, &mut self.br, insert_bits(ic));
+    let e = self.commands.get(sym);
+    let ie = read_bits(&self.input, &mut self.br, ((e >> 24u64) & 255u64) as i32);
     if ie < 0 {
       return BR_NEED_MORE;
     }
-    let ce = read_bits(&self.input, &mut self.br, copy_bits(cc));
+    let ce = read_bits(&self.input, &mut self.br, (e >> 56u64) as i32);
     if ce < 0 {
       return BR_NEED_MORE;
     }
     self.cmd.count = self.cmd.count - 1i64;
-    self.insert_left = insert_base(ic) + (ie as i64);
-    self.copy_len = copy_base(cc) + (ce as i64);
+    self.insert_left = ((e & 16777215u64) as i64) + (ie as i64);
+    self.copy_len = (((e >> 32u64) & 16777215u64) as i64) + (ce as i64);
     self.implicit_distance = sym < 128;
     return 0;
   }

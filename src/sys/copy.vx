@@ -30,13 +30,8 @@ pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) 
   // A chunk reads at most 15 bytes past `end`, so they must be in `src` too.
   if n <= SHORT && end <= src.len() - CHUNK {
     let len = dst.len();
-    dst.reserve(n + CHUNK);
-    let d = dst.as_mut_ptr();
-    let mut k = 0;
-    while k < n {
-      unsafe { copy_nonoverlapping(add(p, k as usize), add_mut(d, (len + k) as usize), 16usize); }
-      k = k + CHUNK;
-    }
+    make_room(dst, n + CHUNK);
+    chunks(p, add_mut(dst.as_mut_ptr(), len as usize), n as usize);
     unsafe { dst.set_len(len + n); }
     return;
   }
@@ -47,57 +42,133 @@ pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) 
 /// the copy reaches the bytes that it adds, it goes on with them. Stops the program when `from`
 /// is not inside `v`. Room for all `n` comes first, so the buffer does not move during the copy.
 pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
-  if n < 0 || from < 0 || from >= v.len() {
+  let len = v.len();
+  if n < 0 || from < 0 || from >= len {
     panic("extend_within: the copy does not start inside the bytes");
   }
-  let len = v.len();
-  let back = len - from;
-  if back < CHUNK && n > SHORT {
-    // A long run with a short distance: each step copies all the bytes from `at` to the end,
-    // so the steps double, and a step never reads the bytes that it writes.
-    v.reserve(n);
-    let mut at = from;
-    let mut left = n;
-    while left > 0 {
-      let mut step = v.len() - at;
-      if step > left {
-        step = left;
-      }
-      let p = add(v.as_mut_ptr() as *const u8, at as usize);
-      let _copied = unsafe { v.extend_from_raw(p, step) };
-      at = at + step;
-      left = left - step;
+  // Most copies: up to 32 bytes from 16 or more back, with room. Two chunks, whatever `n` is.
+  if n <= 2 * CHUNK && len - from >= CHUNK && v.capacity() - len >= 2 * CHUNK {
+    let s = add(v.as_mut_ptr() as *const u8, from as usize);
+    let to = add_mut(v.as_mut_ptr(), len as usize);
+    unsafe {
+      copy_nonoverlapping(s, to, 16usize);
+      copy_nonoverlapping(add(s, 16usize), add_mut(to, 16usize), 16usize);
+      v.set_len(len + n);
     }
     return;
   }
-  v.reserve(n + CHUNK);
+  if (len as i64) + (n as i64) > 2147483647i64 - 2i64 * (CHUNK as i64) {
+    panic("extend_within: the bytes would be too many");
+  }
+  make_room(v, n + CHUNK);
   let d = v.as_mut_ptr();
-  let s = d as *const u8;
-  let mut k = 0;
-  if back >= CHUNK {
-    // The chunk from `from + k` ends at or before `len + k`, where the chunk goes: it reads only
-    // bytes that are there, or that the chunks before wrote.
-    while k < n {
-      unsafe { copy_nonoverlapping(add(s, (from + k) as usize), add_mut(d, (len + k) as usize),
-        16usize); }
-      k = k + CHUNK;
+  lz_copy(add_mut(d, len as usize), add(d as *const u8, from as usize), len - from, n);
+  unsafe { v.set_len(len + n); }
+}
+
+/// Run the sequences of LZ77 in `seqs`, as zstd decodes them: each is one number, with the length
+/// of its literals in bits 0 to 17, the length of its match in bits 18 to 35, and the offset of
+/// the match in bits 36 to 63. For each, add the next bytes of `lits`, then the bytes of the
+/// match. `total` is how many bytes they all add. Gives how many bytes of `lits` they used, or
+/// -1, with `v` as it was, when a sequence does not fit: its literals are not in `lits`, its
+/// offset reaches before the start of `v`, or the sequences add more than `total`.
+///
+/// Room for `total` comes first, and the length of `v` is set at the end. In between, the copies
+/// need no call and no check of the room.
+pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, total : i32) -> i32 {
+  let len0 = v.len();
+  if total < 0 || (len0 as i64) + (total as i64) > 2147483647i64 - 4i64 * (CHUNK as i64) {
+    return -1;
+  }
+  make_room(v, total + 4 * CHUNK);
+  let base = v.as_mut_ptr();
+  // `out` and `lit` count the bytes written and the literals used; `d` and `s` point at them.
+  let mut d = add_mut(base, len0 as usize);
+  let mut s = lits.as_mut_ptr() as *const u8;
+  let mut out = len0 as u64;
+  let mut lit = 0u64;
+  let nl = lits.len() as u64;
+  let limit = out + (total as u64);
+  let mut q = seqs.as_mut_ptr() as *const u64;
+  let mut left = seqs.len();
+  while left > 0 {
+    let e = unsafe { read(q) };
+    let ll = e & 262143u64;
+    let ml = (e >> 18u64) & 262143u64;
+    let off = e >> 36u64;
+    if ll > nl - lit || ll + ml > limit - out || off == 0u64 || off > out + ll {
+      return -1;
     }
-  } else {
-    // The same with chunks of 8 from 8 or more back, and else one byte at a time.
-    if back >= 8 {
-      while k < n {
-        unsafe { copy_nonoverlapping(add(s, (from + k) as usize), add_mut(d, (len + k) as usize),
-          8usize); }
-        k = k + 8;
-      }
+    if ll + 16u64 <= nl - lit && ll <= (SHORT as u64) {
+      // The chunks read at most 15 bytes past the literals, which are still in `lits`.
+      chunks(s, d, ll as usize);
     } else {
-      while k < n {
-        unsafe { write(add_mut(d, (len + k) as usize), read(add(s, (from + k) as usize))); }
-        k = k + 1;
-      }
+      unsafe { copy_nonoverlapping(s, d, ll as usize); }
+    }
+    s = add(s, ll as usize);
+    d = add_mut(d, ll as usize);
+    lit = lit + ll;
+    out = out + ll;
+    lz_copy(d, add(base as *const u8, (out - off) as usize), off as i32, ml as i32);
+    d = add_mut(d, ml as usize);
+    out = out + ml;
+    q = add(q, 1usize);
+    left = left - 1;
+  }
+  unsafe { v.set_len(out as i32); }
+  return lit as i32;
+}
+
+/// Copy chunks of 16 bytes from `s` to `d` until `n` bytes are there: at least one chunk, which
+/// writes up to 15 bytes past `n`. The caller makes sure that the chunks can be read and written,
+/// and that a chunk reads no byte that a later chunk writes.
+fn chunks(s : *const u8, d : *mut u8, n : usize) -> void {
+  let mut k = 0usize;
+  loop {
+    unsafe { copy_nonoverlapping(add(s, k), add_mut(d, k), 16usize); }
+    k = k + 16usize;
+    if k >= n {
+      break;
     }
   }
-  unsafe { v.set_len(len + n); }
+}
+
+/// Write `n` bytes at `d` from `from`, `back` bytes before it, as LZ77 does: when the copy reaches
+/// the bytes that it writes, it goes on with them. The caller makes sure that there is room for
+/// `n + CHUNK` bytes at `d`, and that the `back` bytes before it are there.
+///
+/// From 16 or more back, a chunk reads only bytes that are there, or that a chunk before wrote;
+/// from 8 or more, the same with chunks of 8. Closer, each step copies all the bytes from `from`
+/// up to where it writes, so the steps double, and none reads what it writes.
+fn lz_copy(d : *mut u8, from : *const u8, back : i32, n : i32) -> void {
+  if back >= CHUNK {
+    chunks(from, d, n as usize);
+    return;
+  }
+  if back >= 8 {
+    let mut k = 0usize;
+    while k < (n as usize) {
+      unsafe { copy_nonoverlapping(add(from, k), add_mut(d, k), 8usize); }
+      k = k + 8usize;
+    }
+    return;
+  }
+  let mut done = 0;
+  while done < n {
+    let mut step = back + done;
+    if step > n - done {
+      step = n - done;
+    }
+    unsafe { copy_nonoverlapping(from, add_mut(d, done as usize), step as usize); }
+    done = done + step;
+  }
+}
+
+/// Make room for `extra` more bytes in `v` when it has less.
+fn make_room(v : &mut Vec<u8>, extra : i32) -> void {
+  if v.capacity() - v.len() < extra {
+    v.reserve(extra);
+  }
 }
 
 /// Keep only the last `n` bytes of `v`, moved to its start, in the same buffer: a history that
@@ -121,7 +192,7 @@ pub fn keep_last(v : &mut Vec<u8>, n : i32) -> void {
 /// not all in `v`.
 pub fn le64_at(v : &Vec<u8>, at : i32) -> u64 {
   if at < 0 || at > v.len() - 8 {
-    panic("le64_at: the 8 bytes are not all there");
+    le64_out_of_range();
   }
   let p = add(v.as_mut_ptr() as *const u8, at as usize);
   return unsafe {
@@ -130,6 +201,11 @@ pub fn le64_at(v : &Vec<u8>, at : i32) -> u64 {
       | ((read(add(p, 4usize)) as u64) << 32u64) | ((read(add(p, 5usize)) as u64) << 40u64)
       | ((read(add(p, 6usize)) as u64) << 48u64) | ((read(add(p, 7usize)) as u64) << 56u64)
   };
+}
+
+/// The stop of `le64_at`, apart from it, so that the compiler puts the read where it is used.
+fn le64_out_of_range() -> void {
+  panic("le64_at: the 8 bytes are not all there");
 }
 
 /// `n` zero bytes, for a buffer that a read then fills in one call. Stops the program when `n`

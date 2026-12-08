@@ -47,6 +47,15 @@ const MODE_RLE : i32 = 1;
 const MODE_FSE : i32 = 2;
 const MODE_REPEAT : i32 = 3;
 
+// The codes of the sequences: literal lengths, match lengths and offsets.
+const KIND_LL : i32 = 0;
+const KIND_ML : i32 = 1;
+const KIND_OF : i32 = 2;
+
+// A sequence reads at most 89 bits: 31 + 16 + 16 for its values and 9 + 9 + 8 for the states.
+// While more than this many bits are left, its reads need no check of the stream's start.
+const SEQ_FAST_BITS : i64 = 128i64;
+
 // The primes of XXH64.
 const P1 : u64 = 11400714785074694791u64;
 const P2 : u64 = 14029467366897019727u64;
@@ -55,12 +64,14 @@ const P4 : u64 = 9650029242287828579u64;
 const P5 : u64 = 2870177450012600261u64;
 
 /// An FSE decoding table: for each state, its symbol, how many bits to read, and the base of
-/// the next state.
+/// the next state. For a code of the sequences, `seq` has all of a state in one number
+/// (`seq_entries`).
 struct FseTable {
   log : i32,
   symbols : Vec<i32>,
   bits : Vec<i32>,
   base : Vec<i32>,
+  seq : Vec<u64>,
   ready : bool,
 }
 
@@ -127,6 +138,8 @@ struct Zstd {
   ll_default : FseTable,
   of_default : FseTable,
   ml_default : FseTable,
+  // The sequences of a block, one number each (`decode_seqs`).
+  seqs : Vec<u64>,
   hash : Xxh64,
   // Some input came, so the end of the body must also be the end of a frame.
   started : bool,
@@ -139,6 +152,7 @@ fn empty_fse() -> FseTable {
     symbols : Vec<i32>::new(),
     bits : Vec<i32>::new(),
     base : Vec<i32>::new(),
+    seq : Vec<u64>::new(),
     ready : false
   };
 }
@@ -154,6 +168,9 @@ fn copy_fse(t : &FseTable) -> FseTable {
   }
   for b in t.base.iter() {
     out.base.push(*b);
+  }
+  for e in t.seq.iter() {
+    out.seq.push(*e);
   }
   out.ready = t.ready;
   return out;
@@ -206,6 +223,7 @@ pub fn idle_zstd() -> Zstd {
     ll_default : empty_fse(),
     of_default : empty_fse(),
     ml_default : empty_fse(),
+    seqs : Vec<u64>::new(),
     hash : new_xxh(),
     started : false,
     error : Vec<u8>::new()
@@ -297,7 +315,7 @@ fn back_bits(src : &Vec<u8>, start : i32, end : i32) -> Option<BackBits> {
 /// small, so that the compiler puts it in the loop of the sequences.
 fn back_read(src : &Vec<u8>, r : &mut BackBits, n : i32) -> i64 {
   let lo = r.offset - (n as i64);
-  if r.win_lo >= 0i64 && lo >= r.win_lo && r.offset <= r.win_lo + 64i64 {
+  if r.win_lo >= 0i64 && lo >= r.win_lo && r.offset < r.win_lo + 64i64 {
     r.offset = lo;
     let mask = (1u64 << (n as u64)) - 1u64;
     return ((r.win >> ((lo - r.win_lo) as u64)) & mask) as i64;
@@ -714,8 +732,8 @@ fn ml_bits(c : i32) -> i32 {
 
 /// Read the table of one code of the sequences at `src[at..end)`, in `mode`. Gives its size in
 /// bytes, or -1 when it is bad.
-fn read_seq_table(src : &Vec<u8>, at : i32, end : i32, mode : i32, max_code : i32, max_log : i32,
-t : &mut FseTable, default : &FseTable) -> i32 {
+fn read_seq_table(src : &Vec<u8>, at : i32, end : i32, mode : i32, kind : i32, max_code : i32,
+max_log : i32, t : &mut FseTable, default : &FseTable) -> i32 {
   if mode == MODE_PREDEFINED {
     let copy = copy_fse(default);
     t.log = copy.log;
@@ -723,6 +741,9 @@ t : &mut FseTable, default : &FseTable) -> i32 {
     t.bits = copy.bits;
     t.base = copy.base;
     t.ready = true;
+    if !seq_entries(t, kind) {
+      return -1;
+    }
     return 0;
   }
   if mode == MODE_RLE {
@@ -734,16 +755,92 @@ t : &mut FseTable, default : &FseTable) -> i32 {
       return -1;
     }
     rle_fse(symbol, t);
+    if !seq_entries(t, kind) {
+      return -1;
+    }
     return 1;
   }
   if mode == MODE_FSE {
-    return read_fse(src, at, end, max_log, max_code + 1, t);
+    let size = read_fse(src, at, end, max_log, max_code + 1, t);
+    if size >= 0 && !seq_entries(t, kind) {
+      return -1;
+    }
+    return size;
   }
   // MODE_REPEAT: the table of the previous block.
   if !t.ready {
     return -1;
   }
   return 0;
+}
+
+/// Fill `t.seq` for the codes of `kind`: for each state, the base of the value of its code (bits
+/// 0 to 31), the extra bits of that code (32 to 39), the bits of the next state (40 to 47), and
+/// the base of the next state (48 to 63). False when a symbol is not a code of `kind`, or a
+/// table has more bits than a code may have.
+fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
+  let mut seq = Vec<u64>::with_capacity(t.symbols.len());
+  let mut i = 0;
+  while i < t.symbols.len() {
+    let code = t.symbols.get(i);
+    let mut base = 0i64;
+    let mut extra = 0;
+    if code < 0 {
+      return false;
+    }
+    if kind == KIND_LL {
+      if code > LL_MAX_CODE {
+        return false;
+      }
+      base = ll_base(code);
+      extra = ll_bits(code);
+    } else if kind == KIND_ML {
+      if code > ML_MAX_CODE {
+        return false;
+      }
+      base = ml_base(code);
+      extra = ml_bits(code);
+    } else {
+      if code > OF_MAX_CODE {
+        return false;
+      }
+      base = 1i64 << (code as i64);
+      extra = code;
+    }
+    let nb = t.bits.get(i);
+    let next = t.base.get(i);
+    if nb < 0 || nb > LL_MAX_LOG || next < 0 || next > 65535 {
+      return false;
+    }
+    seq.push((base as u64) | ((extra as u64) << 32u64) | ((nb as u64) << 40u64)
+      | ((next as u64) << 48u64));
+    i = i + 1;
+  }
+  t.seq = seq;
+  return true;
+}
+
+/// The parts of an entry of `seq_entries`.
+fn code_base(e : u64) -> i64 {
+  return (e & 4294967295u64) as i64;
+}
+
+fn extra_bits(e : u64) -> u64 {
+  return (e >> 32u64) & 255u64;
+}
+
+fn state_bits(e : u64) -> u64 {
+  return (e >> 40u64) & 255u64;
+}
+
+fn next_base(e : u64) -> i32 {
+  return (e >> 48u64) as i32;
+}
+
+/// The `n` bits under the top `used` bits of `w`, for `used` up to 63 and `n` up to 32: no shift
+/// is by 64 or more.
+fn take(w : u64, used : u64, n : u64) -> i64 {
+  return (((w << used) >> 1u64) >> (63u64 - n)) as i64;
 }
 
 impl Xxh64 {
@@ -1121,84 +1218,35 @@ impl Zstd {
       if modes & 3 != 0 {
         return self.bad_block();
       }
-      let ll_size = read_seq_table(block, p, end, modes >> 6, LL_MAX_CODE, LL_MAX_LOG, &mut self.ll,
-        &self.ll_default);
+      let ll_size = read_seq_table(block, p, end, modes >> 6, KIND_LL, LL_MAX_CODE, LL_MAX_LOG,
+        &mut self.ll, &self.ll_default);
       if ll_size < 0 {
         return self.bad_block();
       }
       p = p + ll_size;
-      let of_size = read_seq_table(block, p, end, (modes >> 4) & 3, OF_MAX_CODE, OF_MAX_LOG,
-        &mut self.of, &self.of_default);
+      let of_size = read_seq_table(block, p, end, (modes >> 4) & 3, KIND_OF, OF_MAX_CODE,
+        OF_MAX_LOG, &mut self.of, &self.of_default);
       if of_size < 0 {
         return self.bad_block();
       }
       p = p + of_size;
-      let ml_size = read_seq_table(block, p, end, (modes >> 2) & 3, ML_MAX_CODE, ML_MAX_LOG,
-        &mut self.ml, &self.ml_default);
+      let ml_size = read_seq_table(block, p, end, (modes >> 2) & 3, KIND_ML, ML_MAX_CODE,
+        ML_MAX_LOG, &mut self.ml, &self.ml_default);
       if ml_size < 0 {
         return self.bad_block();
       }
       p = p + ml_size;
-      match back_bits(block, p, end) {
-        Option<BackBits>::Some(r0) => {
-          let mut r = r0;
-          let mut ll_state = back_read(block, &mut r, self.ll.log) as i32;
-          let mut of_state = back_read(block, &mut r, self.of.log) as i32;
-          let mut ml_state = back_read(block, &mut r, self.ml.log) as i32;
-          let mut i = 0;
-          while i < nb_seq {
-            let of_code = self.of.symbols.get(of_state);
-            let ll_code = self.ll.symbols.get(ll_state);
-            let ml_code = self.ml.symbols.get(ml_state);
-            if ll_code > LL_MAX_CODE || ml_code > ML_MAX_CODE || of_code > OF_MAX_CODE {
-              return self.bad_block();
-            }
-            let offset_value = (1i64 << (of_code as i64)) + back_read(block, &mut r, of_code);
-            let match_len = ml_base(ml_code) + back_read(block, &mut r, ml_bits(ml_code));
-            let lit_len = ll_base(ll_code) + back_read(block, &mut r, ll_bits(ll_code));
-            if i != nb_seq - 1 {
-              ll_state = self.ll.base.get(ll_state)
-                + (back_read(block, &mut r, self.ll.bits.get(ll_state)) as i32);
-              ml_state = self.ml.base.get(ml_state)
-                + (back_read(block, &mut r, self.ml.bits.get(ml_state)) as i32);
-              of_state = self.of.base.get(of_state)
-                + (back_read(block, &mut r, self.of.bits.get(of_state)) as i32);
-            }
-            // The literals of the sequence.
-            if (lit_pos as i64) + lit_len > (lits.len() as i64) {
-              return self.bad_block();
-            }
-            block_out = block_out + (lit_len as i32) + (match_len as i32);
-            if match_len > (BLOCK_MAX as i64) || block_out > self.block_max {
-              return self.bad_block();
-            }
-            let lit_end = lit_pos + (lit_len as i32);
-            append_range(&mut self.hist, &lits, lit_pos, lit_end);
-            lit_pos = lit_end;
-            self.frame_out = self.frame_out + lit_len;
-            // The offset, maybe one of the three last ones.
-            let offset = self.offset_of(offset_value, lit_len);
-            if offset <= 0i64 || offset > self.frame_out || offset > self.window
-               || offset > (self.hist.len() as i64) {
-              return self.bad_block();
-            }
-            let back = offset as i32;
-            let n = match_len as i32;
-            if n > 0 {
-              let from = self.hist.len() - back;
-              extend_within(&mut self.hist, from, n);
-            }
-            self.frame_out = self.frame_out + match_len;
-            i = i + 1;
-          }
-          if r.offset != 0i64 {
-            return self.bad_block();
-          }
-        },
-        Option<BackBits>::None() => {
-          return self.bad_block();
-        }
+      // The sequences make their output in two steps: `decode_seqs` reads and checks them, and
+      // `run_seqs` copies their literals and matches.
+      let made = self.decode_seqs(block, p, end, nb_seq, lits.len());
+      if made < 0 {
+        return self.bad_block();
       }
+      lit_pos = run_seqs(&mut self.hist, &lits, &self.seqs, made);
+      if lit_pos < 0 {
+        return self.bad_block();
+      }
+      block_out = made;
     } else {
       if p != end {
         return self.bad_block();
@@ -1216,36 +1264,146 @@ impl Zstd {
     return true;
   }
 
-  /// The offset of a sequence whose offset value is `value` (RFC 8878, 3.1.1.5): a new offset,
-  /// or one of the three last ones. It updates the three.
-  fn offset_of(self : &mut Zstd, value : i64, lit_len : i64) -> i64 {
-    if value > 3i64 {
-      let offset = value - 3i64;
-      self.rep2 = self.rep1;
-      self.rep1 = self.rep0;
-      self.rep0 = offset;
-      return offset;
+  /// Read the `nb_seq` sequences of the stream at `block[p..end)` into `seqs`, one number each
+  /// (`run_seqs`): the length of the literals, the length of the match, and its offset, one of the
+  /// three last ones resolved (RFC 8878, 3.1.1.5). They have `lit_count` literals. Gives how many
+  /// bytes they make, or -1 when the stream is bad or they do not fit the block, the frame or the
+  /// window.
+  ///
+  /// It is apart from `compressed_block`, whose checks would make the compiler take this loop
+  /// for one that seldom runs.
+  fn decode_seqs(self : &mut Zstd, block : &Vec<u8>, p : i32, end : i32, nb_seq : i32,
+  lit_count : i32) -> i32 {
+    self.seqs.clear();
+    self.seqs.reserve(nb_seq);
+    match back_bits(block, p, end) {
+      Option<BackBits>::Some(r0) => {
+        let mut r = r0;
+        let mut ll_state = back_read(block, &mut r, self.ll.log) as i32;
+        let mut of_state = back_read(block, &mut r, self.of.log) as i32;
+        let mut ml_state = back_read(block, &mut r, self.ml.log) as i32;
+        let before = self.hist.len() as i64;
+        let window = self.window;
+        let block_max = self.block_max as i64;
+        let mut frame_out = self.frame_out;
+        let mut rep0 = self.rep0;
+        let mut rep1 = self.rep1;
+        let mut rep2 = self.rep2;
+        let mut lit_pos = 0i64;
+        let mut made = 0i64;
+        let mut i = 0;
+        while i < nb_seq {
+          let ll_e = self.ll.seq.get(ll_state);
+          let ml_e = self.ml.seq.get(ml_state);
+          let of_e = self.of.seq.get(of_state);
+          let mut offset_value = 0i64;
+          let mut match_len = 0i64;
+          let mut lit_len = 0i64;
+          if r.offset >= SEQ_FAST_BITS {
+            // Most sequences read from `w`, the 8 bytes of the stream that end with its next
+            // bit, whose top `used` bits were read before. A sequence reads at most 63 bits
+            // there before `used` goes over 21, and 42 after, so `w` is loaded again once at
+            // most, and `used` stays below 64.
+            let mut top = ((r.offset + 7i64) >> 3i64) as i32;
+            let mut w = le64_at(block, p + top - 8);
+            let mut used = ((top as i64) * 8i64 - r.offset) as u64;
+            offset_value = code_base(of_e) + take(w, used, extra_bits(of_e));
+            used = used + extra_bits(of_e);
+            match_len = code_base(ml_e) + take(w, used, extra_bits(ml_e));
+            used = used + extra_bits(ml_e);
+            if used > 21u64 {
+              let left = (top as i64) * 8i64 - (used as i64);
+              top = ((left + 7i64) >> 3i64) as i32;
+              w = le64_at(block, p + top - 8);
+              used = ((top as i64) * 8i64 - left) as u64;
+            }
+            lit_len = code_base(ll_e) + take(w, used, extra_bits(ll_e));
+            used = used + extra_bits(ll_e);
+            if i != nb_seq - 1 {
+              ll_state = next_base(ll_e) + (take(w, used, state_bits(ll_e)) as i32);
+              used = used + state_bits(ll_e);
+              ml_state = next_base(ml_e) + (take(w, used, state_bits(ml_e)) as i32);
+              used = used + state_bits(ml_e);
+              of_state = next_base(of_e) + (take(w, used, state_bits(of_e)) as i32);
+              used = used + state_bits(of_e);
+            }
+            r.offset = (top as i64) * 8i64 - (used as i64);
+          } else {
+            // The last bytes of the stream, where each read checks.
+            offset_value = code_base(of_e) + back_read(block, &mut r, extra_bits(of_e) as i32);
+            match_len = code_base(ml_e) + back_read(block, &mut r, extra_bits(ml_e) as i32);
+            lit_len = code_base(ll_e) + back_read(block, &mut r, extra_bits(ll_e) as i32);
+            if i != nb_seq - 1 {
+              ll_state = next_base(ll_e)
+                + (back_read(block, &mut r, state_bits(ll_e) as i32) as i32);
+              ml_state = next_base(ml_e)
+                + (back_read(block, &mut r, state_bits(ml_e) as i32) as i32);
+              of_state = next_base(of_e)
+                + (back_read(block, &mut r, state_bits(of_e) as i32) as i32);
+            }
+          }
+          lit_pos = lit_pos + lit_len;
+          if lit_pos > (lit_count as i64) || match_len > (BLOCK_MAX as i64) {
+            return -1;
+          }
+          // The offset: a new one, or one of the three last ones.
+          let mut offset = 0i64;
+          if offset_value > 3i64 {
+            offset = offset_value - 3i64;
+            rep2 = rep1;
+            rep1 = rep0;
+            rep0 = offset;
+          } else {
+            let mut idx = offset_value - 1i64;
+            if lit_len == 0i64 {
+              idx = idx + 1i64;
+            }
+            if idx == 0i64 {
+              offset = rep0;
+            } else {
+              offset = rep0 - 1i64;
+              if idx == 1i64 {
+                offset = rep1;
+              }
+              if idx == 2i64 {
+                offset = rep2;
+              }
+              if idx > 1i64 {
+                rep2 = rep1;
+              }
+              rep1 = rep0;
+              rep0 = offset;
+            }
+          }
+          // The literals come before the match, so the match may reach them.
+          frame_out = frame_out + lit_len;
+          if offset <= 0i64 || offset > frame_out || offset > window || offset >= 268435456i64
+             || offset > before + made + lit_len {
+            return -1;
+          }
+          made = made + lit_len + match_len;
+          if made > block_max {
+            return -1;
+          }
+          frame_out = frame_out + match_len;
+          // The literals and the match are at most BLOCK_MAX, 18 bits, and the offset at most
+          // the window, 28 bits.
+          self.seqs.push((lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
+          i = i + 1;
+        }
+        if r.offset != 0i64 {
+          return -1;
+        }
+        self.frame_out = frame_out;
+        self.rep0 = rep0;
+        self.rep1 = rep1;
+        self.rep2 = rep2;
+        return made as i32;
+      },
+      Option<BackBits>::None() => {
+        return -1;
+      }
     }
-    let mut idx = value - 1i64;
-    if lit_len == 0i64 {
-      idx = idx + 1i64;
-    }
-    if idx == 0i64 {
-      return self.rep0;
-    }
-    let mut offset = self.rep0 - 1i64;
-    if idx == 1i64 {
-      offset = self.rep1;
-    }
-    if idx == 2i64 {
-      offset = self.rep2;
-    }
-    if idx > 1i64 {
-      self.rep2 = self.rep1;
-    }
-    self.rep1 = self.rep0;
-    self.rep0 = offset;
-    return offset;
   }
 
   fn bad_block(self : &mut Zstd) -> bool {

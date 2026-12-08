@@ -39,6 +39,8 @@ const NEED_MORE : i32 = -1;
 const FAILED : i32 = -2;
 
 const WINDOW_SIZE : i32 = 32768;
+// The input that `codes_fast` needs: a symbol reads at most 48 bits, in two loads of 8 bytes.
+const FAST_INPUT : i32 = 16;
 
 /// A canonical Huffman code: how many codes each length from 0 to 15 has, and the symbols in
 /// the order of their codes. `fast`, by the next FAST_BITS bits of the input, gives
@@ -181,28 +183,57 @@ pub fn idle_inflate() -> Inflate {
 
 // The tables of RFC 1951: the base and the extra bits of each length and distance symbol, and
 // the order of the lengths of the code length code.
+/// Add the `len` bytes from `dist` back to `out`: the first ones from `window`, the bytes before
+/// `out`, when `dist` reaches back past its start.
+fn copy_match(out : &mut Vec<u8>, window : &Vec<u8>, dist : i32, len : i32) -> void {
+  let mut done = 0;
+  if dist > out.len() {
+    let back = dist - out.len();
+    done = back;
+    if done > len {
+      done = len;
+    }
+    let at = window.len() - back;
+    append_range(out, window, at, at + done);
+  }
+  if done < len {
+    let from = out.len() - dist;
+    extend_within(out, from, len - done);
+  }
+}
+
+// The bases and extra bits of the length codes (index 0 to 28) and the distance codes (0 to 29)
+// of RFC 1951, section 3.2.5, by their rule: after the first codes, each group of 4 lengths or 2
+// distances has one more extra bit. A table in the function would be built at each call.
 fn length_base(i : i32) -> i32 {
-  let bases = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83,
-    99, 115, 131, 163, 195, 227, 258];
-  return bases[i];
+  if i < 8 {
+    return i + 3;
+  }
+  if i == 28 {
+    return 258;
+  }
+  return ((4 | (i & 3)) << length_extra(i)) + 3;
 }
 
 fn length_extra(i : i32) -> i32 {
-  let extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5,
-    0];
-  return extra[i];
+  if i < 8 || i == 28 {
+    return 0;
+  }
+  return (i >> 2) - 1;
 }
 
 fn dist_base(i : i32) -> i32 {
-  let bases = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769,
-    1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
-  return bases[i];
+  if i < 4 {
+    return i + 1;
+  }
+  return ((2 | (i & 1)) << dist_extra(i)) + 1;
 }
 
 fn dist_extra(i : i32) -> i32 {
-  let extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11,
-    12, 12, 13, 13];
-  return extra[i];
+  if i < 4 {
+    return 0;
+  }
+  return (i >> 1) - 1;
 }
 
 fn code_length_order(i : i32) -> i32 {
@@ -325,6 +356,18 @@ impl Inflate {
 
   /// `n` bits (at most 16), the first one in the lowest place, or NEED_MORE.
   fn bits(self : &mut Inflate, n : i32) -> i32 {
+    // Most reads: 8 bytes are there, and one load has the bits.
+    if self.pos <= self.input.len() - 8 {
+      let value = ((le64_at(&self.input, self.pos) >> (self.bit as u64))
+        & ((1u64 << (n as u64)) - 1u64)) as i32;
+      self.skip(n);
+      return value;
+    }
+    return self.bits_near_end(n);
+  }
+
+  /// `bits` in the last 8 bytes of the input.
+  fn bits_near_end(self : &mut Inflate, n : i32) -> i32 {
     if n == 0 {
       return 0;
     }
@@ -338,6 +381,30 @@ impl Inflate {
 
   /// The next symbol of the code `h`, or NEED_MORE, or -3 for a code that `h` does not have.
   fn decode(self : &mut Inflate, which : i32) -> i32 {
+    // Most symbols: the table has the code, and 8 bytes of input are there.
+    if self.pos <= self.input.len() - 8 {
+      let next = ((le64_at(&self.input, self.pos) >> (self.bit as u64))
+        & ((FAST_SIZE - 1) as u64)) as i32;
+      let mut entry = 0;
+      if which == 0 {
+        if self.lencode.fast.len() == FAST_SIZE {
+          entry = self.lencode.fast.get(next);
+        }
+      } else {
+        if self.distcode.fast.len() == FAST_SIZE {
+          entry = self.distcode.fast.get(next);
+        }
+      }
+      if entry > 0 {
+        self.skip(entry & 31);
+        return entry >> 5;
+      }
+    }
+    return self.decode_slow(which);
+  }
+
+  /// `decode` for a code longer than FAST_BITS bits, or near the end of the input.
+  fn decode_slow(self : &mut Inflate, which : i32) -> i32 {
     if self.bits_left() >= FAST_BITS {
       let next = self.peek(FAST_BITS);
       let mut entry = 0;
@@ -561,6 +628,9 @@ impl Inflate {
   /// ST_BLOCK or ST_DONE at the end of the block, or NEED_MORE or FAILED.
   fn codes(self : &mut Inflate, out : &mut Vec<u8>) -> i32 {
     loop {
+      if self.pos <= self.input.len() - FAST_INPUT {
+        self.codes_fast(out);
+      }
       let start_pos = self.pos;
       let start_bit = self.bit;
       let symbol = self.decode(0);
@@ -612,19 +682,76 @@ impl Inflate {
       if (dist as i64) > self.total {
         return self.fail("invalid distance too far back");
       }
-      // The bytes `dist` back are in the output, or first some before it in the window.
-      let mut k = 0;
-      while k < len && dist > out.len() {
-        let b = self.window.get(self.window.len() - (dist - out.len()));
-        out.push(b);
-        k = k + 1;
-      }
-      if k < len {
-        let from = out.len() - dist;
-        extend_within(out, from, len - k);
-      }
+      copy_match(out, &self.window, dist, len);
       self.total = self.total + (len as i64);
     }
+  }
+
+  /// `codes` while at least FAST_INPUT bytes of input are left, so that a symbol never needs
+  /// more: a literal, or a length and a distance, each with its extra bits, in two loads of 8
+  /// bytes. The place in the input stays in local variables, which the compiler keeps in
+  /// registers while the output grows. It stops before the end of the block, a code longer than
+  /// FAST_BITS bits, or a bad code, for `codes` to go on with one symbol.
+  fn codes_fast(self : &mut Inflate, out : &mut Vec<u8>) -> void {
+    if self.lencode.fast.len() != FAST_SIZE || self.distcode.fast.len() != FAST_SIZE {
+      return;
+    }
+    let input = &self.input;
+    let lens = &self.lencode.fast;
+    let dists = &self.distcode.fast;
+    let limit = input.len() - FAST_INPUT;
+    let mut pos = self.pos;
+    let mut bit = self.bit;
+    let mut total = self.total;
+    while pos <= limit {
+      let w = le64_at(input, pos) >> (bit as u64);
+      let entry = lens.get((w & ((FAST_SIZE - 1) as u64)) as i32);
+      if entry <= 0 {
+        break;
+      }
+      let symbol = entry >> 5;
+      let used = entry & 31;
+      if symbol < 256 {
+        out.push(symbol as u8);
+        total = total + 1i64;
+        bit = bit + used;
+        pos = pos + (bit >> 3);
+        bit = bit & 7;
+        continue;
+      }
+      let index = symbol - 257;
+      if index < 0 || index >= 29 {
+        break;
+      }
+      // At most 9 + 5 bits of the 57 or more in `w`.
+      let ne = length_extra(index);
+      let len = length_base(index)
+        + (((w >> (used as u64)) & ((1u64 << (ne as u64)) - 1u64)) as i32);
+      let lbit = bit + used + ne;
+      let dpos = pos + (lbit >> 3);
+      let dbit = lbit & 7;
+      let w2 = le64_at(input, dpos) >> (dbit as u64);
+      let dentry = dists.get((w2 & ((FAST_SIZE - 1) as u64)) as i32);
+      if dentry <= 0 || (dentry >> 5) >= 30 {
+        break;
+      }
+      let dsym = dentry >> 5;
+      let dused = dentry & 31;
+      let nd = dist_extra(dsym);
+      let dist = dist_base(dsym)
+        + (((w2 >> (dused as u64)) & ((1u64 << (nd as u64)) - 1u64)) as i32);
+      if (dist as i64) > total {
+        break;
+      }
+      bit = dbit + dused + nd;
+      pos = dpos + (bit >> 3);
+      bit = bit & 7;
+      copy_match(out, &self.window, dist, len);
+      total = total + (len as i64);
+    }
+    self.pos = pos;
+    self.bit = bit;
+    self.total = total;
   }
 
   /// Decode as much of the DEFLATE data as the input holds. ST_DONE at its end, or NEED_MORE,
@@ -683,10 +810,9 @@ impl Inflate {
       let mut c = self.crc;
       let mut i = from;
       while i + 8 <= bytes.len() {
-        let lo = c ^ ((bytes.get(i) as u64) | ((bytes.get(i + 1) as u64) << 8)
-          | ((bytes.get(i + 2) as u64) << 16) | ((bytes.get(i + 3) as u64) << 24));
-        let hi = (bytes.get(i + 4) as u64) | ((bytes.get(i + 5) as u64) << 8)
-          | ((bytes.get(i + 6) as u64) << 16) | ((bytes.get(i + 7) as u64) << 24);
+        let word = le64_at(bytes, i);
+        let lo = c ^ (word & 4294967295u64);
+        let hi = word >> 32u64;
         c = t.get(1792 + ((lo & 255u64) as i32)) ^ t.get(1536 + (((lo >> 8) & 255u64) as i32))
           ^ t.get(1280 + (((lo >> 16) & 255u64) as i32)) ^ t.get(1024 + ((lo >> 24) as i32))
           ^ t.get(768 + ((hi & 255u64) as i32)) ^ t.get(512 + (((hi >> 8) & 255u64) as i32))

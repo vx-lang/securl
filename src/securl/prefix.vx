@@ -67,6 +67,11 @@ pub fn peek_bits(input : &Vec<u8>, pos : i32, bit : i32, n : i32) -> i32 {
   if pos <= input.len() - 8 {
     return ((le64_at(input, pos) >> (bit as u64)) & ((1u64 << (n as u64)) - 1u64)) as i32;
   }
+  return peek_bits_near_end(input, pos, bit, n);
+}
+
+/// `peek_bits` in the last 8 bytes of the input, one byte at a time.
+fn peek_bits_near_end(input : &Vec<u8>, pos : i32, bit : i32, n : i32) -> i32 {
   let mut at = pos;
   let mut value = (input.get(at) as i32) >> bit;
   let mut got = 8 - bit;
