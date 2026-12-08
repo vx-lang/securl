@@ -7,7 +7,7 @@ Vx.
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 461 trusted items left, 397 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 462 trusted items left, 398 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
