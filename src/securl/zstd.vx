@@ -101,6 +101,13 @@ struct BackBits {
   win_lo : i64,
 }
 
+/// The offsets of the last three matches, the last one first.
+struct Reps {
+  r0 : i64,
+  r1 : i64,
+  r2 : i64,
+}
+
 /// XXH64 with seed 0, fed in pieces.
 struct Xxh64 {
   v1 : u64,
@@ -991,6 +998,39 @@ fn next_base(e : u64) -> i32 {
   return (e >> 48u64) as i32;
 }
 
+/// The offset of a sequence from its offset value, with `reps` then updated: a value above 3 is
+/// a new offset, and 1 to 3 pick one of the last three, one further when the sequence has no
+/// literals, where the 4th is the last one less 1.
+fn seq_offset(reps : &mut Reps, offset_value : i64, lit_len : i64) -> i64 {
+  if offset_value > 3i64 {
+    let offset = offset_value - 3i64;
+    reps.r2 = reps.r1;
+    reps.r1 = reps.r0;
+    reps.r0 = offset;
+    return offset;
+  }
+  let mut idx = offset_value - 1i64;
+  if lit_len == 0i64 {
+    idx = idx + 1i64;
+  }
+  if idx == 0i64 {
+    return reps.r0;
+  }
+  let mut offset = reps.r0 - 1i64;
+  if idx == 1i64 {
+    offset = reps.r1;
+  }
+  if idx == 2i64 {
+    offset = reps.r2;
+  }
+  if idx > 1i64 {
+    reps.r2 = reps.r1;
+  }
+  reps.r1 = reps.r0;
+  reps.r0 = offset;
+  return offset;
+}
+
 /// The `n` bits of `w` from bit `at` up, for `n` up to 32: one `bzhi` of the processor.
 fn low_bits(w : u64, at : u64, n : u64) -> i64 {
   return ((w >> at) & ((1u64 << n) - 1u64)) as i64;
@@ -1482,102 +1522,53 @@ impl Zstd {
         let mut off = r.offset;
         // The window is at most WINDOW_LIMIT, 28 bits, so the offsets fit their 28 bits.
         let window = self.window as u64;
-        let mut rep0 = self.rep0;
-        let mut rep1 = self.rep1;
-        let mut rep2 = self.rep2;
+        let mut reps = Reps {
+          r0 : self.rep0,
+          r1 : self.rep1,
+          r2 : self.rep2
+        };
         let mut bad = count == 0;
         let mut i = 0;
-        while i < count && t.len() >= 4 * TABLE_SIZE && i < seqs.len() {
+        // Most sequences, while more than SEQ_FAST_BITS bits are left. This loop calls no
+        // function, so that the compiler keeps its values in registers.
+        while i < count && off >= SEQ_FAST_BITS && t.len() >= 4 * TABLE_SIZE && i < seqs.len() {
           let ll_e = t.get(ll_state & (4 * TABLE_SIZE - 1));
           let ml_e = t.get(ml_state & (4 * TABLE_SIZE - 1));
           let of_e = t.get(of_state & (4 * TABLE_SIZE - 1));
-          let mut offset_value = 0i64;
-          let mut match_len = 0i64;
-          let mut lit_len = 0i64;
-          if off >= SEQ_FAST_BITS {
-            // Most sequences read from `w`, the 8 bytes of the stream that end with its next
-            // bit, whose low `rem` bits are still to read: more than 56 here. The offset and
-            // the match length take at most 31 + 16 bits; then the literal length takes at
-            // most 16, and the three states at most 9 each (`seq_entries`). When these do not
-            // fit in `rem`, `w` is loaded again, once. `lo` is the place of the low bit of `w`
-            // in the stream.
-            let top = ((off + 7i64) >> 3i64) as i32;
-            let mut w = le64_at(&b, p + top - 8);
-            let mut lo = (top as i64) * 8i64 - 64i64;
-            let mut rem = (off - lo) as u64;
-            rem = rem - extra_bits(of_e);
-            offset_value = code_base(of_e) + low_bits(w, rem, extra_bits(of_e));
-            rem = rem - extra_bits(ml_e);
-            match_len = code_base(ml_e) + low_bits(w, rem, extra_bits(ml_e));
-            if rem < extra_bits(ll_e) + 3u64 * (LL_MAX_LOG as u64) {
-              let at = lo + (rem as i64);
-              let top2 = ((at + 7i64) >> 3i64) as i32;
-              w = le64_at(&b, p + top2 - 8);
-              lo = (top2 as i64) * 8i64 - 64i64;
-              rem = (at - lo) as u64;
-            }
-            rem = rem - extra_bits(ll_e);
-            lit_len = code_base(ll_e) + low_bits(w, rem, extra_bits(ll_e));
-            // Also after the last sequence, which has no new states: its stream is bad here, as
-            // it has at most 63 bits for the sequence, and at least SEQ_FAST_BITS left. The
-            // check of `off` at the end finds it.
-            rem = rem - state_bits(ll_e);
-            ll_state = next_base(ll_e) + (low_bits(w, rem, state_bits(ll_e)) as i32);
-            rem = rem - state_bits(ml_e);
-            ml_state = next_base(ml_e) + (low_bits(w, rem, state_bits(ml_e)) as i32);
-            rem = rem - state_bits(of_e);
-            of_state = next_base(of_e) + (low_bits(w, rem, state_bits(of_e)) as i32);
-            off = lo + (rem as i64);
-          } else {
-            // The last bytes of the stream, where each read checks.
-            let mut r = BackBits {
-              start : p,
-              offset : off,
-              win : 0u64,
-              win_lo : -1i64
-            };
-            offset_value = code_base(of_e) + back_read(&b, &mut r, extra_bits(of_e) as i32);
-            match_len = code_base(ml_e) + back_read(&b, &mut r, extra_bits(ml_e) as i32);
-            lit_len = code_base(ll_e) + back_read(&b, &mut r, extra_bits(ll_e) as i32);
-            if i != count - 1 {
-              ll_state = next_base(ll_e)
-                + (back_read(&b, &mut r, state_bits(ll_e) as i32) as i32);
-              ml_state = next_base(ml_e)
-                + (back_read(&b, &mut r, state_bits(ml_e) as i32) as i32);
-              of_state = next_base(of_e)
-                + (back_read(&b, &mut r, state_bits(of_e) as i32) as i32);
-            }
-            off = r.offset;
+          // The reads take their bits from `w`, the 8 bytes of the stream that end with its
+          // next bit, whose low `rem` bits are still to read: more than 56 here. The offset and
+          // the match length take at most 31 + 16 bits; then the literal length takes at most
+          // 16, and the three states at most 9 each (`seq_entries`). When these do not fit in
+          // `rem`, `w` is loaded again, once. `lo` is the place of the low bit of `w` in the
+          // stream.
+          let top = ((off + 7i64) >> 3i64) as i32;
+          let mut w = le64_at(&b, p + top - 8);
+          let mut lo = (top as i64) * 8i64 - 64i64;
+          let mut rem = (off - lo) as u64;
+          rem = rem - extra_bits(of_e);
+          let offset_value = code_base(of_e) + low_bits(w, rem, extra_bits(of_e));
+          rem = rem - extra_bits(ml_e);
+          let match_len = code_base(ml_e) + low_bits(w, rem, extra_bits(ml_e));
+          if rem < extra_bits(ll_e) + 3u64 * (LL_MAX_LOG as u64) {
+            let at = lo + (rem as i64);
+            let top2 = ((at + 7i64) >> 3i64) as i32;
+            w = le64_at(&b, p + top2 - 8);
+            lo = (top2 as i64) * 8i64 - 64i64;
+            rem = (at - lo) as u64;
           }
-          // The offset: a new one, or one of the three last ones.
-          let mut offset = 0i64;
-          if offset_value > 3i64 {
-            offset = offset_value - 3i64;
-            rep2 = rep1;
-            rep1 = rep0;
-            rep0 = offset;
-          } else {
-            let mut idx = offset_value - 1i64;
-            if lit_len == 0i64 {
-              idx = idx + 1i64;
-            }
-            if idx == 0i64 {
-              offset = rep0;
-            } else {
-              offset = rep0 - 1i64;
-              if idx == 1i64 {
-                offset = rep1;
-              }
-              if idx == 2i64 {
-                offset = rep2;
-              }
-              if idx > 1i64 {
-                rep2 = rep1;
-              }
-              rep1 = rep0;
-              rep0 = offset;
-            }
-          }
+          rem = rem - extra_bits(ll_e);
+          let lit_len = code_base(ll_e) + low_bits(w, rem, extra_bits(ll_e));
+          // Also after the last sequence, which has no new states: its stream is bad here, as
+          // it has at most 63 bits for the sequence, and at least SEQ_FAST_BITS left. The check
+          // of `off` at the end finds it.
+          rem = rem - state_bits(ll_e);
+          ll_state = next_base(ll_e) + (low_bits(w, rem, state_bits(ll_e)) as i32);
+          rem = rem - state_bits(ml_e);
+          ml_state = next_base(ml_e) + (low_bits(w, rem, state_bits(ml_e)) as i32);
+          rem = rem - state_bits(of_e);
+          of_state = next_base(of_e) + (low_bits(w, rem, state_bits(of_e)) as i32);
+          off = lo + (rem as i64);
+          let offset = seq_offset(&mut reps, offset_value, lit_len);
           // From 1 to the window, in one comparison.
           if ((offset - 1i64) as u64) >= window {
             bad = true;
@@ -1588,10 +1579,39 @@ impl Zstd {
             (lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
           i = i + 1;
         }
+        // The last bytes of the stream, where each read checks.
+        while !bad && i < count && t.len() >= 4 * TABLE_SIZE && i < seqs.len() {
+          let ll_e = t.get(ll_state & (4 * TABLE_SIZE - 1));
+          let ml_e = t.get(ml_state & (4 * TABLE_SIZE - 1));
+          let of_e = t.get(of_state & (4 * TABLE_SIZE - 1));
+          let mut r = BackBits {
+            start : p,
+            offset : off,
+            win : 0u64,
+            win_lo : -1i64
+          };
+          let offset_value = code_base(of_e) + back_read(&b, &mut r, extra_bits(of_e) as i32);
+          let match_len = code_base(ml_e) + back_read(&b, &mut r, extra_bits(ml_e) as i32);
+          let lit_len = code_base(ll_e) + back_read(&b, &mut r, extra_bits(ll_e) as i32);
+          if i != count - 1 {
+            ll_state = next_base(ll_e) + (back_read(&b, &mut r, state_bits(ll_e) as i32) as i32);
+            ml_state = next_base(ml_e) + (back_read(&b, &mut r, state_bits(ml_e) as i32) as i32);
+            of_state = next_base(of_e) + (back_read(&b, &mut r, state_bits(of_e) as i32) as i32);
+          }
+          off = r.offset;
+          let offset = seq_offset(&mut reps, offset_value, lit_len);
+          if ((offset - 1i64) as u64) >= window {
+            bad = true;
+            break;
+          }
+          seqs.set(i,
+            (lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
+          i = i + 1;
+        }
         if !bad && off == 0i64 {
-          self.rep0 = rep0;
-          self.rep1 = rep1;
-          self.rep2 = rep2;
+          self.rep0 = reps.r0;
+          self.rep1 = reps.r1;
+          self.rep2 = reps.r2;
           result = true;
         }
       },
