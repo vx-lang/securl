@@ -202,8 +202,8 @@ fn read_u32(s : &Vec<u8>, at : i32) -> i64 {
 fn write_frame(c : &mut Conn, kind : i32, flags : i32, stream : i32, payload : &Vec<u8>)
 -> Result<i32, Failure> {
   trace_frame(c, " -> ", kind, flags, stream, payload);
-  let mut out = Vec<u8>::new();
   let n = payload.len();
+  let mut out = Vec<u8>::with_capacity(n + 9);
   out.push(((n / 65536) % 256) as u8);
   out.push(((n / 256) % 256) as u8);
   out.push((n % 256) as u8);
@@ -1338,7 +1338,8 @@ struct StreamEvent {
   stream : i32,
   body_sent : i64,
   sent_end : bool,
-  fields : Vec<HeaderField>,
+  // The fields of EV_HEAD (`pack_fields`).
+  head : Vec<u8>,
   too_many : bool,
   data : Vec<u8>,
   frame_len : i64,
@@ -1355,7 +1356,7 @@ fn stream_event(kind : i32) -> StreamEvent {
     stream : 0,
     body_sent : 0i64,
     sent_end : false,
-    fields : Vec<HeaderField>::new(),
+    head : Vec<u8>::new(),
     too_many : false,
     data : Vec<u8>::new(),
     frame_len : 0i64,
@@ -1387,7 +1388,8 @@ struct MuxCmd {
 
 /// A request that opens a stream: its fields, its body, and where its events go.
 struct MuxOpen {
-  fields : Vec<HeaderField>,
+  // The fields of the request (`pack_fields`).
+  fields : Vec<u8>,
   body : Vec<u8>,
   inbox : Arc<Mutex<StreamBox>>,
   bell : Sender<i32>,
@@ -1445,15 +1447,18 @@ fn put_event(inbox : &Arc<Mutex<StreamBox>>, ev : StreamEvent) -> bool {
   return true;
 }
 
-/// The events in the box, which it gives away. With `answered`, the transfer took a ring of
-/// the bell, which may ring again.
-fn take_events(inbox : &Arc<Mutex<StreamBox>>, answered : bool) -> Vec<StreamEvent> {
+/// The events in the box, which go to `spare`, an empty vector that takes the place of theirs:
+/// the two vectors go back and forth between the task and the transfer, so that neither frees
+/// memory of the other, which would wait for the lock of the other's arena of malloc. With
+/// `answered`, the transfer took a ring of the bell, which may ring again.
+fn take_events(inbox : &Arc<Mutex<StreamBox>>, answered : bool, spare : &mut Vec<StreamEvent>)
+-> void {
   let mut g = inbox.get().lock();
   let b = g.get();
   if answered {
     b.rung = false;
   }
-  return replace(&mut b.events, Vec<StreamEvent>::new());
+  swap(&mut b.events, spare);
 }
 
 /// The stream of a transfer on a shared connection.
@@ -1466,6 +1471,8 @@ struct SharedStream {
   ring : Sender<i32>,
   // The events taken from the box and not handled yet, the next one last.
   pending : Vec<StreamEvent>,
+  // The vector that goes to the box for the next events (`take_events`).
+  spare : Vec<StreamEvent>,
   // The DATA taken since the last CMD_CONSUMED.
   consumed : i64,
   opened : bool,
@@ -1482,12 +1489,14 @@ pub fn shared_stream(hub : Sender<MuxCmd>, conn : i32, ticket : i64) -> SharedSt
     conn : conn,
     ticket : ticket,
     inbox : Arc<Mutex<StreamBox>>::new(Mutex<StreamBox>::new(StreamBox {
-      events : Vec<StreamEvent>::new(),
+      // Room for the events of a small response, which the transfer makes, as it frees it.
+      events : Vec<StreamEvent>::with_capacity(8),
       rung : false
     })),
     bell : bell,
     ring : ring,
     pending : Vec<StreamEvent>::new(),
+    spare : Vec<StreamEvent>::with_capacity(8),
     consumed : 0i64,
     opened : false,
     done : false
@@ -1524,7 +1533,7 @@ impl SharedStream {
   -> Result<i32, Failure> {
     let mut cmd = mux_cmd(CMD_OPEN, self.conn, self.ticket, 0i64);
     cmd.open = Option<MuxOpen>::Some(MuxOpen {
-      fields : fields,
+      fields : pack_fields(&fields),
       body : body,
       inbox : self.inbox.clone(),
       bell : self.ring.clone()
@@ -1554,14 +1563,14 @@ impl SharedStream {
         },
         Option<StreamEvent>::None() => {}
       }
-      let mut got = take_events(&self.inbox, answered);
+      take_events(&self.inbox, answered, &mut self.spare);
       answered = false;
-      if got.len() == 0 {
+      if self.spare.len() == 0 {
         let _w = c.wait_bell(&self.bell)?;
         answered = true;
       }
       loop {
-        match got.pop() {
+        match self.spare.pop() {
           Option<StreamEvent>::Some(ev) => {
             self.pending.push(ev);
           },
@@ -1655,7 +1664,7 @@ fn shared_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
       if ev.end {
         stream_ended(h, c);
       }
-      return head_from(h, c, &ev.fields);
+      return head_from(h, c, &unpack_fields(&ev.head));
     }
     if ev.kind == EV_DATA {
       return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
@@ -1684,7 +1693,7 @@ fn shared_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     }
     if ev.kind == EV_HEAD {
       // Trailers.
-      take_trailers(h, &ev.fields);
+      take_trailers(h, &unpack_fields(&ev.head));
       if !ev.end {
         return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: trailers without END_STREAM"));
       }
@@ -1948,7 +1957,7 @@ impl MuxConn {
       self.h.goaway = true;
     }
     self.last_stream = id;
-    let block = encode_fields(&self.h.hpack_out, &open.fields);
+    let block = encode_fields(&self.h.hpack_out, &unpack_fields(&open.fields));
     let has_body = open.body.len() > 0;
     let _h = write_headers(&mut self.conn, self.h.peer_max_frame, id, &block, !has_body)?;
     let mut opened = stream_event(EV_OPENED);
@@ -2140,7 +2149,7 @@ impl MuxConn {
   /// Read one frame and act on it.
   pub fn read(self : &mut MuxConn) -> Result<i32, Failure> {
     self.arm();
-    let f = read_frame(&mut self.conn, 0)?;
+    let mut f = read_frame(&mut self.conn, 0)?;
     if f.stream == 0 {
       let before = self.h.peer_initial_window;
       self.h.stream = 0;
@@ -2173,7 +2182,7 @@ impl MuxConn {
           let mut s = taken;
           stop_body(&mut s, &mut self.rings);
           let mut ev = stream_event(EV_HEAD);
-          ev.fields = fields;
+          ev.head = pack_fields(&fields);
           ev.end = (f.flags & FLAG_END_STREAM) != 0;
           ev.too_many = self.h.too_many_continuations;
           s.ended = ev.end;
@@ -2211,9 +2220,14 @@ impl MuxConn {
           }
           stop_body(&mut s, &mut self.rings);
           let mut ev = stream_event(EV_DATA);
-          ev.data = range_of(&f.payload, start, end);
           ev.end = (f.flags & FLAG_END_STREAM) != 0;
           ev.frame_len = f.payload.len() as i64;
+          if start == 0 && end == f.payload.len() {
+            // The payload itself, with no copy.
+            ev.data = replace(&mut f.payload, Vec<u8>::new());
+          } else {
+            ev.data = range_of(&f.payload, start, end);
+          }
           ev.pad_byte = pad_byte;
           s.ended = ev.end;
           post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);

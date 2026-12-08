@@ -23,6 +23,67 @@ struct HeaderField {
   value : Vec<u8>,
 }
 
+/// `fields` in one vector: the length of each name and of each value in 4 bytes, the low byte
+/// first, and then its bytes. The task of the shared connections of `--parallel` and a transfer
+/// give each other the fields of a request or a response so, with one buffer that the other
+/// thread frees: a free of memory that another thread took waits for the lock of its arena of
+/// malloc, which that thread also takes.
+pub fn pack_fields(fields : &Vec<HeaderField>) -> Vec<u8> {
+  let mut n = 0;
+  for f in fields.iter() {
+    n = n + 8 + f.name.len() + f.value.len();
+  }
+  let mut out = Vec<u8>::with_capacity(n);
+  for f in fields.iter() {
+    push_len(&mut out, f.name.len());
+    append(&mut out, &f.name);
+    push_len(&mut out, f.value.len());
+    append(&mut out, &f.value);
+  }
+  return out;
+}
+
+fn push_len(out : &mut Vec<u8>, n : i32) -> void {
+  out.push((n & 255) as u8);
+  out.push(((n >> 8) & 255) as u8);
+  out.push(((n >> 16) & 255) as u8);
+  out.push(((n >> 24) & 255) as u8);
+}
+
+/// The fields of `pack_fields`. Stops at bytes that do not make a whole field.
+pub fn unpack_fields(packed : &Vec<u8>) -> Vec<HeaderField> {
+  let mut fields = Vec<HeaderField>::new();
+  let mut at = 0;
+  loop {
+    let name_len = len_at(packed, at);
+    if name_len < 0 || name_len > packed.len() - at - 4 {
+      break;
+    }
+    let name = range_of(packed, at + 4, at + 4 + name_len);
+    at = at + 4 + name_len;
+    let value_len = len_at(packed, at);
+    if value_len < 0 || value_len > packed.len() - at - 4 {
+      break;
+    }
+    let value = range_of(packed, at + 4, at + 4 + value_len);
+    at = at + 4 + value_len;
+    fields.push(HeaderField {
+      name : name,
+      value : value
+    });
+  }
+  return fields;
+}
+
+/// The length at `at` of `pack_fields`, or -1 when its 4 bytes are not all there.
+fn len_at(packed : &Vec<u8>, at : i32) -> i32 {
+  if at < 0 || at > packed.len() - 4 {
+    return -1;
+  }
+  return (packed.get(at) as i32) | ((packed.get(at + 1) as i32) << 8)
+    | ((packed.get(at + 2) as i32) << 16) | ((packed.get(at + 3) as i32) << 24);
+}
+
 /// The state of one direction of HPACK: the static table, the dynamic table and the Huffman
 /// code.
 struct Hpack {
@@ -202,7 +263,8 @@ pub fn decode_int(s : &Vec<u8>, pos : i32, n : i32) -> Decoded {
 /// Decode a Huffman-coded string (RFC 7541, 5.2 and Appendix B). None for a code that is not in
 /// the table, the EOS symbol, or padding that is longer than 7 bits or not all ones.
 pub fn huffman_decode(h : &Hpack, data : &Vec<u8>) -> Option<Vec<u8>> {
-  let mut out = Vec<u8>::new();
+  // Each code has 5 bits or more, so the room for all comes first, in one allocation.
+  let mut out = Vec<u8>::with_capacity((data.len() * 8 + 4) / 5);
   let mut code = 0i64;
   let mut len = 0;
   for byte in data.iter() {
@@ -455,7 +517,12 @@ fn encode_string(out : &mut Vec<u8>, s : &Vec<u8>) -> void {
 /// Encode the fields of a request. Names must be in lower case. Each field is an index of the
 /// static table when one matches, or a literal without indexing.
 pub fn encode_fields(h : &Hpack, fields : &Vec<HeaderField>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  // Room for the fields as plain literals, with their lengths, in one allocation.
+  let mut room = 0;
+  for f in fields.iter() {
+    room = room + f.name.len() + f.value.len() + 12;
+  }
+  let mut out = Vec<u8>::with_capacity(room);
   for f in fields.iter() {
     let mut exact = 0;
     let mut by_name = 0;
