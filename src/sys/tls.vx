@@ -91,6 +91,10 @@ extern "C" {
   fn BIO_free(bio : *mut i8) -> i32;
   // The connection takes both BIOs, and SSL_free frees them.
   fn SSL_set_bio(ssl : *mut i8, rbio : *mut i8, wbio : *mut i8) -> void;
+  // The BIO that a connection reads from, which it takes, freeing the one before (`begin_tls`).
+  fn SSL_set0_rbio(ssl : *mut i8, rbio : *mut i8) -> void;
+  fn SSL_get_wbio(ssl : *const i8) -> *mut i8;
+  fn BIO_up_ref(bio : *mut i8) -> i32;
   // The trace of `-v`: OpenSSL calls `on_tls_message` for each message of a connection, with
   // the log of a `TlsTrace`, which lives in memory of the C library.
   fn SSL_set_msg_callback(ssl : *mut i8,
@@ -1873,6 +1877,17 @@ impl NetStream {
     if unsafe { SSL_set_fd(ssl, fd) } != 1 {
       return Result<i32, TlsError>::Err(setup_error("SSL: SSL_set_fd failed"));
     }
+    // Until the client hello went, OpenSSL reads from an empty memory BIO, whose reads wait, so
+    // that the certificate authorities load before it reads the reply of the server and checks
+    // its certificate (`handshake`). libcurl loads them in the first read of its own BIO.
+    let empty = unsafe { BIO_new(BIO_s_mem()) };
+    if is_null(empty as *const i8) {
+      return Result<i32, TlsError>::Err(setup_error("SSL: SSL_set_fd failed"));
+    }
+    unsafe {
+      let _wait = BIO_ctrl(empty, BIO_C_SET_BUF_MEM_EOF_RETURN, -1i64, 0 as *mut i8);
+      SSL_set0_rbio(ssl, empty);
+    }
     let identity = prepare(ssl, config, host, host_is_ip, offer)?;
     use_session(ssl, session);
     return self.handshake(fd, &identity, config, part);
@@ -1947,11 +1962,22 @@ impl NetStream {
     self.trace.note(part, &lit("ossl_connect, step2"));
     loop {
       let r = unsafe { SSL_connect(ssl) };
+      // The error comes before the change of BIO below, as it asks the BIO whether to wait.
+      let mut e = 0;
+      if r != 1 {
+        e = unsafe { SSL_get_error(ssl, r) };
+      }
       if first {
         // curl loads its certificate authorities and its CRL file once the client hello went.
+        // Then OpenSSL reads from the socket, which it writes to (`begin_tls`).
         first = false;
         let _trust = config.trust_check()?;
         let _crl = crl_check(config)?;
+        unsafe {
+          let socket = SSL_get_wbio(ssl as *const i8);
+          let _ref = BIO_up_ref(socket);
+          SSL_set0_rbio(ssl, socket);
+        }
       }
       if r == 1 {
         self.trace.note(part, &lit("ossl_connect, step3"));
@@ -1961,7 +1987,6 @@ impl NetStream {
         self.trace.note(part, &lit("ossl_connect, done"));
         return Result<i32, TlsError>::Ok(0);
       }
-      let e = unsafe { SSL_get_error(ssl, r) };
       self.note_connect_error(part, r, e);
       if e == SSL_ERROR_WANT_READ {
         if !wait_for(fd, POLLIN, self.deadline) {
