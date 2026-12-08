@@ -50,6 +50,9 @@ const T_CODES : i32 = 6;
 
 // The largest distance that libbrotli takes; a larger one is an error.
 const MAX_DISTANCE : i64 = 2147483644i64;
+// The input that a command, a literal or a distance can read, with a switch of block: at most
+// 117 bits, and the reads load 8 bytes. With this many bytes left, `fast_run` needs no way back.
+const SAFE_BYTES : i32 = 32;
 
 /// A canonical prefix code: how many codes each length from 0 to 15 has, and the symbols in
 /// the order of their codes. A code with one symbol (`single`) takes no bits.
@@ -300,6 +303,29 @@ fn read_symbol(input : &Vec<u8>, b : &mut BitPos, h : &PrefixCode) -> i32 {
     }
   }
   return read_symbol_slow(input, b, h);
+}
+
+/// What `read_symbol` reads at bit `bit` of byte `pos` for a code of one symbol or a code of up
+/// to FAST_BITS bits: `symbol * 32 + length`. -1 for a longer code. `pos` must be at most the
+/// length of `input` less 8.
+fn symbol_entry(input : &Vec<u8>, pos : i32, bit : i32, h : &PrefixCode) -> i32 {
+  if h.single >= 0 {
+    return h.single * 32;
+  }
+  if h.fast.len() != FAST_SIZE {
+    return -1;
+  }
+  let entry = h.fast.get(((le64_at(input, pos) >> (bit as u64)) & ((FAST_SIZE - 1) as u64))
+    as i32);
+  if entry <= 0 {
+    return -1;
+  }
+  return entry;
+}
+
+/// The `n` bits (at most 48) at bit `bit` of byte `pos`, the first one lowest, from one load.
+fn bits_at(input : &Vec<u8>, pos : i32, bit : i32, n : i32) -> i64 {
+  return ((le64_at(input, pos) >> (bit as u64)) & ((1u64 << (n as u64)) - 1u64)) as i64;
 }
 
 /// `read_symbol` for a code of one symbol, a code longer than FAST_BITS bits, or near the end of
@@ -1290,6 +1316,13 @@ impl Brotli {
     append(&mut self.input, piece);
     let out_from = self.hist.len();
     loop {
+      if self.br.pos <= self.input.len() - SAFE_BYTES
+         && (self.state == S_COMMAND || self.state == S_LITERALS || self.state == S_DISTANCE) {
+        let f = self.fast_run();
+        if f < 0 {
+          return self.fail(f);
+        }
+      }
       let saved = BitPos {
         pos : self.br.pos,
         bit : self.br.bit
@@ -1427,6 +1460,224 @@ impl Brotli {
         return self.fail(r);
       }
     }
+  }
+
+  /// The steps of `feed` for commands, literals and distances while SAFE_BYTES of input are left,
+  /// so that none needs more: those of `command`, `literal` and `distance`, with the place in the
+  /// input, the last two bytes and the counts of the literals in local variables, which the
+  /// compiler keeps in registers. Switches of block, codes longer than FAST_BITS bits and words
+  /// of the dictionary go through the functions of `feed`. It stops between two steps, for
+  /// `feed` to go on, and gives 0, or BR_BAD or BR_BAD_23.
+  fn fast_run(self : &mut Brotli) -> i32 {
+    let limit = self.input.len() - SAFE_BYTES;
+    let mut pos = self.br.pos;
+    let mut bit = self.br.bit;
+    let mut r = 0;
+    while pos <= limit {
+      if self.state == S_COMMAND {
+        if self.left <= 0i64 {
+          break;
+        }
+        if self.cmd.count == 0i64 {
+          self.br.pos = pos;
+          self.br.bit = bit;
+          r = switch_block(&self.input, &mut self.br, &mut self.cmd);
+          pos = self.br.pos;
+          bit = self.br.bit;
+          if r < 0 {
+            break;
+          }
+        }
+        let mut sym = 0;
+        let e = symbol_entry(&self.input, pos, bit, self.cmd_codes.get_ref(self.cmd.current));
+        if e >= 0 {
+          sym = e >> 5;
+          bit = bit + (e & 31);
+          pos = pos + (bit >> 3);
+          bit = bit & 7;
+        } else {
+          self.br.pos = pos;
+          self.br.bit = bit;
+          sym = read_symbol(&self.input, &mut self.br, self.cmd_codes.get_ref(self.cmd.current));
+          pos = self.br.pos;
+          bit = self.br.bit;
+          if sym < 0 {
+            r = sym;
+            break;
+          }
+        }
+        // The extra bits of both lengths, at most 24 each, from one load.
+        let lens = self.commands.get(sym);
+        let n_insert = ((lens >> 24u64) & 255u64) as i32;
+        let n_copy = (lens >> 56u64) as i32;
+        let extra = bits_at(&self.input, pos, bit, n_insert + n_copy);
+        bit = bit + n_insert + n_copy;
+        pos = pos + (bit >> 3);
+        bit = bit & 7;
+        self.cmd.count = self.cmd.count - 1i64;
+        self.insert_left = ((lens & 16777215u64) as i64) + (extra & ((1i64 << (n_insert as i64))
+          - 1i64));
+        self.copy_len = (((lens >> 32u64) & 16777215u64) as i64) + (extra >> (n_insert as i64));
+        self.implicit_distance = sym < 128;
+        if self.insert_left > self.left {
+          r = BR_BAD;
+          break;
+        }
+        self.state = S_LITERALS;
+      } else if self.state == S_LITERALS {
+        let mut p1 = self.p1;
+        let mut p2 = self.p2;
+        let mut todo = self.insert_left;
+        while todo > 0i64 && pos <= limit {
+          if self.lit.count == 0i64 {
+            self.br.pos = pos;
+            self.br.bit = bit;
+            r = switch_block(&self.input, &mut self.br, &mut self.lit);
+            pos = self.br.pos;
+            bit = self.br.bit;
+            if r < 0 {
+              break;
+            }
+          }
+          let mode = self.context_modes.get(self.lit.current);
+          let context = (self.lookup.get(512 * mode + p1) as i32)
+            | (self.lookup.get(512 * mode + 256 + p2) as i32);
+          let tree = self.lit_map.get(64 * self.lit.current + context);
+          let mut s = 0;
+          let e = symbol_entry(&self.input, pos, bit, self.lit_codes.get_ref(tree));
+          if e >= 0 {
+            s = e >> 5;
+            bit = bit + (e & 31);
+            pos = pos + (bit >> 3);
+            bit = bit & 7;
+          } else {
+            self.br.pos = pos;
+            self.br.bit = bit;
+            s = read_symbol(&self.input, &mut self.br, self.lit_codes.get_ref(tree));
+            pos = self.br.pos;
+            bit = self.br.bit;
+            if s < 0 {
+              r = s;
+              break;
+            }
+          }
+          self.lit.count = self.lit.count - 1i64;
+          self.hist.push(s as u8);
+          p2 = p1;
+          p1 = s;
+          todo = todo - 1i64;
+        }
+        let done = self.insert_left - todo;
+        self.total = self.total + done;
+        self.left = self.left - done;
+        self.insert_left = todo;
+        self.p1 = p1;
+        self.p2 = p2;
+        if r < 0 || todo > 0i64 {
+          break;
+        }
+        if self.left <= 0i64 {
+          // The meta-block ends after the literals, and the copy does not count.
+          self.state = S_BLOCK_DONE;
+          break;
+        }
+        self.state = S_DISTANCE;
+      } else if self.state == S_DISTANCE {
+        let mut code = 0;
+        let mut distance = 0i64;
+        if self.implicit_distance {
+          distance = self.dist_rb.get((self.dist_idx + 3) & 3);
+        } else {
+          if self.dst.count == 0i64 {
+            self.br.pos = pos;
+            self.br.bit = bit;
+            r = switch_block(&self.input, &mut self.br, &mut self.dst);
+            pos = self.br.pos;
+            bit = self.br.bit;
+            if r < 0 {
+              break;
+            }
+          }
+          let mut cid = 3;
+          if self.copy_len <= 4i64 {
+            cid = (self.copy_len as i32) - 2;
+          }
+          let tree = self.dist_map.get(4 * self.dst.current + cid);
+          let e = symbol_entry(&self.input, pos, bit, self.dist_codes.get_ref(tree));
+          if e >= 0 {
+            code = e >> 5;
+            bit = bit + (e & 31);
+            pos = pos + (bit >> 3);
+            bit = bit & 7;
+          } else {
+            self.br.pos = pos;
+            self.br.bit = bit;
+            code = read_symbol(&self.input, &mut self.br, self.dist_codes.get_ref(tree));
+            pos = self.br.pos;
+            bit = self.br.bit;
+            if code < 0 {
+              r = code;
+              break;
+            }
+          }
+          if code < 16 {
+            distance = self.recent_distance(code);
+          } else if code < 16 + self.ndirect {
+            distance = (code - 15) as i64;
+          } else {
+            let d = code - self.ndirect - 16;
+            let ndistbits = 1 + (d >> (self.npostfix + 1));
+            let hcode = d >> self.npostfix;
+            let lcode = d & ((1 << self.npostfix) - 1);
+            let offset = ((2i64 + ((hcode & 1) as i64)) << (ndistbits as i64)) - 4i64;
+            let extra = bits_at(&self.input, pos, bit, ndistbits);
+            bit = bit + ndistbits;
+            pos = pos + (bit >> 3);
+            bit = bit & 7;
+            distance = ((offset + extra) << (self.npostfix as i64)) + (lcode as i64)
+              + (self.ndirect as i64) + 1i64;
+          }
+          self.dst.count = self.dst.count - 1i64;
+        }
+        let mut max_distance = self.window;
+        if self.total < max_distance {
+          max_distance = self.total;
+        }
+        if distance > max_distance {
+          if distance > MAX_DISTANCE {
+            r = BR_BAD_23;
+            break;
+          }
+          r = self.dictionary_word(distance - max_distance - 1i64);
+          if r < 0 {
+            break;
+          }
+        } else {
+          // A copy from the output. Distance code 0 keeps the last distances as they are.
+          if !self.implicit_distance && code != 0 {
+            self.dist_rb.set(self.dist_idx & 3, distance);
+            self.dist_idx = self.dist_idx + 1;
+          }
+          let n = self.copy_len as i32;
+          if n > 0 {
+            let from = self.hist.len() - (distance as i32);
+            extend_within(&mut self.hist, from, n);
+            self.emitted(n);
+          }
+          self.left = self.left - self.copy_len;
+        }
+        if self.left < 0i64 {
+          r = BR_BAD;
+          break;
+        }
+        self.state = S_COMMAND;
+      } else {
+        break;
+      }
+    }
+    self.br.pos = pos;
+    self.br.bit = bit;
+    return r;
   }
 
   /// The block state of category `which` (0 literals, 1 commands, 2 distances), to go back to.

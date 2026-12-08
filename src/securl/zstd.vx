@@ -1295,6 +1295,9 @@ impl Zstd {
         let mut ll_state = back_read(block, &mut r, self.ll.log) as i32;
         let mut of_state = back_read(block, &mut r, self.of.log) as i32;
         let mut ml_state = back_read(block, &mut r, self.ml.log) as i32;
+        // The bits of the stream that are left, in a local variable that the compiler keeps in
+        // a register: the reads near the start of the stream make a reader of their own.
+        let mut off = r.offset;
         let before = self.hist.len() as i64;
         let window = self.window;
         let block_max = self.block_max as i64;
@@ -1312,14 +1315,14 @@ impl Zstd {
           let mut offset_value = 0i64;
           let mut match_len = 0i64;
           let mut lit_len = 0i64;
-          if r.offset >= SEQ_FAST_BITS {
+          if off >= SEQ_FAST_BITS {
             // Most sequences read from `w`, the 8 bytes of the stream that end with its next
             // bit, whose top `used` bits were read before. A sequence reads at most 63 bits
             // there before `used` goes over 21, and 42 after, so `w` is loaded again once at
             // most, and `used` stays below 64.
-            let mut top = ((r.offset + 7i64) >> 3i64) as i32;
+            let mut top = ((off + 7i64) >> 3i64) as i32;
             let mut w = le64_at(block, p + top - 8);
-            let mut used = ((top as i64) * 8i64 - r.offset) as u64;
+            let mut used = ((top as i64) * 8i64 - off) as u64;
             offset_value = code_base(of_e) + take(w, used, extra_bits(of_e));
             used = used + extra_bits(of_e);
             match_len = code_base(ml_e) + take(w, used, extra_bits(ml_e));
@@ -1340,9 +1343,15 @@ impl Zstd {
               of_state = next_base(of_e) + (take(w, used, state_bits(of_e)) as i32);
               used = used + state_bits(of_e);
             }
-            r.offset = (top as i64) * 8i64 - (used as i64);
+            off = (top as i64) * 8i64 - (used as i64);
           } else {
             // The last bytes of the stream, where each read checks.
+            let mut r = BackBits {
+              start : p,
+              offset : off,
+              win : 0u64,
+              win_lo : -1i64
+            };
             offset_value = code_base(of_e) + back_read(block, &mut r, extra_bits(of_e) as i32);
             match_len = code_base(ml_e) + back_read(block, &mut r, extra_bits(ml_e) as i32);
             lit_len = code_base(ll_e) + back_read(block, &mut r, extra_bits(ll_e) as i32);
@@ -1354,6 +1363,7 @@ impl Zstd {
               of_state = next_base(of_e)
                 + (back_read(block, &mut r, state_bits(of_e) as i32) as i32);
             }
+            off = r.offset;
           }
           lit_pos = lit_pos + lit_len;
           if lit_pos > (lit_count as i64) || match_len > (BLOCK_MAX as i64) {
@@ -1404,7 +1414,7 @@ impl Zstd {
           self.seqs.push((lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
           i = i + 1;
         }
-        if r.offset != 0i64 {
+        if off != 0i64 {
           return -1;
         }
         self.frame_out = frame_out;
