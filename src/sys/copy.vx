@@ -43,11 +43,10 @@ pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) 
 /// is not inside `v`. Room for all `n` comes first, so the buffer does not move during the copy.
 pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
   let len = v.len();
-  if n < 0 || from < 0 || from >= len {
-    panic("extend_within: the copy does not start inside the bytes");
-  }
   // Most copies: up to 32 bytes from 16 or more back, with room. Two chunks, whatever `n` is.
-  if n <= 2 * CHUNK && len - from >= CHUNK && v.capacity() - len >= 2 * CHUNK {
+  // The others go to a function of their own, so that this one saves no registers.
+  if n >= 0 && n <= 2 * CHUNK && from >= 0 && len - from >= CHUNK
+     && v.capacity() - len >= 2 * CHUNK {
     let s = add(v.as_mut_ptr() as *const u8, from as usize);
     let to = add_mut(v.as_mut_ptr(), len as usize);
     unsafe {
@@ -56,6 +55,15 @@ pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
       v.set_len(len + n);
     }
     return;
+  }
+  extend_within_long(v, from, n);
+}
+
+/// `extend_within` for a copy that is longer, closer or without room.
+fn extend_within_long(v : &mut Vec<u8>, from : i32, n : i32) -> void {
+  let len = v.len();
+  if n < 0 || from < 0 || from >= len {
+    panic("extend_within: the copy does not start inside the bytes");
   }
   if (len as i64) + (n as i64) > 2147483647i64 - 2i64 * (CHUNK as i64) {
     panic("extend_within: the bytes would be too many");
