@@ -986,7 +986,6 @@ impl TlsConfig {
     if w.has_crl && self.verify {
       s.apply_crl_file(&w.crl);
     }
-    s.load_cas();
   }
 
   /// The context of the TLS connections, made at the first.
@@ -998,8 +997,10 @@ impl TlsConfig {
   }
 
   /// What a new connection needs, with one lock: the context of TLS, or with `quic` the one of
-  /// QUIC (null when OpenSSL could not make one), or the error of a setting or of the
-  /// certificate authorities, which each connection fails with.
+  /// QUIC (null when OpenSSL could not make one), or the error of a setting, which each
+  /// connection fails with. A connection of TLS loads the certificate authorities once its
+  /// client hello went (`trust_check`), as libcurl does: the bundle of the system takes
+  /// milliseconds, while the server answers. QUIC loads them here.
   fn ready(self : &TlsConfig, quic : bool) -> Result<*mut i8, TlsError> {
     let mut g = self.made.lock();
     let s = g.get();
@@ -1008,14 +1009,29 @@ impl TlsConfig {
       return Result<*mut i8, TlsError>::Err(tls_error(s.cert_error.code,
         clone_of(&s.cert_error.message)));
     }
-    if self.verify && s.ca.has_ca_error {
-      return Result<*mut i8, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
-        clone_of(&s.ca.ca_error)));
-    }
     if quic {
+      s.load_cas();
+      if self.verify && s.ca.has_ca_error {
+        return Result<*mut i8, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
+          clone_of(&s.ca.ca_error)));
+      }
       return Result<*mut i8, TlsError>::Ok(s.quic_ctx);
     }
     return Result<*mut i8, TlsError>::Ok(s.ctx);
+  }
+
+  /// Load the certificate authorities, once, for a handshake whose client hello went. Gives the
+  /// error that each connection that checks the server fails with when they did not load.
+  fn trust_check(self : &TlsConfig) -> Result<i32, TlsError> {
+    let mut g = self.made.lock();
+    let s = g.get();
+    self.make(s);
+    s.load_cas();
+    if self.verify && s.ca.has_ca_error {
+      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
+        clone_of(&s.ca.ca_error)));
+    }
+    return Result<i32, TlsError>::Ok(0);
   }
 
   /// Whether a setting could not be applied, so that each TLS connection fails.
@@ -1042,19 +1058,21 @@ impl TlsConfig {
     return self.verify;
   }
 
-  /// The file of certificate authorities that the connections trust, or empty.
+  /// The file of certificate authorities that the connections trust, or empty. It loads them.
   pub fn ca_file(self : &TlsConfig) -> Vec<u8> {
     let mut g = self.made.lock();
     let s = g.get();
     self.make(s);
+    s.load_cas();
     return clone_of(&s.ca.ca_file);
   }
 
-  /// The folder of certificate authorities that the connections trust, or empty.
+  /// The folder of certificate authorities that the connections trust, or empty. It loads them.
   pub fn ca_dir(self : &TlsConfig) -> Vec<u8> {
     let mut g = self.made.lock();
     let s = g.get();
     self.make(s);
+    s.load_cas();
     return clone_of(&s.ca.ca_dir);
   }
 
@@ -1076,7 +1094,7 @@ impl TlsMade {
   fn load_cas(self : &mut TlsMade) -> void {
     let ctx = self.ctx;
     let s = &mut self.ca;
-    if s.loaded {
+    if s.loaded || is_null(ctx as *const i8) {
       return;
     }
     s.loaded = true;
@@ -1876,8 +1894,9 @@ impl NetStream {
     loop {
       let r = unsafe { SSL_connect(ssl) };
       if first {
-        // curl loads its CRL file once the client hello went.
+        // curl loads its certificate authorities and its CRL file once the client hello went.
         first = false;
+        let _trust = config.trust_check()?;
         let _crl = crl_check(config)?;
       }
       if r == 1 {
@@ -1944,6 +1963,7 @@ impl NetStream {
       if first {
         first = false;
         let _hello = self.flush_inner()?;
+        let _trust = config.trust_check()?;
         let _crl = crl_check(config)?;
       }
       if r == 1 {

@@ -3587,6 +3587,43 @@ looked_up : &mut Lookups) -> Result<Conn, Failure> {
     looked_up);
 }
 
+/// `race_connect` for a host with one address: the same steps, with its connect in this task.
+/// A task, its channel and the end of its block cost more than the connect on a local network.
+fn connect_alone(network : &Network, cfg : &Config, candidate : &Vec<u8>, names : &ConnNames,
+options : &SocketOptions, deadline : Instant, info : &mut TransferInfo, console : &mut Console,
+looked_up : &mut Lookups, started : &Instant) -> Result<Conn, Failure> {
+  let scope = attempt_lines(cfg, candidate, options, console, looked_up);
+  let texts = dial_texts(candidate, scope)?;
+  let mut notes = Vec<Vec<u8>>::new();
+  let dialed = dial_here(network, &texts, deadline, &options.bind, options.zone_scope,
+    &mut notes);
+  let mut warnings = Vec<Vec<u8>>::new();
+  let opened = finish_dial(dialed, &texts.target, candidate, names, deadline, options, started,
+    &mut notes, &mut warnings);
+  if cfg.verbose {
+    for note in notes.iter() {
+      verbose_info(console, note);
+    }
+  }
+  if !cfg.silent {
+    for w in warnings.iter() {
+      console.to_stderr(&message_lines("Warning: ", w, cfg.columns));
+    }
+  }
+  match opened {
+    Result<Conn, Failure>::Ok(c) => {
+      let mut conn = c;
+      info.remote_address = clone_bytes(&conn.remote_address);
+      info.local_address = clone_bytes(&conn.local_address);
+      trace_connected(&mut conn, console);
+      return Result<Conn, Failure>::Ok(conn);
+    },
+    Result<Conn, Failure>::Err(f) => {
+      return Result<Conn, Failure>::Err(f);
+    }
+  }
+}
+
 /// Connect to one of `candidates` as libcurl's happy eyeballs do: each connect runs in a task
 /// of its own. The first one starts at once, and the next one when the ones before it failed,
 /// or `--happy-eyeballs-timeout-ms` after the start of the one before it. The first connect
@@ -3596,6 +3633,10 @@ fn race_connect(network : &Network, cfg : &Config, candidates : &Vec<Vec<u8>>,
 names : &ConnNames, options : &SocketOptions, deadline : Instant, info : &mut TransferInfo,
 console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
   let started = Instant::now();
+  if candidates.len() == 1 {
+    return connect_alone(network, cfg, candidates.get_ref(0), names, options, deadline, info,
+      console, looked_up, &started);
+  }
   let (tx, rx) = channel<DialDone>(candidates.len() as i64);
   let mut race = Eyeballs::new(candidates.len(), cfg.happy_eyeballs_ms);
   let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");

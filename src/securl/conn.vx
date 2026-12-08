@@ -1054,6 +1054,13 @@ impl Eyeballs {
   }
 }
 
+/// The connect of `texts`, from `bind`, which gives up at `deadline`, in the task of the caller:
+/// for a host with one address, which needs no race. curl's lines of `-v` go to `notes`.
+pub fn dial_here(network : &Network, texts : &DialTexts, deadline : Instant, bind : &LocalBind,
+zone_scope : u32, notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure> {
+  return connect_bound(network, &texts.target, &texts.dial, deadline, bind, zone_scope, notes);
+}
+
 /// The connect of address number `index`, in a task of happy eyeballs, from `bind`, which
 /// gives up at `deadline`. It sends what it gives to `done`. A cancel of the task ends the wait
 /// of the connect. Then the send gives up too, and the drop of a stream closes it.
