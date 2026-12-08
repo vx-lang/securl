@@ -867,10 +867,23 @@ impl Xxh64 {
       self.stripe(&full, 0);
       self.buf = Vec<u8>::new();
     }
+    // The four lanes stay in local variables for the stripes, which the compiler keeps in
+    // registers.
+    let mut v1 = self.v1;
+    let mut v2 = self.v2;
+    let mut v3 = self.v3;
+    let mut v4 = self.v4;
     while to - i >= 32 {
-      self.stripe(src, i);
+      v1 = xxh_round(v1, le64(src, i));
+      v2 = xxh_round(v2, le64(src, i + 8));
+      v3 = xxh_round(v3, le64(src, i + 16));
+      v4 = xxh_round(v4, le64(src, i + 24));
       i = i + 32;
     }
+    self.v1 = v1;
+    self.v2 = v2;
+    self.v3 = v3;
+    self.v4 = v4;
     while i < to {
       self.buf.push(src.get(i));
       i = i + 1;
