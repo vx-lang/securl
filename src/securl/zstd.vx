@@ -35,6 +35,8 @@ const BLOCK_MAX : i32 = 131072;
 const WINDOW_LIMIT : i64 = 134217729i64;
 // The entries of each table of `seq_entries`: 2 to the largest log, ML_MAX_LOG.
 const TABLE_SIZE : i32 = 512;
+// The entries of `HufTable.dec`: those of a code of 11 bits, the longest.
+const HUF_TABLE : i32 = 2048;
 
 // The largest symbol of each code of the sequences, and the largest accuracy of its table.
 const LL_MAX_CODE : i32 = 35;
@@ -79,11 +81,11 @@ struct FseTable {
 }
 
 /// A Huffman decoding table for the literals: for each value of `max_bits` bits, its symbol
-/// and the length of its code.
+/// and the length of its code in one number, `length * 256 + symbol`, then 0 up to HUF_TABLE
+/// entries.
 struct HufTable {
   max_bits : i32,
-  symbols : Vec<u8>,
-  bits : Vec<i32>,
+  dec : Vec<i32>,
   ready : bool,
 }
 
@@ -182,8 +184,7 @@ fn copy_fse(t : &FseTable) -> FseTable {
 fn empty_huf() -> HufTable {
   return HufTable {
     max_bits : 0,
-    symbols : Vec<u8>::new(),
-    bits : Vec<i32>::new(),
+    dec : Vec<i32>::new(),
     ready : false
   };
 }
@@ -551,13 +552,11 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
   for l in lengths.iter() {
     rank_count.set(*l, rank_count.get(*l) + 1);
   }
-  let size = 1 << max_bits;
-  let mut symbols = Vec<u8>::with_capacity(size);
-  let mut bits = Vec<i32>::with_capacity(size);
+  // The longest codes first, each over a range of the table.
+  let mut dec = Vec<i32>::with_capacity(HUF_TABLE);
   i = 0;
-  while i < size {
-    symbols.push(0u8);
-    bits.push(0);
+  while i < HUF_TABLE {
+    dec.push(0);
     i = i + 1;
   }
   let mut rank_idx = Vec<i32>::new();
@@ -568,14 +567,7 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
   }
   let mut b = max_bits;
   while b >= 1 {
-    let from = rank_idx.get(b);
-    let to = from + rank_count.get(b) * (1 << (max_bits - b));
-    rank_idx.set(b - 1, to);
-    let mut k = from;
-    while k < to {
-      bits.set(k, b);
-      k = k + 1;
-    }
+    rank_idx.set(b - 1, rank_idx.get(b) + rank_count.get(b) * (1 << (max_bits - b)));
     b = b - 1;
   }
   let mut s = 0;
@@ -586,7 +578,7 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
       let n = 1 << (max_bits - l);
       let mut k = 0;
       while k < n {
-        symbols.set(code + k, s as u8);
+        dec.set(code + k, l * 256 + s);
         k = k + 1;
       }
       rank_idx.set(l, code + n);
@@ -594,8 +586,7 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
     s = s + 1;
   }
   h.max_bits = max_bits;
-  h.symbols = symbols;
-  h.bits = bits;
+  h.dec = dec;
   h.ready = true;
   return true;
 }
@@ -680,17 +671,50 @@ fn read_huf(src : &Vec<u8>, start : i32, end : i32, h : &mut HufTable) -> i32 {
 
 /// Decode `count` literals of the Huffman stream `src[start..end)` into `out`. False when the
 /// stream is bad or does not end with its last literal.
-fn huf_stream(src : &Vec<u8>, start : i32, end : i32, h : &HufTable, count : i32,
+fn huf_stream(src : &Vec<u8>, start : i32, end : i32, h : &mut HufTable, count : i32,
 out : &mut Vec<u8>) -> bool {
   match back_bits(src, start, end) {
     Option<BackBits>::Some(r0) => {
       let mut r = r0;
       let mask = (1 << h.max_bits) - 1;
-      let mut state = back_read(src, &mut r, h.max_bits) as i32;
       let mut i = 0;
+      // Most literals: the next `max_bits` bits of the stream, at `left`, from `win`, the 8
+      // bytes that end with them, and both the symbol and the length from one entry of `dec`.
+      // `dec` and the output are in local variables, whose places and lengths the compiler then
+      // keeps in registers, and the test of the size of `dec` lets it drop the check of each
+      // index.
+      let mut left = r.offset;
+      let mut dec = Vec<i32>::new();
+      swap(&mut dec, &mut h.dec);
+      let mut o = Vec<u8>::new();
+      swap(&mut o, out);
+      if dec.len() >= HUF_TABLE {
+        let mb = h.max_bits as i64;
+        let mut win = 0u64;
+        let mut win_lo = left;
+        while i < count && left >= 64i64 + mb {
+          if left - mb < win_lo {
+            let end_byte = ((left + 7i64) >> 3i64) as i32;
+            win = le64_at(src, start + end_byte - 8);
+            win_lo = ((end_byte - 8) as i64) * 8i64;
+          }
+          let state = ((win >> ((left - mb - win_lo) as u64)) as i32) & mask;
+          let e = dec.get(state & (HUF_TABLE - 1));
+          o.push((e & 255) as u8);
+          left = left - ((e >> 8) as i64);
+          i = i + 1;
+        }
+      }
+      swap(&mut o, out);
+      swap(&mut dec, &mut h.dec);
+      // The last literals, near the start of the stream, as the format says: `state` has the
+      // last `max_bits` bits read.
+      r.offset = left;
+      let mut state = back_read(src, &mut r, h.max_bits) as i32;
       while i < count {
-        out.push(h.symbols.get(state));
-        let nb = h.bits.get(state);
+        let e = h.dec.get(state);
+        out.push((e & 255) as u8);
+        let nb = e >> 8;
         let rest = back_read(src, &mut r, nb) as i32;
         state = ((state << nb) + rest) & mask;
         i = i + 1;
@@ -782,41 +806,41 @@ max_log : i32, t : &mut FseTable, default : &FseTable) -> i32 {
 /// the base of the next state (48 to 63); then 0 up to TABLE_SIZE entries. False when a symbol is
 /// not a code of `kind`, or a table has more bits than a code may have.
 fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
-  let mut seq = Vec<u64>::with_capacity(t.symbols.len());
+  // The base and the extra bits of each code of `kind`, in their places of an entry.
+  let mut max_code = OF_MAX_CODE;
+  if kind == KIND_LL {
+    max_code = LL_MAX_CODE;
+  } else if kind == KIND_ML {
+    max_code = ML_MAX_CODE;
+  }
+  let mut codes = Vec<u64>::with_capacity(max_code + 1);
+  let mut c = 0;
+  while c <= max_code {
+    let mut base = 1i64 << (c as i64);
+    let mut extra = c;
+    if kind == KIND_LL {
+      base = ll_base(c);
+      extra = ll_bits(c);
+    } else if kind == KIND_ML {
+      base = ml_base(c);
+      extra = ml_bits(c);
+    }
+    codes.push((base as u64) | ((extra as u64) << 32u64));
+    c = c + 1;
+  }
+  let mut seq = Vec<u64>::with_capacity(TABLE_SIZE);
   let mut i = 0;
   while i < t.symbols.len() {
     let code = t.symbols.get(i);
-    let mut base = 0i64;
-    let mut extra = 0;
-    if code < 0 {
+    if code < 0 || code > max_code {
       return false;
-    }
-    if kind == KIND_LL {
-      if code > LL_MAX_CODE {
-        return false;
-      }
-      base = ll_base(code);
-      extra = ll_bits(code);
-    } else if kind == KIND_ML {
-      if code > ML_MAX_CODE {
-        return false;
-      }
-      base = ml_base(code);
-      extra = ml_bits(code);
-    } else {
-      if code > OF_MAX_CODE {
-        return false;
-      }
-      base = 1i64 << (code as i64);
-      extra = code;
     }
     let nb = t.bits.get(i);
     let next = t.base.get(i);
     if nb < 0 || nb > LL_MAX_LOG || next < 0 || next > 65535 {
       return false;
     }
-    seq.push((base as u64) | ((extra as u64) << 32u64) | ((nb as u64) << 40u64)
-      | ((next as u64) << 48u64));
+    seq.push(codes.get(code) | ((nb as u64) << 40u64) | ((next as u64) << 48u64));
     i = i + 1;
   }
   // Up to TABLE_SIZE, for `decode_seqs`. A state is below the size of its table, so it never
@@ -1174,7 +1198,7 @@ impl Zstd {
         }
       }
       if streams == 1 {
-        if !huf_stream(block, q, stop, &self.huf, regen, &mut lits) {
+        if !huf_stream(block, q, stop, &mut self.huf, regen, &mut lits) {
           return self.bad_block();
         }
       } else {
@@ -1196,10 +1220,10 @@ impl Zstd {
         if last_part < 0 {
           return self.bad_block();
         }
-        if !huf_stream(block, a, b, &self.huf, part, &mut lits)
-           || !huf_stream(block, b, c, &self.huf, part, &mut lits)
-           || !huf_stream(block, c, d, &self.huf, part, &mut lits)
-           || !huf_stream(block, d, stop, &self.huf, last_part, &mut lits) {
+        if !huf_stream(block, a, b, &mut self.huf, part, &mut lits)
+           || !huf_stream(block, b, c, &mut self.huf, part, &mut lits)
+           || !huf_stream(block, c, d, &mut self.huf, part, &mut lits)
+           || !huf_stream(block, d, stop, &mut self.huf, last_part, &mut lits) {
           return self.bad_block();
         }
       }
@@ -1307,7 +1331,8 @@ impl Zstd {
     seqs.clear();
     seqs.reserve(nb_seq);
     let mut result = false;
-    // The tables have TABLE_SIZE entries (`seq_entries`): the check tells the compiler.
+    // The tables have TABLE_SIZE entries (`seq_entries`). The loop tests it too: the compiler
+    // moves the test out of the loop, and then needs no check of the indexes in it.
     let mut count = nb_seq;
     if ll.len() < TABLE_SIZE || ml.len() < TABLE_SIZE || of.len() < TABLE_SIZE {
       count = 0;
@@ -1328,7 +1353,8 @@ impl Zstd {
         let mut rep2 = self.rep2;
         let mut bad = count == 0;
         let mut i = 0;
-        while i < count {
+        while i < count && ll.len() >= TABLE_SIZE && ml.len() >= TABLE_SIZE
+              && of.len() >= TABLE_SIZE {
           let ll_e = ll.get(ll_state & (TABLE_SIZE - 1));
           let ml_e = ml.get(ml_state & (TABLE_SIZE - 1));
           let of_e = of.get(of_state & (TABLE_SIZE - 1));
