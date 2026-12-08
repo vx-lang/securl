@@ -81,6 +81,18 @@ fn quiet_failure(code : i32, text : *const i8) -> Failure {
 
 impl Decoder {
   /// Decode `piece`, the next part of the body, and give the bytes that came out.
+  /// The most input to give `feed` at once, or 0 for no limit. The decoders of br and zstd keep
+  /// a window of up to 16 MB, and copy each output out of it: from a piece of 16 KB, about
+  /// 100 KB, which the processor still has in its cache. From a read of 88 KB, the copy is
+  /// slower, and a download of 100 MB of brotli takes 15 ms more. The decoder of gzip keeps
+  /// only 32 KB, and saves them after each piece: it is faster with large ones.
+  pub fn piece_size(self : &Decoder) -> i32 {
+    if self.coding == CODING_BR || self.coding == CODING_ZSTD {
+      return 16384;
+    }
+    return 0;
+  }
+
   pub fn feed(self : &mut Decoder, piece : &Vec<u8>) -> Result<Vec<u8>, Failure> {
     if self.coding == CODING_ZSTD {
       match self.zstd.feed(piece) {

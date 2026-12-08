@@ -1102,6 +1102,25 @@ impl Output {
       return Result<i32, Failure>::Ok(0);
     }
     if self.decoders.len() > 0 || self.unknown_encoding {
+      let mut piece = 0;
+      if self.decoders.len() > 0 {
+        piece = self.decoders.get_ref(0).piece_size();
+      }
+      if piece > 0 && bytes.len() > piece {
+        // The first decoder takes the bytes in pieces of its size (`piece_size`), and each
+        // output goes out before the next piece.
+        let mut at = 0;
+        while at < bytes.len() {
+          let mut end = at + piece;
+          if end > bytes.len() {
+            end = bytes.len();
+          }
+          let decoded = self.decoded(&range_of(bytes, at, end))?;
+          let _w = self.put(console, &decoded)?;
+          at = end;
+        }
+        return Result<i32, Failure>::Ok(0);
+      }
       let decoded = self.decoded(bytes)?;
       return self.put(console, &decoded);
     }
