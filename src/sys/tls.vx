@@ -76,6 +76,7 @@ extern "C" {
   fn X509_verify_cert_error_string(code : i64) -> *const i8;
   fn ERR_get_error() -> u64;
   fn ERR_clear_error() -> void;
+  fn ERR_peek_error() -> u64;
   fn ERR_error_string_n(code : u64, buffer : *mut i8, len : u64) -> void;
   // `fds` points at one `struct pollfd`: an `int` file descriptor, then the `short` events and
   // the `short` events that happened. Two `i32` values hold it on a little-endian machine.
@@ -222,6 +223,15 @@ struct TlsSession {
   alpn : Vec<u8>,
   // The check of the certificate of the connection, as SSL_get_verify_result gave it.
   verify_result : i64,
+}
+
+/// Clear OpenSSL's queue of errors of this thread when it has one. `ERR_clear_error` frees the
+/// parts of each of its slots even when the queue is empty, and QUIC clears it at each read that
+/// finds nothing.
+fn clear_errors() -> void {
+  if unsafe { ERR_peek_error() } != 0u64 {
+    unsafe { ERR_clear_error(); }
+  }
 }
 
 /// The session of `ssl` to resume later, as libcurl's `Curl_ossl_add_session` keeps it.
@@ -486,7 +496,7 @@ struct OpenSslError {
 /// Take the oldest error from the error queue of OpenSSL, and empty the queue.
 fn take_openssl_error() -> OpenSslError {
   let code = unsafe { ERR_get_error() };
-  unsafe { ERR_clear_error(); }
+  clear_errors();
   if code == 0u64 {
     return OpenSslError {
       code : 0u64,
@@ -933,7 +943,7 @@ impl TlsConfig {
     if is_null(ctx as *const i8) {
       s.has_cert_error = true;
       s.cert_error = tls_error(CURLE_SSL_CONNECT_ERROR, lit("SSL: could not create a context"));
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return;
     }
     s.ctx = ctx;
@@ -966,7 +976,7 @@ impl TlsConfig {
         }
       }
     }
-    unsafe { ERR_clear_error(); }
+    clear_errors();
     let w = &self.wants;
     if w.has_versions {
       s.apply_versions(w.min, w.max);
@@ -1123,7 +1133,7 @@ impl TlsMade {
       // As a curl built with CURL_CA_FALLBACK: the paths that OpenSSL knows.
       let _paths = unsafe { SSL_CTX_set_default_verify_paths(ctx) };
     }
-    unsafe { ERR_clear_error(); }
+    clear_errors();
   }
 
   /// The versions of `TlsConfig::set_versions`.
@@ -1209,7 +1219,7 @@ impl TlsMade {
         }
       }
     }
-    unsafe { ERR_clear_error(); }
+    clear_errors();
   }
 }
 
@@ -1305,7 +1315,7 @@ impl TlsMade {
       self.crl_error = lit("error loading CRL file: ");
       push_bytes(&mut self.crl_error, file);
     }
-    unsafe { ERR_clear_error(); }
+    clear_errors();
   }
 }
 
@@ -1426,7 +1436,7 @@ impl TlsMade {
     }
     self.has_cert_error = true;
     self.cert_error = tls_error(CURLE_SSL_CIPHER, m);
-    unsafe { ERR_clear_error(); }
+    clear_errors();
   }
 }
 
@@ -1608,6 +1618,10 @@ struct NetStream {
   // and its address. A stream that `quic_free` freed is null, at address 0.
   streams : Vec<*mut i8>,
   stream_addrs : Vec<u64>,
+  // The sessions of `ssl` and of `inner` that `new_tls_session` gave last, with a reference
+  // each, so that a new session cannot have the address of one of them. Null for none.
+  given : *mut i8,
+  given_inner : *mut i8,
 
   invariant true,
 }
@@ -1721,7 +1735,9 @@ impl NetStream {
       tls_part : TRC_SSL,
       plain_part : plain_part,
       streams : Vec<*mut i8>::new(),
-      stream_addrs : Vec<u64>::new()
+      stream_addrs : Vec<u64>::new(),
+      given : null_mut<i8>(),
+      given_inner : null_mut<i8>()
     };
   }
 
@@ -1869,6 +1885,44 @@ impl NetStream {
       return session_of(self.inner);
     }
     return session_of(self.ssl);
+  }
+
+  /// `tls_session`, when OpenSSL has a session other than the one that this gave last: a new
+  /// ticket of TLS 1.3 is a new session. The bytes of a session that did not change are not
+  /// written out again for each request of the connection.
+  pub fn new_tls_session(self : &mut NetStream, of_proxy : bool) -> Option<TlsSession> {
+    let inner = !of_proxy && !is_null(self.inner as *const i8);
+    let mut ssl = self.ssl;
+    let mut last = self.given;
+    if inner {
+      ssl = self.inner;
+      last = self.given_inner;
+    }
+    if is_null(ssl as *const i8) {
+      return Option<TlsSession>::None();
+    }
+    let now = unsafe { SSL_get1_session(ssl as *const i8) };
+    if is_null(now as *const i8) {
+      return Option<TlsSession>::None();
+    }
+    if eq(now as *const i8, last as *const i8) {
+      unsafe { SSL_SESSION_free(now); }
+      return Option<TlsSession>::None();
+    }
+    // The new one keeps the reference that SSL_get1_session took.
+    if !is_null(last as *const i8) {
+      unsafe { SSL_SESSION_free(last); }
+    }
+    if inner {
+      self.given_inner = now;
+    } else {
+      self.given = now;
+    }
+    let s = session_of(ssl);
+    if s.der.len() == 0 {
+      return Option<TlsSession>::None();
+    }
+    return Option<TlsSession>::Some(s);
   }
 
   /// OpenSSL's check of the certificate of the server, or with `of_proxy` of an HTTPS proxy: 0
@@ -2157,7 +2211,7 @@ impl NetStream {
         continue;
       }
       let error = take_openssl_error();
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return Result<u64, TlsError>::Err(write_failure(e, &error));
     }
     return Result<u64, TlsError>::Ok(bytes.len() as u64);
@@ -2271,7 +2325,7 @@ impl NetStream {
           return Result<u64, TlsError>::Err(read_error(&alert));
         }
       }
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return Result<u64, TlsError>::Err(write_failure(e, &error));
     }
     return Result<u64, TlsError>::Ok(bytes.len() as u64);
@@ -2355,7 +2409,7 @@ impl NetStream {
       return Result<i32, TlsError>::Ok(0);
     }
     let checked = cert_status(ssl, config.ctx());
-    unsafe { ERR_clear_error(); }
+    clear_errors();
     self.status_note = checked.note;
     if checked.failed {
       return Result<i32, TlsError>::Err(checked.error);
@@ -2526,7 +2580,7 @@ fn basic_status(ssl : *mut i8, ctx : *mut i8, basic : *mut i8) -> StatusCheck {
 fn handshake_error(ssl : *mut i8, identity : &PeerIdentity) -> TlsError {
   let verify_result = unsafe { SSL_get_verify_result(ssl) };
   if identity.checked && verify_result != 0i64 {
-    unsafe { ERR_clear_error(); }
+    clear_errors();
     let mut m = lit("SSL certificate problem: ");
     push_bytes(&mut m, &bytes_of_c_string(unsafe { X509_verify_cert_error_string(verify_result) }));
     return tls_error(CURLE_PEER_FAILED_VERIFICATION, m);
@@ -3171,6 +3225,8 @@ fn alpn_selected(ssl : *mut i8) -> Vec<u8> {
 /// stream, reset it with the error `code`, or the connection closed.
 struct QuicRead {
   data : Vec<u8>,
+  // How many bytes came: those of `data`, or those that `quic_read_into` added.
+  got : i32,
   fin : bool,
   reset : bool,
   code : i64,
@@ -3208,7 +3264,7 @@ fn quic_handshake_error(ssl : *mut i8, identity : &PeerIdentity) -> TlsError {
     }
     k = k + 1;
   }
-  unsafe { ERR_clear_error(); }
+  clear_errors();
   if refused {
     return tls_error(CURLE_COULDNT_CONNECT, lit("Could not connect to server"));
   }
@@ -3292,7 +3348,7 @@ impl NetStream {
       }
       let e = unsafe { SSL_get_error(ssl, r) };
       if e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE {
-        unsafe { ERR_clear_error(); }
+        clear_errors();
         if !self.quic_wait(until, -1)? {
           return Result<i32, TlsError>::Err(timed_out());
         }
@@ -3319,7 +3375,7 @@ impl NetStream {
   /// that go out, and its timers.
   pub fn quic_tick(self : &mut NetStream) -> void {
     let _handled = unsafe { SSL_handle_events(self.ssl) };
-    unsafe { ERR_clear_error(); }
+    clear_errors();
   }
 
   /// Whether the QUIC connection has something for the program now, with no tick: bytes or
@@ -3355,7 +3411,7 @@ impl NetStream {
       SSL_poll(items.as_mut_ptr(), (items.len() / 4) as u64, 32u64, now.as_mut_ptr(),
         SSL_POLL_FLAG_NO_HANDLE_EVENTS, found.as_mut_ptr())
     };
-    unsafe { ERR_clear_error(); }
+    clear_errors();
     return polled == 1 && found.get(0) > 0u64;
   }
 
@@ -3413,7 +3469,7 @@ impl NetStream {
     let a = unsafe { SSL_new_stream(self.ssl, flags) };
     let s = unsafe { a as *mut i8 };
     if a == 0u64 {
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return Result<i32, TlsError>::Err(tls_error(CURLE_SEND_ERROR,
         lit("QUIC: the server allows no new stream")));
     }
@@ -3427,7 +3483,7 @@ impl NetStream {
     let a = unsafe { SSL_accept_stream(self.ssl, SSL_ACCEPT_STREAM_NO_BLOCK) };
     let s = unsafe { a as *mut i8 };
     if a == 0u64 {
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return -1;
     }
     self.streams.push(s);
@@ -3468,7 +3524,7 @@ impl NetStream {
     }
     let e = unsafe { SSL_get_error(s, r) };
     if e == SSL_ERROR_WANT_WRITE || e == SSL_ERROR_WANT_READ {
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return Result<i32, TlsError>::Ok(0);
     }
     let error = take_openssl_error();
@@ -3480,6 +3536,7 @@ impl NetStream {
     let s = self.streams.get(h);
     let mut out = QuicRead {
       data : Vec<u8>::new(),
+      got : 0,
       fin : false,
       reset : false,
       code : 0i64,
@@ -3497,10 +3554,64 @@ impl NetStream {
       }
       unsafe { buffer.set_len(n); }
       out.data = buffer;
+      out.got = n;
       return out;
     }
     let e = unsafe { SSL_get_error(s, r) };
-    unsafe { ERR_clear_error(); }
+    clear_errors();
+    if e == SSL_ERROR_WANT_READ {
+      return out;
+    }
+    if e == SSL_ERROR_ZERO_RETURN {
+      out.fin = true;
+      return out;
+    }
+    if unsafe { SSL_get_stream_read_state(s) } == SSL_STREAM_STATE_RESET_REMOTE {
+      let mut code = Vec<u64>::new();
+      code.push(0u64);
+      let _c = unsafe { SSL_get_stream_read_error_code(s, code.as_mut_ptr()) };
+      out.reset = true;
+      out.code = code.get(0) as i64;
+      return out;
+    }
+    out.closed = true;
+    return out;
+  }
+
+  /// `quic_read`, with the bytes added to the end of `into`, which grows by at most `max`:
+  /// no buffer of its own for each read, and no copy of the bytes after it.
+  pub fn quic_read_into(self : &mut NetStream, h : i32, into : &mut Vec<u8>, max : i32)
+  -> QuicRead {
+    let s = self.streams.get(h);
+    let mut out = QuicRead {
+      data : Vec<u8>::new(),
+      got : 0,
+      fin : false,
+      reset : false,
+      code : 0i64,
+      closed : false
+    };
+    if max <= 0 || into.len() > 2147483647 - max {
+      panic("quic_read_into: no room for the bytes");
+    }
+    into.reserve(max);
+    let len = into.len();
+    let mut got = Vec<u64>::new();
+    got.push(0u64);
+    let r = unsafe {
+      SSL_read_ex(s, add_mut(into.as_mut_ptr(), len as usize), max as u64, got.as_mut_ptr())
+    };
+    if r == 1 {
+      let n = got.get(0) as i32;
+      if n < 0 || n > max {
+        panic("quic_read_into: OpenSSL read more than it was given room for");
+      }
+      unsafe { into.set_len(len + n); }
+      out.got = n;
+      return out;
+    }
+    let e = unsafe { SSL_get_error(s, r) };
+    clear_errors();
     if e == SSL_ERROR_WANT_READ {
       return out;
     }
@@ -3527,7 +3638,7 @@ impl NetStream {
     let _r = unsafe {
       SSL_stream_reset(self.streams.get(h), args.as_mut_ptr() as *const u64, 8u64)
     };
-    unsafe { ERR_clear_error(); }
+    clear_errors();
   }
 
   /// Free the stream `h`. Its handle is not used again.
@@ -3556,7 +3667,7 @@ impl NetStream {
       i = i + 1;
     }
     if unsafe { SSL_get_conn_close_info(self.ssl, info.as_mut_ptr(), 40u64) } != 1 {
-      unsafe { ERR_clear_error(); }
+      clear_errors();
       return out;
     }
     out.closed = true;
@@ -3588,6 +3699,12 @@ impl Drop for NetStream {
   /// this. The close message of the inner connection goes out with one write of
   /// the outer one, which does not wait.
   fn drop(self : &mut NetStream) -> void {
+    if !is_null(self.given as *const i8) {
+      unsafe { SSL_SESSION_free(self.given); }
+    }
+    if !is_null(self.given_inner as *const i8) {
+      unsafe { SSL_SESSION_free(self.given_inner); }
+    }
     // A QUIC connection frees its streams, then closes with H3_NO_ERROR (RFC 9114, 8.1), as
     // HTTP/3 is all that it carries.
     if self.is_quic() {

@@ -326,6 +326,8 @@ struct H3 {
   // The bytes of the control stream of the server, and of the request stream, not parsed yet.
   control_in : Vec<u8>,
   request_in : Vec<u8>,
+  // The bytes of `request_in` before this are parsed (`used_in`).
+  request_at : i32,
   // The bytes of the DATA frame that the request stream is in that did not come yet.
   data_left : i64,
   // The streams of the server whose type did not all come yet: the type so far, and how many
@@ -376,6 +378,7 @@ fn h3_with(qpack : Qpack) -> H3 {
     next_stream_id : 0i64,
     control_in : Vec<u8>::new(),
     request_in : Vec<u8>::new(),
+    request_at : 0,
     data_left : 0i64,
     new_streams : Vec<i32>::new(),
     new_types : Vec<i64>::new(),
@@ -614,10 +617,9 @@ fn pump(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
     came = true;
   }
   if h.request >= 0 && !h.end_stream && !h.reset {
-    while h.request_in.len() < H3_REQUEST_BUFFER {
-      let r = c.stream.quic_read(h.request, 65536);
-      if r.data.len() > 0 {
-        append(&mut h.request_in, &r.data);
+    while h.request_in.len() - h.request_at < H3_REQUEST_BUFFER {
+      let r = c.stream.quic_read_into(h.request, &mut h.request_in, 65536);
+      if r.got > 0 {
         came = true;
       }
       if r.fin {
@@ -634,7 +636,7 @@ fn pump(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
       if r.closed {
         return Result<bool, Failure>::Err(h3_closed(h));
       }
-      if r.data.len() == 0 {
+      if r.got == 0 {
         break;
       }
     }
@@ -674,23 +676,24 @@ fn request_event(h : &mut H3, c : &mut Conn) -> Result<H3Event, Failure> {
     return h3_event(H3_EV_RESET, Vec<u8>::new());
   }
   loop {
+    let avail = h.request_in.len() - h.request_at;
     if h.data_left > 0i64 {
-      if h.request_in.len() == 0 {
+      if avail == 0 {
         break;
       }
-      let mut n = h.request_in.len();
+      let mut n = avail;
       if (n as i64) > h.data_left {
         n = h.data_left as i32;
       }
-      let bytes = range_of(&h.request_in, 0, n);
-      h.request_in = rest_from(&h.request_in, n);
+      let bytes = range_of(&h.request_in, h.request_at, h.request_at + n);
+      used_in(h, n);
       h.data_left = h.data_left - (n as i64);
       return h3_event(H3_EV_DATA, bytes);
     }
-    if h.request_in.len() == 0 {
+    if avail == 0 {
       break;
     }
-    let kind = read_varint(&h.request_in, 0);
+    let kind = read_varint(&h.request_in, h.request_at);
     let len = read_varint(&h.request_in, kind.next);
     if kind.next < 0 || len.next < 0 {
       break;
@@ -705,34 +708,50 @@ fn request_event(h : &mut H3, c : &mut Conn) -> Result<H3Event, Failure> {
       if !h.head_done {
         return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_FRAME_UNEXPECTED));
       }
-      h.request_in = rest_from(&h.request_in, len.next);
+      used_in(h, len.next - h.request_at);
       h.data_left = len.value;
       continue;
     }
     // HEADERS, or a frame of an unknown type, whole.
-    let f = read_h3_frame(&h.request_in, 0);
+    let f = read_h3_frame(&h.request_in, h.request_at);
     if f.next == -2 {
       return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
     }
     if f.next < 0 {
       break;
     }
-    h.request_in = rest_from(&h.request_in, f.next);
+    used_in(h, f.next - h.request_at);
     if f.kind == H3_HEADERS {
       return h3_event(H3_EV_HEADERS, f.payload);
     }
   }
   if h.end_stream {
-    if h.request_in.len() > 0 || h.data_left > 0i64 {
+    if h.request_in.len() > h.request_at || h.data_left > 0i64 {
       // The stream ended inside a frame.
       return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_FRAME_ERROR));
     }
     return h3_event(H3_EV_END, Vec<u8>::new());
   }
-  if h.request_in.len() >= H3_REQUEST_BUFFER {
+  if h.request_in.len() - h.request_at >= H3_REQUEST_BUFFER {
     return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
   }
   return h3_event(H3_EV_NONE, Vec<u8>::new());
+}
+
+/// Mark the next `n` bytes of `request_in` as parsed. The buffer drops the parsed bytes when it
+/// has no others, keeping its room, or when they are most of it: a frame taken from the front
+/// does not copy all the bytes after it.
+fn used_in(h : &mut H3, n : i32) -> void {
+  h.request_at = h.request_at + n;
+  if h.request_at >= h.request_in.len() {
+    h.request_in.clear();
+    h.request_at = 0;
+    return;
+  }
+  if h.request_at >= 65536 && h.request_at >= h.request_in.len() - h.request_at {
+    h.request_in = rest_from(&h.request_in, h.request_at);
+    h.request_at = 0;
+  }
 }
 
 /// Send all of `bytes` on the stream `s`, and end the stream after them with `fin`. It waits
@@ -798,6 +817,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   h.stream_id = c.stream.quic_stream_id(s);
   h.next_stream_id = h.stream_id + 4i64;
   h.request_in = Vec<u8>::new();
+  h.request_at = 0;
   h.data_left = 0i64;
   h.end_stream = false;
   h.reset = false;

@@ -69,10 +69,6 @@ struct Conn {
   tap_whole : bool,
   taps : Vec<Vec<u8>>,
   tapped : Vec<u8>,
-  // The TLS sessions of the server and of an HTTPS proxy that the connection gave to the cache
-  // last, so that a later request on it gives only a new one: a TLS 1.3 ticket that came.
-  given_session : Vec<u8>,
-  given_proxy_session : Vec<u8>,
   // `cork`: the bytes that `send` keeps for one write at `flush`.
   corked : bool,
   held : Vec<u8>,
@@ -1584,8 +1580,6 @@ fn conn_with(net : NetStream, deadline : Instant, buffer : Vec<u8>) -> Conn {
     tap_whole : false,
     taps : Vec<Vec<u8>>::new(),
     tapped : Vec<u8>::new(),
-    given_session : Vec<u8>::new(),
-    given_proxy_session : Vec<u8>::new(),
     corked : false,
     held : Vec<u8>::new()
   };
@@ -1974,22 +1968,7 @@ impl Conn {
   /// `tls_session`, when the connection has one that it did not give out last, for the cache
   /// of sessions, which then takes no lock for a request that brought no new ticket.
   pub fn new_tls_session(self : &mut Conn, of_proxy : bool) -> Option<TlsSession> {
-    let s = self.stream.tls_session(of_proxy);
-    if s.der.len() == 0 {
-      return Option<TlsSession>::None();
-    }
-    if of_proxy {
-      if same_bytes(&s.der, &self.given_proxy_session) {
-        return Option<TlsSession>::None();
-      }
-      self.given_proxy_session = clone_bytes(&s.der);
-    } else {
-      if same_bytes(&s.der, &self.given_session) {
-        return Option<TlsSession>::None();
-      }
-      self.given_session = clone_bytes(&s.der);
-    }
-    return Option<TlsSession>::Some(s);
+    return self.stream.new_tls_session(of_proxy);
   }
 
   /// OpenSSL's check of the certificate of the server, or with `of_proxy` of an HTTPS proxy.
