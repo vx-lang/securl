@@ -3587,10 +3587,10 @@ looked_up : &mut Lookups) -> Result<Conn, Failure> {
     looked_up);
 }
 
-/// `race_connect` for addresses of the loopback interface, such as those of `localhost`, where
-/// a connect works or fails at once: one connect after the other, in this task, as the race
-/// starts the next one when the one before failed. A connect that has not ended after
-/// `--happy-eyeballs-timeout-ms` gives up for the next one, where the race would start it.
+/// `race_connect` for `localhost` at addresses of the loopback interface, where a connect works
+/// or fails at once: one connect after the other, in this task, as the race starts the next one
+/// when the one before failed. A connect that has not ended after `--happy-eyeballs-timeout-ms`
+/// gives up for the next one, where the race would start it.
 fn connect_in_turn(network : &Network, cfg : &Config, candidates : &Vec<Vec<u8>>,
 names : &ConnNames, options : &SocketOptions, deadline : Instant, info : &mut TransferInfo,
 console : &mut Console, looked_up : &mut Lookups, started : &Instant) -> Result<Conn, Failure> {
@@ -3683,7 +3683,9 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
     return connect_alone(network, cfg, candidates.get_ref(0), names, options, deadline, deadline,
       info, console, looked_up, &started);
   }
-  let mut all_loopback = true;
+  // `localhost`, whose addresses curl knows without a lookup. Another name, even with loopback
+  // addresses from `--resolve`, races as curl does, to the millisecond.
+  let mut all_loopback = eq_lit_nocase(&names.host, "localhost");
   for c in candidates.iter() {
     if !is_loopback(c) {
       all_loopback = false;
