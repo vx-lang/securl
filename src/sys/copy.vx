@@ -80,18 +80,20 @@ fn extend_within_long(v : &mut Vec<u8>, from : i32, n : i32) -> void {
   unsafe { v.set_len(len + n); }
 }
 
-/// Run the sequences of LZ77 in `seqs`, as zstd decodes them: each is one number, with the length
-/// of its literals in bits 0 to 17, the length of its match in bits 18 to 35, and the offset of
-/// the match in bits 36 to 63. For each, add the next bytes of `lits`, then the bytes of the
-/// match. `total` is the most bytes they may add. Gives how many bytes of `lits` they used, or
-/// -1, with `v` as it was, when a sequence does not fit: its literals are not in `lits`, its
+/// Run the first `n` sequences of LZ77 in `seqs`, as zstd decodes them: each is one number, with
+/// the length of its literals in bits 0 to 17, the length of its match in bits 18 to 35, and the
+/// offset of the match in bits 36 to 63. For each, add the next bytes of `lits`, then the bytes
+/// of the match. `total` is the most bytes they may add. Gives how many bytes of `lits` they used,
+/// or -1, with `v` as it was, when a sequence does not fit: its literals are not in `lits`, its
 /// offset reaches before the start of `v`, or the sequences add more than `total`.
 ///
 /// Room for `total` comes first, and the length of `v` is set at the end. In between, the copies
 /// need no call and no check of the room.
-pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, total : i32) -> i32 {
+pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32, total : i32)
+-> i32 {
   let len0 = v.len();
-  if total < 0 || (len0 as i64) + (total as i64) > 2147483647i64 - 4i64 * (CHUNK as i64) {
+  if n < 0 || n > seqs.len() || total < 0
+     || (len0 as i64) + (total as i64) > 2147483647i64 - 4i64 * (CHUNK as i64) {
     return -1;
   }
   make_room(v, total + 4 * CHUNK);
@@ -104,7 +106,7 @@ pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, total : i32
   let nl = lits.len() as u64;
   let limit = out + (total as u64);
   let mut q = seqs.as_mut_ptr() as *const u64;
-  let mut left = seqs.len();
+  let mut left = n;
   while left > 0 {
     let e = unsafe { read(q) };
     let ll = e & 262143u64;
@@ -123,7 +125,17 @@ pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, total : i32
     d = add_mut(d, ll as usize);
     lit = lit + ll;
     out = out + ll;
-    lz_copy(d, add(base as *const u8, (out - off) as usize), off as i32, ml as i32);
+    let m = add(base as *const u8, (out - off) as usize);
+    if off >= (CHUNK as u64) {
+      // Most matches: two chunks, whatever the length, as most are not longer, and then the rest
+      // in chunks. The room of `v` takes the 31 bytes past the end.
+      chunks(m, d, 32usize);
+      if ml > 32u64 {
+        chunks(add(m, 32usize), add_mut(d, 32usize), (ml - 32u64) as usize);
+      }
+    } else {
+      lz_copy(d, m, off as i32, ml as i32);
+    }
     d = add_mut(d, ml as usize);
     out = out + ml;
     q = add(q, 1usize);

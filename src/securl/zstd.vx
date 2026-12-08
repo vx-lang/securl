@@ -143,8 +143,11 @@ struct Zstd {
   ll_default : FseTable,
   of_default : FseTable,
   ml_default : FseTable,
-  // The sequences of a block, one number each (`decode_seqs`).
+  // The sequences of a block, one number each (`decode_seqs`). Its length is the most that a
+  // block had; `decode_seqs` sets the first ones.
   seqs : Vec<u64>,
+  // The entries of the three tables of the sequences in one vector, for `decode_seqs`.
+  seq_tab : Vec<u64>,
   hash : Xxh64,
   // Some input came, so the end of the body must also be the end of a frame.
   started : bool,
@@ -228,6 +231,7 @@ pub fn idle_zstd() -> Zstd {
     of_default : empty_fse(),
     ml_default : empty_fse(),
     seqs : Vec<u64>::new(),
+    seq_tab : Vec<u64>::new(),
     hash : new_xxh(),
     started : false,
     error : Vec<u8>::new()
@@ -669,62 +673,172 @@ fn read_huf(src : &Vec<u8>, start : i32, end : i32, h : &mut HufTable) -> i32 {
   return 1 + size;
 }
 
-/// Decode `count` literals of the Huffman stream `src[start..end)` into `out`. False when the
-/// stream is bad or does not end with its last literal.
+/// Decode `count` literals of the Huffman stream `src[start..end)` into `out`, which is empty.
+/// False when the stream is bad or does not end with its last literal.
 fn huf_stream(src : &Vec<u8>, start : i32, end : i32, h : &mut HufTable, count : i32,
 out : &mut Vec<u8>) -> bool {
   match back_bits(src, start, end) {
-    Option<BackBits>::Some(r0) => {
-      let mut r = r0;
-      let mask = (1 << h.max_bits) - 1;
-      let mut i = 0;
-      // Most literals: the next `max_bits` bits of the stream, at `left`, from `win`, the 8
-      // bytes that end with them, and both the symbol and the length from one entry of `dec`.
-      // `dec` and the output are in local variables, whose places and lengths the compiler then
-      // keeps in registers, and the test of the size of `dec` lets it drop the check of each
-      // index.
-      let mut left = r.offset;
-      let mut dec = Vec<i32>::new();
-      swap(&mut dec, &mut h.dec);
-      let mut o = Vec<u8>::new();
-      swap(&mut o, out);
-      if dec.len() >= HUF_TABLE {
-        let mb = h.max_bits as i64;
-        let mut win = 0u64;
-        let mut win_lo = left;
-        while i < count && left >= 64i64 + mb {
-          if left - mb < win_lo {
-            let end_byte = ((left + 7i64) >> 3i64) as i32;
-            win = le64_at(src, start + end_byte - 8);
-            win_lo = ((end_byte - 8) as i64) * 8i64;
-          }
-          let state = ((win >> ((left - mb - win_lo) as u64)) as i32) & mask;
-          let e = dec.get(state & (HUF_TABLE - 1));
-          o.push((e & 255) as u8);
-          left = left - ((e >> 8) as i64);
-          i = i + 1;
-        }
-      }
-      swap(&mut o, out);
-      swap(&mut dec, &mut h.dec);
-      // The last literals, near the start of the stream, as the format says: `state` has the
-      // last `max_bits` bits read.
-      r.offset = left;
-      let mut state = back_read(src, &mut r, h.max_bits) as i32;
-      while i < count {
-        let e = h.dec.get(state);
-        out.push((e & 255) as u8);
-        let nb = e >> 8;
-        let rest = back_read(src, &mut r, nb) as i32;
-        state = ((state << nb) + rest) & mask;
-        i = i + 1;
-      }
-      return r.offset == 0i64 - (h.max_bits as i64);
+    Option<BackBits>::Some(r) => {
+      *out = zeroed_bytes(count);
+      return huf_rest(src, start, r.offset, h, out, 0, count);
     },
     Option<BackBits>::None() => {
       return false;
     }
   }
+}
+
+/// Decode the four Huffman streams `src[a..b)`, `src[b..c)`, `src[c..d)` and `src[d..stop)` into
+/// `out`, which is empty: `part` literals each for the first three, and `last` for the fourth.
+/// False when a stream is bad or does not end with its last literal.
+///
+/// The four streams decode together while each has 8 bytes left, so that the processor works on
+/// four literals at once: each literal needs the length of the one before it in its stream.
+fn huf_4streams(src : &Vec<u8>, a : i32, b : i32, c : i32, d : i32, stop : i32,
+h : &mut HufTable, part : i32, last : i32, out : &mut Vec<u8>) -> bool {
+  // The bits left in each stream.
+  let mut l1 = 0i64;
+  let mut l2 = 0i64;
+  let mut l3 = 0i64;
+  let mut l4 = 0i64;
+  match back_bits(src, a, b) {
+    Option<BackBits>::Some(r) => {
+      l1 = r.offset;
+    },
+    Option<BackBits>::None() => {
+      return false;
+    }
+  }
+  match back_bits(src, b, c) {
+    Option<BackBits>::Some(r) => {
+      l2 = r.offset;
+    },
+    Option<BackBits>::None() => {
+      return false;
+    }
+  }
+  match back_bits(src, c, d) {
+    Option<BackBits>::Some(r) => {
+      l3 = r.offset;
+    },
+    Option<BackBits>::None() => {
+      return false;
+    }
+  }
+  match back_bits(src, d, stop) {
+    Option<BackBits>::Some(r) => {
+      l4 = r.offset;
+    },
+    Option<BackBits>::None() => {
+      return false;
+    }
+  }
+  *out = zeroed_bytes(3 * part + last);
+  let mut dec = Vec<i32>::new();
+  swap(&mut dec, &mut h.dec);
+  let mut o = Vec<u8>::new();
+  swap(&mut o, out);
+  // The literals at `p` of each part. A round reads 4 literals of each stream, at most 4 * 11
+  // bits, from the 8 bytes that end with its next bit, whose top `u` bits (below 8) were read
+  // before; so each stream needs 64 bits left.
+  let shift = (64 - h.max_bits) as u64;
+  let mut p = 0;
+  while p + 4 <= last && l1 >= 64i64 && l2 >= 64i64 && l3 >= 64i64 && l4 >= 64i64
+        && dec.len() >= HUF_TABLE {
+    let t1 = ((l1 + 7i64) >> 3i64) as i32;
+    let t2 = ((l2 + 7i64) >> 3i64) as i32;
+    let t3 = ((l3 + 7i64) >> 3i64) as i32;
+    let t4 = ((l4 + 7i64) >> 3i64) as i32;
+    let w1 = le64_at(src, a + t1 - 8);
+    let w2 = le64_at(src, b + t2 - 8);
+    let w3 = le64_at(src, c + t3 - 8);
+    let w4 = le64_at(src, d + t4 - 8);
+    let mut u1 = ((t1 as i64) * 8i64 - l1) as u64;
+    let mut u2 = ((t2 as i64) * 8i64 - l2) as u64;
+    let mut u3 = ((t3 as i64) * 8i64 - l3) as u64;
+    let mut u4 = ((t4 as i64) * 8i64 - l4) as u64;
+    let mut k = 0;
+    while k < 4 {
+      let e1 = dec.get((((w1 << u1) >> shift) as i32) & (HUF_TABLE - 1));
+      let e2 = dec.get((((w2 << u2) >> shift) as i32) & (HUF_TABLE - 1));
+      let e3 = dec.get((((w3 << u3) >> shift) as i32) & (HUF_TABLE - 1));
+      let e4 = dec.get((((w4 << u4) >> shift) as i32) & (HUF_TABLE - 1));
+      o.set(p + k, (e1 & 255) as u8);
+      o.set(part + p + k, (e2 & 255) as u8);
+      o.set(2 * part + p + k, (e3 & 255) as u8);
+      o.set(3 * part + p + k, (e4 & 255) as u8);
+      u1 = u1 + ((e1 >> 8) as u64);
+      u2 = u2 + ((e2 >> 8) as u64);
+      u3 = u3 + ((e3 >> 8) as u64);
+      u4 = u4 + ((e4 >> 8) as u64);
+      k = k + 1;
+    }
+    l1 = (t1 as i64) * 8i64 - (u1 as i64);
+    l2 = (t2 as i64) * 8i64 - (u2 as i64);
+    l3 = (t3 as i64) * 8i64 - (u3 as i64);
+    l4 = (t4 as i64) * 8i64 - (u4 as i64);
+    p = p + 4;
+  }
+  swap(&mut o, out);
+  swap(&mut dec, &mut h.dec);
+  // Each stream goes on alone.
+  return huf_rest(src, a, l1, h, out, p, part) && huf_rest(src, b, l2, h, out, part + p, 2 * part)
+    && huf_rest(src, c, l3, h, out, 2 * part + p, 3 * part)
+    && huf_rest(src, d, l4, h, out, 3 * part + p, 3 * part + last);
+}
+
+/// Decode the literals `out[pos..stop)` from the Huffman stream that starts at `start` and has
+/// `left` bits left. False when the stream is bad or does not end with its last literal.
+fn huf_rest(src : &Vec<u8>, start : i32, left : i64, h : &mut HufTable, out : &mut Vec<u8>,
+pos : i32, stop : i32) -> bool {
+  let mask = (1 << h.max_bits) - 1;
+  let mut i = pos;
+  // Most literals: the next `max_bits` bits of the stream, at `left`, from `win`, the 8 bytes
+  // that end with them, and both the symbol and the length from one entry of `dec`. `dec` and
+  // the output are in local variables, whose places and lengths the compiler then keeps in
+  // registers, and the test of the size of `dec` lets it drop the check of each index.
+  let mut bits = left;
+  let mut dec = Vec<i32>::new();
+  swap(&mut dec, &mut h.dec);
+  let mut o = Vec<u8>::new();
+  swap(&mut o, out);
+  if dec.len() >= HUF_TABLE {
+    let mb = h.max_bits as i64;
+    let mut win = 0u64;
+    let mut win_lo = bits;
+    while i < stop && bits >= 64i64 + mb {
+      if bits - mb < win_lo {
+        let end_byte = ((bits + 7i64) >> 3i64) as i32;
+        win = le64_at(src, start + end_byte - 8);
+        win_lo = ((end_byte - 8) as i64) * 8i64;
+      }
+      let state = ((win >> ((bits - mb - win_lo) as u64)) as i32) & mask;
+      let e = dec.get(state & (HUF_TABLE - 1));
+      o.set(i, (e & 255) as u8);
+      bits = bits - ((e >> 8) as i64);
+      i = i + 1;
+    }
+  }
+  swap(&mut o, out);
+  swap(&mut dec, &mut h.dec);
+  // The last literals, near the start of the stream, as the format says: `state` has the last
+  // `max_bits` bits read.
+  let mut r = BackBits {
+    start : start,
+    offset : bits,
+    win : 0u64,
+    win_lo : -1i64
+  };
+  let mut state = back_read(src, &mut r, h.max_bits) as i32;
+  while i < stop {
+    let e = h.dec.get(state);
+    out.set(i, (e & 255) as u8);
+    let nb = e >> 8;
+    let rest = back_read(src, &mut r, nb) as i32;
+    state = ((state << nb) + rest) & mask;
+    i = i + 1;
+  }
+  return r.offset == 0i64 - (h.max_bits as i64);
 }
 
 /// The base and the extra bits of the literal length code `c` and the match length code `c`.
@@ -852,6 +966,14 @@ fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
   return true;
 }
 
+/// Push the entries `from` to `t`, with `at` added to the bases of their next states.
+fn add_entries(t : &mut Vec<u64>, from : &Vec<u64>, at : i32) -> void {
+  let add = (at as u64) << 48u64;
+  for e in from.iter() {
+    t.push(*e + add);
+  }
+}
+
 /// The parts of an entry of `seq_entries`.
 fn code_base(e : u64) -> i64 {
   return (e & 4294967295u64) as i64;
@@ -869,10 +991,9 @@ fn next_base(e : u64) -> i32 {
   return (e >> 48u64) as i32;
 }
 
-/// The `n` bits under the top `used` bits of `w`, for `used` up to 63 and `n` up to 32: no shift
-/// is by 64 or more.
-fn take(w : u64, used : u64, n : u64) -> i64 {
-  return (((w << used) >> 1u64) >> (63u64 - n)) as i64;
+/// The `n` bits of `w` from bit `at` up, for `n` up to 32: one `bzhi` of the processor.
+fn low_bits(w : u64, at : u64, n : u64) -> i64 {
+  return ((w >> at) & ((1u64 << n) - 1u64)) as i64;
 }
 
 impl Xxh64 {
@@ -1085,17 +1206,18 @@ impl Zstd {
     return size;
   }
 
-  /// Decode the block `block`, which is the whole content of a compressed block, into `out`.
-  /// False when it is bad, with the reason in `error`.
-  fn compressed_block(self : &mut Zstd, block : &mut Vec<u8>, out : &mut Vec<u8>) -> bool {
+  /// Decode the compressed block `block[from..end)` into `out`. False when it is bad, with the
+  /// reason in `error`. The block is read where it is, in the input.
+  fn compressed_block(self : &mut Zstd, block : &mut Vec<u8>, from : i32, end : i32,
+  out : &mut Vec<u8>) -> bool {
     // The output of the block goes to the history, and to `out` in one copy at its end.
     let start = self.hist.len();
-    let end = block.len();
+    let size = end - from;
     // The literals section.
-    if end < 1 {
+    if size < 1 {
       return self.bad_block();
     }
-    let b0 = block.get(0) as i32;
+    let b0 = block.get(from) as i32;
     let lit_type = b0 & 3;
     let size_format = (b0 >> 2) & 3;
     let mut lits = Vec<u8>::new();
@@ -1108,23 +1230,24 @@ impl Zstd {
       }
       if size_format == 1 {
         header = 2;
-        if end < 2 {
+        if size < 2 {
           return self.bad_block();
         }
-        regen = (b0 >> 4) + ((block.get(1) as i32) << 4);
+        regen = (b0 >> 4) + ((block.get(from + 1) as i32) << 4);
       }
       if size_format == 3 {
         header = 3;
-        if end < 3 {
+        if size < 3 {
           return self.bad_block();
         }
-        regen = (b0 >> 4) + ((block.get(1) as i32) << 4) + ((block.get(2) as i32) << 12);
+        regen = (b0 >> 4) + ((block.get(from + 1) as i32) << 4)
+          + ((block.get(from + 2) as i32) << 12);
       }
       if regen > self.block_max {
         return self.bad_block();
       }
       lits.reserve(regen);
-      p = header;
+      p = from + header;
       if lit_type == 0 {
         if p + regen > end {
           return self.bad_block();
@@ -1153,39 +1276,39 @@ impl Zstd {
         if size_format == 0 {
           streams = 1;
         }
-        if end < 3 {
+        if size < 3 {
           return self.bad_block();
         }
-        let v = (b0 >> 4) + ((block.get(1) as i32) << 4) + ((block.get(2) as i32) << 12);
+        let v = (b0 >> 4) + ((block.get(from + 1) as i32) << 4)
+          + ((block.get(from + 2) as i32) << 12);
         regen = v & 1023;
         csize = v >> 10;
       }
       if size_format == 2 {
         header = 4;
-        if end < 4 {
+        if size < 4 {
           return self.bad_block();
         }
-        let v = (b0 >> 4) + ((block.get(1) as i32) << 4) + ((block.get(2) as i32) << 12)
-          + ((block.get(3) as i32) << 20);
+        let v = (b0 >> 4) + ((block.get(from + 1) as i32) << 4)
+          + ((block.get(from + 2) as i32) << 12) + ((block.get(from + 3) as i32) << 20);
         regen = v & 16383;
         csize = v >> 14;
       }
       if size_format == 3 {
         header = 5;
-        if end < 5 {
+        if size < 5 {
           return self.bad_block();
         }
-        let v = (b0 >> 4) + ((block.get(1) as i32) << 4) + ((block.get(2) as i32) << 12)
-          + ((block.get(3) as i32) << 20);
+        let v = (b0 >> 4) + ((block.get(from + 1) as i32) << 4)
+          + ((block.get(from + 2) as i32) << 12) + ((block.get(from + 3) as i32) << 20);
         regen = v & 262143;
-        csize = (v >> 18) + ((block.get(4) as i32) << 10);
+        csize = (v >> 18) + ((block.get(from + 4) as i32) << 10);
       }
-      if regen > self.block_max || header + csize > end {
+      if regen > self.block_max || header + csize > size {
         return self.bad_block();
       }
-      lits.reserve(regen);
-      let mut q = header;
-      let stop = header + csize;
+      let mut q = from + header;
+      let stop = q + csize;
       if lit_type == 2 {
         let tree = read_huf(block, q, stop, &mut self.huf);
         if tree < 0 {
@@ -1220,10 +1343,7 @@ impl Zstd {
         if last_part < 0 {
           return self.bad_block();
         }
-        if !huf_stream(block, a, b, &mut self.huf, part, &mut lits)
-           || !huf_stream(block, b, c, &mut self.huf, part, &mut lits)
-           || !huf_stream(block, c, d, &mut self.huf, part, &mut lits)
-           || !huf_stream(block, d, stop, &mut self.huf, last_part, &mut lits) {
+        if !huf_4streams(block, a, b, c, d, stop, &mut self.huf, part, last_part, &mut lits) {
           return self.bad_block();
         }
       }
@@ -1288,7 +1408,7 @@ impl Zstd {
       if !self.decode_seqs(block, p, end, nb_seq) {
         return self.bad_block();
       }
-      lit_pos = run_seqs(&mut self.hist, &lits, &self.seqs, self.block_max);
+      lit_pos = run_seqs(&mut self.hist, &lits, &self.seqs, nb_seq, self.block_max);
       if lit_pos < 0 {
         return self.bad_block();
       }
@@ -1328,25 +1448,35 @@ impl Zstd {
     // The block too, so that its length and its bytes stay in registers.
     let mut b = Vec<u8>::new();
     swap(&mut b, block);
-    let ll = replace(&mut self.ll.seq, Vec<u64>::new());
-    let ml = replace(&mut self.ml.seq, Vec<u64>::new());
-    let of = replace(&mut self.of.seq, Vec<u64>::new());
+    // The three tables in one, so that the loop keeps one address for them: the literal
+    // lengths at 0, the match lengths at TABLE_SIZE and the offsets at 2 * TABLE_SIZE. The
+    // states of each start where its table does, as its entries say.
+    let mut t = replace(&mut self.seq_tab, Vec<u64>::new());
+    t.clear();
+    add_entries(&mut t, &self.ll.seq, 0);
+    add_entries(&mut t, &self.ml.seq, TABLE_SIZE);
+    add_entries(&mut t, &self.of.seq, 2 * TABLE_SIZE);
+    while t.len() < 4 * TABLE_SIZE {
+      t.push(0u64);
+    }
     let mut seqs = replace(&mut self.seqs, Vec<u64>::new());
-    seqs.clear();
-    seqs.reserve(nb_seq);
+    while seqs.len() < nb_seq {
+      seqs.push(0u64);
+    }
     let mut result = false;
-    // The tables have TABLE_SIZE entries (`seq_entries`). The loop tests it too: the compiler
-    // moves the test out of the loop, and then needs no check of the indexes in it.
+    // The table has 4 * TABLE_SIZE entries and `seqs` room for the sequences. The loop tests
+    // them too: the compiler moves the tests out of the loop, and then needs no check of the
+    // indexes in it.
     let mut count = nb_seq;
-    if ll.len() < TABLE_SIZE || ml.len() < TABLE_SIZE || of.len() < TABLE_SIZE {
+    if t.len() < 4 * TABLE_SIZE || seqs.len() < nb_seq {
       count = 0;
     }
     match back_bits(&b, p, end) {
       Option<BackBits>::Some(r0) => {
         let mut r = r0;
         let mut ll_state = back_read(&b, &mut r, self.ll.log) as i32;
-        let mut of_state = back_read(&b, &mut r, self.of.log) as i32;
-        let mut ml_state = back_read(&b, &mut r, self.ml.log) as i32;
+        let mut of_state = 2 * TABLE_SIZE + (back_read(&b, &mut r, self.of.log) as i32);
+        let mut ml_state = TABLE_SIZE + (back_read(&b, &mut r, self.ml.log) as i32);
         // The bits of the stream that are left, in a local variable that the compiler keeps in
         // a register: the reads near the start of the stream make a reader of their own.
         let mut off = r.offset;
@@ -1357,44 +1487,47 @@ impl Zstd {
         let mut rep2 = self.rep2;
         let mut bad = count == 0;
         let mut i = 0;
-        while i < count && ll.len() >= TABLE_SIZE && ml.len() >= TABLE_SIZE
-              && of.len() >= TABLE_SIZE {
-          let ll_e = ll.get(ll_state & (TABLE_SIZE - 1));
-          let ml_e = ml.get(ml_state & (TABLE_SIZE - 1));
-          let of_e = of.get(of_state & (TABLE_SIZE - 1));
+        while i < count && t.len() >= 4 * TABLE_SIZE && i < seqs.len() {
+          let ll_e = t.get(ll_state & (4 * TABLE_SIZE - 1));
+          let ml_e = t.get(ml_state & (4 * TABLE_SIZE - 1));
+          let of_e = t.get(of_state & (4 * TABLE_SIZE - 1));
           let mut offset_value = 0i64;
           let mut match_len = 0i64;
           let mut lit_len = 0i64;
           if off >= SEQ_FAST_BITS {
             // Most sequences read from `w`, the 8 bytes of the stream that end with its next
-            // bit, whose top `used` bits were read before. A sequence reads at most 63 bits
-            // there before `used` goes over 21, and 42 after, so `w` is loaded again once at
-            // most, and `used` stays below 64.
-            let mut top = ((off + 7i64) >> 3i64) as i32;
+            // bit, whose low `rem` bits are still to read: more than 56 here. The offset and
+            // the match length take at most 31 + 16 bits; then the literal length takes at
+            // most 16, and the three states at most 9 each (`seq_entries`). When these do not
+            // fit in `rem`, `w` is loaded again, once. `lo` is the place of the low bit of `w`
+            // in the stream.
+            let top = ((off + 7i64) >> 3i64) as i32;
             let mut w = le64_at(&b, p + top - 8);
-            let mut used = ((top as i64) * 8i64 - off) as u64;
-            offset_value = code_base(of_e) + take(w, used, extra_bits(of_e));
-            used = used + extra_bits(of_e);
-            match_len = code_base(ml_e) + take(w, used, extra_bits(ml_e));
-            used = used + extra_bits(ml_e);
-            if used > 21u64 {
-              let left = (top as i64) * 8i64 - (used as i64);
-              top = ((left + 7i64) >> 3i64) as i32;
-              w = le64_at(&b, p + top - 8);
-              used = ((top as i64) * 8i64 - left) as u64;
+            let mut lo = (top as i64) * 8i64 - 64i64;
+            let mut rem = (off - lo) as u64;
+            rem = rem - extra_bits(of_e);
+            offset_value = code_base(of_e) + low_bits(w, rem, extra_bits(of_e));
+            rem = rem - extra_bits(ml_e);
+            match_len = code_base(ml_e) + low_bits(w, rem, extra_bits(ml_e));
+            if rem < extra_bits(ll_e) + 3u64 * (LL_MAX_LOG as u64) {
+              let at = lo + (rem as i64);
+              let top2 = ((at + 7i64) >> 3i64) as i32;
+              w = le64_at(&b, p + top2 - 8);
+              lo = (top2 as i64) * 8i64 - 64i64;
+              rem = (at - lo) as u64;
             }
-            lit_len = code_base(ll_e) + take(w, used, extra_bits(ll_e));
-            used = used + extra_bits(ll_e);
+            rem = rem - extra_bits(ll_e);
+            lit_len = code_base(ll_e) + low_bits(w, rem, extra_bits(ll_e));
             // Also after the last sequence, which has no new states: its stream is bad here, as
             // it has at most 63 bits for the sequence, and at least SEQ_FAST_BITS left. The
             // check of `off` at the end finds it.
-            ll_state = next_base(ll_e) + (take(w, used, state_bits(ll_e)) as i32);
-            used = used + state_bits(ll_e);
-            ml_state = next_base(ml_e) + (take(w, used, state_bits(ml_e)) as i32);
-            used = used + state_bits(ml_e);
-            of_state = next_base(of_e) + (take(w, used, state_bits(of_e)) as i32);
-            used = used + state_bits(of_e);
-            off = (top as i64) * 8i64 - (used as i64);
+            rem = rem - state_bits(ll_e);
+            ll_state = next_base(ll_e) + (low_bits(w, rem, state_bits(ll_e)) as i32);
+            rem = rem - state_bits(ml_e);
+            ml_state = next_base(ml_e) + (low_bits(w, rem, state_bits(ml_e)) as i32);
+            rem = rem - state_bits(of_e);
+            of_state = next_base(of_e) + (low_bits(w, rem, state_bits(of_e)) as i32);
+            off = lo + (rem as i64);
           } else {
             // The last bytes of the stream, where each read checks.
             let mut r = BackBits {
@@ -1451,7 +1584,8 @@ impl Zstd {
             break;
           }
           // The codes of the tables make lengths of at most 17 bits, which fit their 18.
-          seqs.push((lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
+          seqs.set(i,
+            (lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
           i = i + 1;
         }
         if !bad && off == 0i64 {
@@ -1463,9 +1597,7 @@ impl Zstd {
       },
       Option<BackBits>::None() => {}
     }
-    self.ll.seq = ll;
-    self.ml.seq = ml;
-    self.of.seq = of;
+    self.seq_tab = t;
     self.seqs = seqs;
     swap(&mut b, block);
     return result;
@@ -1593,8 +1725,13 @@ impl Zstd {
           self.frame_out = self.frame_out + (self.block_size as i64);
         }
         if self.block_type == BLOCK_COMPRESSED {
-          let mut block = range_of(&self.input, self.pos, self.pos + need);
-          if !self.compressed_block(&mut block, &mut out) {
+          // The input in a local variable while the block decodes from it, as `compressed_block`
+          // changes `self`.
+          let mut input = Vec<u8>::new();
+          swap(&mut input, &mut self.input);
+          let ok = self.compressed_block(&mut input, self.pos, self.pos + need, &mut out);
+          swap(&mut input, &mut self.input);
+          if !ok {
             return Result<Vec<u8>, i32>::Err(-2);
           }
         }
