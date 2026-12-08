@@ -99,7 +99,14 @@ struct Hpack {
   max_size : i32,
   huff_symbols : Vec<i32>,
   huff_lengths : Vec<i64>,
+  // For each value of the next FAST_HUFF bits, the symbol whose code starts them and the length
+  // of the code, `length << 16 | symbol`, or 0 when the code is longer (`fast_huffman`).
+  huff_fast : Vec<i32>,
 }
+
+// The bits that `huff_fast` decodes in one step: the codes of the letters, digits and most
+// signs have 5 to 8 bits, and the other printable characters 10 to 11.
+const FAST_HUFF : i32 = 11;
 
 /// An HPACK state with no tables, for an `H2` that never codes a header block: the stream of
 /// a shared connection, whose task codes them.
@@ -113,7 +120,8 @@ pub fn no_hpack() -> Hpack {
     dyn_size : 0,
     max_size : HPACK_TABLE_SIZE,
     huff_symbols : Vec<i32>::new(),
-    huff_lengths : Vec<i64>::new()
+    huff_lengths : Vec<i64>::new(),
+    huff_fast : Vec<i32>::new()
   };
 }
 
@@ -140,6 +148,8 @@ pub fn new_hpack() -> Hpack {
     symbols.push(d0 * 100 + d1 * 10 + d2);
     i = i + 3;
   }
+  let lengths = huffman_lengths();
+  let fast = fast_huffman(&symbols, &lengths);
   return Hpack {
     static_names : names,
     static_values : values,
@@ -149,8 +159,38 @@ pub fn new_hpack() -> Hpack {
     dyn_size : 0,
     max_size : HPACK_TABLE_SIZE,
     huff_symbols : symbols,
-    huff_lengths : huffman_lengths()
+    huff_lengths : lengths,
+    huff_fast : fast
   };
+}
+
+/// `Hpack.huff_fast` of the canonical code of `symbols` and `lengths`: each code of at most
+/// FAST_HUFF bits fills the entries of the values that it starts.
+fn fast_huffman(symbols : &Vec<i32>, lengths : &Vec<i64>) -> Vec<i32> {
+  let mut t = Vec<i32>::with_capacity(1 << FAST_HUFF);
+  while t.len() < (1 << FAST_HUFF) {
+    t.push(0);
+  }
+  let mut len = 1;
+  while len <= FAST_HUFF && len * 3 <= lengths.len() {
+    let first = lengths.get((len - 1) * 3) as i32;
+    let index = lengths.get((len - 1) * 3 + 1) as i32;
+    let count = lengths.get((len - 1) * 3 + 2) as i32;
+    let mut k = 0;
+    while k < count {
+      let symbol = symbols.get(index + k);
+      let shift = FAST_HUFF - len;
+      let mut e = (first + k) << shift;
+      let stop = (first + k + 1) << shift;
+      while e < stop {
+        let _s = t.set(e, (len << 16) | symbol);
+        e = e + 1;
+      }
+      k = k + 1;
+    }
+    len = len + 1;
+  }
+  return t;
 }
 
 fn hpack_error(what : *const i8) -> Failure {
@@ -262,51 +302,85 @@ pub fn decode_int(s : &Vec<u8>, pos : i32, n : i32) -> Decoded {
 
 /// Decode a Huffman-coded string (RFC 7541, 5.2 and Appendix B). None for a code that is not in
 /// the table, the EOS symbol, or padding that is longer than 7 bits or not all ones.
+///
+/// The bits go through `acc`, whose low `nbits` bits are the next ones, the first highest. Most
+/// codes come from one entry of `huff_fast`; a longer one goes one bit at a time
+/// (`huffman_long`). Near the end, the bits that are left count as followed by ones, the bits of
+/// the padding, and a code must end within them.
 pub fn huffman_decode(h : &Hpack, data : &Vec<u8>) -> Option<Vec<u8>> {
   // Each code has 5 bits or more, so the room for all comes first, in one allocation.
   let mut out = Vec<u8>::with_capacity((data.len() * 8 + 4) / 5);
-  let mut code = 0i64;
-  let mut len = 0;
-  for byte in data.iter() {
-    let mut bit = 128;
-    while bit > 0 {
-      code = code * 2i64;
-      if ((*byte as i32) & bit) != 0 {
-        code = code + 1i64;
-      }
-      len = len + 1;
-      if len > 30 {
-        return Option<Vec<u8>>::None;
-      }
-      let first = h.huff_lengths.get((len - 1) * 3);
-      let index = h.huff_lengths.get((len - 1) * 3 + 1);
-      let count = h.huff_lengths.get((len - 1) * 3 + 2);
-      if count > 0i64 && code >= first && code < first + count {
-        let symbol = h.huff_symbols.get((index + code - first) as i32);
-        if symbol == 256 {
-          return Option<Vec<u8>>::None;
-        }
-        out.push(symbol as u8);
-        code = 0i64;
-        len = 0;
-      }
-      bit = bit / 2;
-    }
-  }
-  // The padding: the high bits of EOS, so all ones, and shorter than a byte.
-  if len > 7 {
+  let fast = &h.huff_fast;
+  if fast.len() < (1 << FAST_HUFF) {
     return Option<Vec<u8>>::None;
   }
-  let mut ones = 0i64;
-  let mut k = 0;
-  while k < len {
-    ones = ones * 2i64 + 1i64;
-    k = k + 1;
+  let mask = (1u64 << (FAST_HUFF as u64)) - 1u64;
+  let mut acc = 0u64;
+  let mut nbits = 0;
+  let mut i = 0;
+  let n = data.len();
+  loop {
+    while nbits <= 56 && i < n {
+      acc = (acc << 8u64) | (data.get(i) as u64);
+      nbits = nbits + 8;
+      i = i + 1;
+    }
+    if nbits >= FAST_HUFF {
+      let e = fast.get(((acc >> ((nbits - FAST_HUFF) as u64)) & mask) as i32);
+      if e != 0 {
+        out.push((e & 255) as u8);
+        nbits = nbits - (e >> 16);
+        continue;
+      }
+      let len = huffman_long(h, acc, nbits, &mut out);
+      if len <= 0 {
+        return Option<Vec<u8>>::None;
+      }
+      nbits = nbits - len;
+      continue;
+    }
+    if nbits == 0 {
+      break;
+    }
+    // The last bits, with ones after them.
+    let pad = (FAST_HUFF - nbits) as u64;
+    let e = fast.get((((acc << pad) | ((1u64 << pad) - 1u64)) & mask) as i32);
+    if e == 0 || (e >> 16) > nbits {
+      break;
+    }
+    out.push((e & 255) as u8);
+    nbits = nbits - (e >> 16);
   }
-  if code != ones {
+  // The padding: the high bits of EOS, so all ones, and shorter than a byte.
+  let ones = (1u64 << (nbits as u64)) - 1u64;
+  if nbits > 7 || (acc & ones) != ones {
     return Option<Vec<u8>>::None;
   }
   return Option<Vec<u8>>::Some(out);
+}
+
+/// The code of more than FAST_HUFF bits at the top of the low `nbits` bits of `acc`, one bit
+/// at a time: its symbol goes to `out`, and it gives the length of the code, or 0 for a code
+/// that is not in the table, that does not end in the bits, or EOS.
+fn huffman_long(h : &Hpack, acc : u64, nbits : i32, out : &mut Vec<u8>) -> i32 {
+  let mut code = 0i64;
+  let mut len = 0;
+  while len < 30 && len < nbits {
+    len = len + 1;
+    code = code * 2i64 + (((acc >> ((nbits - len) as u64)) & 1u64) as i64);
+    let first = h.huff_lengths.get((len - 1) * 3);
+    let index = h.huff_lengths.get((len - 1) * 3 + 1);
+    let count = h.huff_lengths.get((len - 1) * 3 + 2);
+    if count > 0i64 && code >= first && code < first + count {
+      let symbol = h.huff_symbols.get((index + code - first) as i32);
+      if symbol == 256 {
+        return 0;
+      }
+      out.push(symbol as u8);
+      return len;
+    }
+  }
+  return 0;
 }
 
 /// A decoded string and the index after it.

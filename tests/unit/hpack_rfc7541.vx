@@ -1,5 +1,6 @@
 // Generated from RFC 7541 Appendix C by a script: each example is decoded with the decoder
 // of the group, and the fields and the size of the dynamic table must match the RFC.
+import core::option;
 import core::result;
 import std::vec;
 import sys::text;
@@ -35,6 +36,49 @@ fn check(h : &mut Hpack, data : *const i8, want : *const i8, size : i32) -> void
       panic("an example of the RFC did not decode");
     }
   }
+}
+
+/// Each byte from 0 to 255 in turn, Huffman coded (by the encoder of python-hyper's hpack),
+/// which takes every code of the table, the long ones too. Then strings that must not decode:
+/// padding of 8 bits or more, padding that is not ones, and EOS.
+fn check_huffman() -> void {
+  let h = new_hpack();
+  let mut all = Vec<u8>::new();
+  append(&mut all, &hex("ffc7fffd8fffffe2fffffe3fffffe4fffffe5fffffe6fffffe7fffffe8ffffeaffffff"));
+  append(&mut all, &hex("f3fffffa7fffffabffffffdfffffebfffffecfffffedfffffeefffffefffffff0fffff"));
+  append(&mut all, &hex("f1ffffff2fffffffbfffffcffffffd3fffffd7fffffdbfffffdffffffe3fffffe7ffff"));
+  append(&mut all, &hex("febfffffed4fe3f9ffaffcabf1febfafefe7fdfd2cbb00089969b71d79fb9f7fff20ff"));
+  append(&mut all, &hex("bff3ff50ddbd7f061c58f265cd9f469d5af66dddbf871e5f9cff7ff7fffc3ff9ffe45f"));
+  append(&mut all, &hex("ff4719242cb34e6e9d68a6a3d7dac426defe3cfaf7fffbfe7ffbffdffffffcfffe6fff"));
+  append(&mut all, &hex("f4bfff9ffffa3fffd3ffff53fffd5ffffb3fffeb7fffdaffffb7ffff73fffeeffffdef"));
+  append(&mut all, &hex("fffebffffbfffffd9ffffdbfffebffffe0ffffeeffffc3ffff8bffff1ffffe4fffee7f"));
+  append(&mut all, &hex("ffb1ffff97fffd9ffffcdffff9fffffbffffdafffeeffff4ffffb7fffee7fffe8ffffd"));
+  append(&mut all, &hex("3fffdeffffd5fffeeffffbdffffe1fffdfffff7fffff5ffffecffff07fff87fffe0fff"));
+  append(&mut all, &hex("f17fffedffff87ffff77fffeffffeaffff8bfffe3ffff93ffff87fffcbffff37ffff1f"));
+  append(&mut all, &hex("ffff83ffffe1fffebfffe3ffff3fffff2ffffa3ffffd9fffff17ffffc7fffff27ffffd"));
+  append(&mut all, &hex("efffffbffffff2fffff8fffffb7fff97fff8fffffe6fffffc1fffff87ffffe7fffffc5"));
+  append(&mut all, &hex("ffffe5fffe4ffff2fffffd1fffff4ffffffefffffe3fffffc9fffff97fffb3ffffcfff"));
+  append(&mut all, &hex("fb7fffcdffff4ffff9ffffd1ffffcffffeaffffafffffddffffeffffff4fffff5fffff"));
+  append(&mut all, &hex("abffffa7ffffd7fffff9bffffecfffffb7fffff3fffffe8fffffd3fffffabfffff5fff"));
+  append(&mut all, &hex("ffff7ffffecfffffdbfffffbbfffff7ffffff0fffffbbf"));
+  let mut want = Vec<u8>::new();
+  let mut b = 0;
+  while b < 256 {
+    want.push(b as u8);
+    b = b + 1;
+  }
+  match huffman_decode(&h, &all) {
+    Option<Vec<u8>>::Some(got) => {
+      assert(same_bytes(&got, &want), "the 256 bytes decode wrong");
+    },
+    Option<Vec<u8>>::None() => {
+      panic("the 256 bytes did not decode");
+    }
+  }
+  assert(huffman_decode(&h, &hex("1fff")).is_none(), "padding of 11 bits decoded");
+  assert(huffman_decode(&h, &hex("00")).is_none(), "padding of zeros decoded");
+  assert(huffman_decode(&h, &hex("fffffffc")).is_none(), "EOS decoded");
+  assert(huffman_decode(&h, &hex("ffffffff")).is_none(), "EOS decoded");
 }
 
 fn main() -> i32 {
@@ -74,5 +118,6 @@ fn main() -> i32 {
     ":status: 307\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:21 GMT\nlocation: https://www.example.com\n", 222);
   check(&mut h3, "88c16196d07abe941054d444a8200595040b8166e084a62d1bffc05a839bd9ab77ad94e7821dd7f2e6c7b335dfdfcd5b3960d5af27087f3672c1ab270fb5291f9587316065c003ed4ee5b1063d5007",
     ":status: 200\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:22 GMT\nlocation: https://www.example.com\ncontent-encoding: gzip\nset-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1\n", 215);
+  check_huffman();
   return 0;
 }
