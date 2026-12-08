@@ -60,15 +60,22 @@ fn is_closed(e : &TryRecvError) -> bool {
 }
 
 /// Run the task, with the commands of the receiver in `given` and the shared connections of
-/// `pool`, until CMD_STOP, or until the block of the transfers ends. The connections close as
-/// it ends. The receiver comes in a `Mutex`, as a task may not borrow one.
-pub fn run_hub(given : &Mutex<Option<Receiver<MuxCmd>>>, pool : &Pool) -> void {
+/// the pool in `pool`, until CMD_STOP, or until the block of the transfers ends. The
+/// connections close as it ends. The receiver and the pool come in a `Mutex`, as a task may
+/// not borrow them.
+pub fn run_hub(given : &Mutex<Option<Receiver<MuxCmd>>>, pool : &Mutex<Option<Pool>>) -> void {
   let mut taken = take_receiver(given);
-  match taken.take() {
-    Option<Receiver<MuxCmd>>::Some(cmds) => {
-      serve_commands(&cmds, pool);
+  let mut handle = take_pool(pool);
+  match handle.take() {
+    Option<Pool>::Some(p) => {
+      match taken.take() {
+        Option<Receiver<MuxCmd>>::Some(cmds) => {
+          serve_commands(&cmds, p);
+        },
+        Option<Receiver<MuxCmd>>::None() => {}
+      }
     },
-    Option<Receiver<MuxCmd>>::None() => {}
+    Option<Pool>::None() => {}
   }
 }
 
@@ -77,8 +84,13 @@ fn take_receiver(given : &Mutex<Option<Receiver<MuxCmd>>>) -> Option<Receiver<Mu
   return g.get().take();
 }
 
-fn serve_commands(cmds : &Receiver<MuxCmd>, pool : &Pool) -> void {
-  let mut p = pool.share();
+fn take_pool(pool : &Mutex<Option<Pool>>) -> Option<Pool> {
+  let mut g = pool.lock();
+  return g.get().take();
+}
+
+fn serve_commands(cmds : &Receiver<MuxCmd>, pool : Pool) -> void {
+  let mut p = pool;
   let mut conns = Vec<MuxConn>::new();
   loop {
     loop {

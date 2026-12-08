@@ -1022,11 +1022,24 @@ fn swap_take<T>(v : &mut Vec<T>, at : i32) -> Option<T> {
 /// tool shares one: each call takes the lock of the pool for its own time only.
 struct Pool {
   shared : Arc<Mutex<PoolState>>,
+  // With `keeps_own`, the handle of a worker of `--parallel`, which keeps one idle connection
+  // of its own for its next transfer, out of the pool: it takes it and keeps it with no lock.
+  // The workers then seldom wait for the lock, and each wait wakes them all.
+  keeps_own : bool,
+  own : Option<OwnLink>,
+}
+
+/// The idle connection of a worker, and its key.
+struct OwnLink {
+  key : ConnKey,
+  link : Link,
 }
 
 pub fn new_pool() -> Pool {
   return Pool {
-    shared : Arc<Mutex<PoolState>>::new(Mutex<PoolState>::new(new_pool_state()))
+    shared : Arc<Mutex<PoolState>>::new(Mutex<PoolState>::new(new_pool_state())),
+    keeps_own : false,
+    own : Option<OwnLink>::None()
   };
 }
 
@@ -1034,8 +1047,30 @@ impl Pool {
   /// The same pool, for another transfer that runs at the same time.
   pub fn share(self : &Pool) -> Pool {
     return Pool {
-      shared : self.shared.clone()
+      shared : self.shared.clone(),
+      keeps_own : false,
+      own : Option<OwnLink>::None()
     };
+  }
+
+  /// The same pool, for a worker of `--parallel`, which keeps an idle connection of its own.
+  pub fn share_own(self : &Pool) -> Pool {
+    return Pool {
+      shared : self.shared.clone(),
+      keeps_own : true,
+      own : Option<OwnLink>::None()
+    };
+  }
+
+  /// The connection of the worker, back to the pool, as it has no more transfers.
+  pub fn give_back(self : &mut Pool) -> void {
+    match self.own.take() {
+      Option<OwnLink>::Some(o) => {
+        let mut g = self.shared.get().lock();
+        g.get().keep(o.key, o.link);
+      },
+      Option<OwnLink>::None() => {}
+    }
   }
 
   /// `PoolState::new_id`.
@@ -1053,14 +1088,36 @@ impl Pool {
     return state.take(key);
   }
 
-  /// `PoolState::keep`.
+  /// `PoolState::keep`, or the connection of the worker.
   pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
+    if self.keeps_own && self.own.is_none() {
+      self.own = Option<OwnLink>::Some(OwnLink {
+        key : key,
+        link : link
+      });
+      return;
+    }
     let mut g = self.shared.get().lock();
     g.get().keep(key, link);
   }
 
-  /// `PoolState::find`.
+  /// The connection of the worker when it fits `key`, else `PoolState::find`. One that does not
+  /// fit goes to the pool.
   pub fn find(self : &mut Pool, key : &ConnKey, mode : i32) -> Found {
+    match self.own.take() {
+      Option<OwnLink>::Some(o) => {
+        if fits(&o.key, &o.link, key) {
+          let mut out = found(FOUND_LINK, false);
+          out.link = Option<Link>::Some(o.link);
+          return out;
+        }
+        let mut g = self.shared.get().lock();
+        let state = g.get();
+        state.keep(o.key, o.link);
+        return state.find(key, mode);
+      },
+      Option<OwnLink>::None() => {}
+    }
     let mut g = self.shared.get().lock();
     return g.get().find(key, mode);
   }
