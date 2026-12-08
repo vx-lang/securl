@@ -8,15 +8,44 @@ import std::vec;
 
 /// The bytes of the string literal `s`, without its NUL.
 pub fn lit(s : *const i8) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let n = lit_len(s);
+  let mut out = Vec<u8>::with_capacity(n);
   let mut i = 0;
-  let mut b = unsafe { s[0] };
-  while b != 0i8 {
-    out.push(b as u8);
+  while i < n {
+    out.push(unsafe { s[i] } as u8);
     i = i + 1;
-    b = unsafe { s[i] };
   }
   return out;
+}
+
+/// The number of bytes of the literal `s`, before its terminating 0.
+fn lit_len(s : *const i8) -> i32 {
+  let mut n = 0;
+  while unsafe { s[n] } != 0i8 {
+    n = n + 1;
+  }
+  return n;
+}
+
+/// Whether `a` holds the bytes of the literal `s`, with ASCII letters in either case, as
+/// `eq_nocase(a, &lit(s))` with no copy of `s`.
+pub fn eq_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
+  let mut i = 0;
+  while i < a.len() {
+    let b = unsafe { s[i] } as u8;
+    if b == 0u8 || lower(a.get(i)) != lower(b) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return unsafe { s[i] } == 0i8;
+}
+
+fn lower(b : u8) -> u8 {
+  if b >= 65u8 && b <= 90u8 {
+    return b + 32u8;
+  }
+  return b;
 }
 
 /// Add the bytes of the string literal `s` to the end of `dst`.

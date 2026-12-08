@@ -94,10 +94,6 @@ pub fn eq_lit(a : &Vec<u8>, s : *const i8) -> bool {
   return same_bytes(a, &lit(s));
 }
 
-/// Whether `a` holds the bytes of the string literal `s` when ASCII case does not count.
-pub fn eq_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
-  return eq_nocase(a, &lit(s));
-}
 
 /// Whether the bytes of `a` from `at` on start with `prefix`.
 pub fn has_at(a : &Vec<u8>, at : i32, prefix : &Vec<u8>) -> bool {

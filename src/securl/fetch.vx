@@ -5476,6 +5476,9 @@ fn no_proxy_for(list : &Vec<u8>, host : &Vec<u8>) -> bool {
 /// which one, as libcurl does. `b` may be empty, for no second variable.
 fn proxy_env_value(console : &mut Console, cfg : &Config, a : *const i8, b : *const i8)
 -> Vec<u8> {
+  if cfg.proxy_env.len() == 0 {
+    return Vec<u8>::new();
+  }
   let mut k = 0;
   while k < 2 {
     let mut name = lit(a);

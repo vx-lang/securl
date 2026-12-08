@@ -235,14 +235,24 @@ start : i32, end : i32) -> Result<i32, Failure> {
 
 /// Exactly `n` bytes from the connection, while `stream` is the stream of the request.
 fn read_exact(c : &mut Conn, n : i32, stream : i32) -> Result<Vec<u8>, Failure> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(n);
+  let mut part = Vec<u8>::new();
   while out.len() < n {
-    let part = c.read_some((n - out.len()) as i64)?;
-    if part.len() == 0 {
-      return Result<Vec<u8>, Failure>::Err(fail_with(HTTP2_STREAM_ERROR, stream_text(stream,
-        " was not closed cleanly before end of the underlying stream")));
+    // Most frames are in the buffer of the connection: one read gives them, into `out`.
+    if out.len() == 0 {
+      let _first = c.read_some_into(n as i64, &mut out)?;
+      if out.len() > 0 {
+        continue;
+      }
+    } else {
+      let _more = c.read_some_into((n - out.len()) as i64, &mut part)?;
+      append(&mut out, &part);
+      if part.len() > 0 {
+        continue;
+      }
     }
-    append(&mut out, &part);
+    return Result<Vec<u8>, Failure>::Err(fail_with(HTTP2_STREAM_ERROR, stream_text(stream,
+      " was not closed cleanly before end of the underlying stream")));
   }
   return Result<Vec<u8>, Failure>::Ok(out);
 }
