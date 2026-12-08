@@ -809,12 +809,20 @@ impl Inflate {
       let t = &self.crc_table;
       let mut c = self.crc;
       let mut i = from;
-      while i + 8 <= bytes.len() {
+      // The table has 2048 entries (`make_crc_table`): the check tells the compiler, which then
+      // needs no check of each of the 8 reads below, whose indexes are below 2048.
+      let mut eights = bytes.len();
+      if t.len() < 2048 {
+        eights = 0;
+      }
+      while i + 8 <= eights {
         let word = le64_at(bytes, i);
         let lo = c ^ (word & 4294967295u64);
         let hi = word >> 32u64;
+        // `c` is 32 bits, but its type is not: the mask of its top byte tells the compiler.
         c = t.get(1792 + ((lo & 255u64) as i32)) ^ t.get(1536 + (((lo >> 8) & 255u64) as i32))
-          ^ t.get(1280 + (((lo >> 16) & 255u64) as i32)) ^ t.get(1024 + ((lo >> 24) as i32))
+          ^ t.get(1280 + (((lo >> 16) & 255u64) as i32))
+          ^ t.get(1024 + (((lo >> 24) & 255u64) as i32))
           ^ t.get(768 + ((hi & 255u64) as i32)) ^ t.get(512 + (((hi >> 8) & 255u64) as i32))
           ^ t.get(256 + (((hi >> 16) & 255u64) as i32)) ^ t.get((hi >> 24) as i32);
         i = i + 8;
