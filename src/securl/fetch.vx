@@ -3587,15 +3587,61 @@ looked_up : &mut Lookups) -> Result<Conn, Failure> {
     looked_up);
 }
 
-/// `race_connect` for a host with one address: the same steps, with its connect in this task.
-/// A task, its channel and the end of its block cost more than the connect on a local network.
+/// `race_connect` for addresses of the loopback interface, such as those of `localhost`, where
+/// a connect works or fails at once: one connect after the other, in this task, as the race
+/// starts the next one when the one before failed. A connect that has not ended after
+/// `--happy-eyeballs-timeout-ms` gives up for the next one, where the race would start it.
+fn connect_in_turn(network : &Network, cfg : &Config, candidates : &Vec<Vec<u8>>,
+names : &ConnNames, options : &SocketOptions, deadline : Instant, info : &mut TransferInfo,
+console : &mut Console, looked_up : &mut Lookups, started : &Instant) -> Result<Conn, Failure> {
+  let mut last = fail_lit(COULDNT_CONNECT, "Could not connect to server");
+  let mut k = 0;
+  while k < candidates.len() {
+    let mut until = deadline;
+    if k < candidates.len() - 1 {
+      match Instant::now().checked_add(&Duration::from_millis(cfg.happy_eyeballs_ms as u64)) {
+        Option<Instant>::Some(due) => {
+          if due < deadline {
+            until = due;
+          }
+        },
+        Option<Instant>::None() => {}
+      }
+    }
+    match connect_alone(network, cfg, candidates.get_ref(k), names, options, until, deadline,
+      info, console, looked_up, started) {
+      Result<Conn, Failure>::Ok(c) => {
+        return Result<Conn, Failure>::Ok(c);
+      },
+      Result<Conn, Failure>::Err(f) => {
+        let gave_up = f.code == OPERATION_TIMEDOUT && !past_deadline(deadline);
+        if f.code != COULDNT_CONNECT && !gave_up {
+          return Result<Conn, Failure>::Err(f);
+        }
+        last = f;
+      }
+    }
+    k = k + 1;
+  }
+  return Result<Conn, Failure>::Err(last);
+}
+
+/// Whether `candidate`, `ip:port` or `[ip]:port`, is an address of the loopback interface.
+fn is_loopback(candidate : &Vec<u8>) -> bool {
+  let ip = address_ip(candidate);
+  return eq_lit(&ip, "::1") || starts_lit(&ip, "127.");
+}
+
+/// `race_connect` for a host with one address: the same steps, with its connect in this task,
+/// which gives up at `dial_until`. A task, its channel and the end of its block cost more than
+/// the connect on a local network.
 fn connect_alone(network : &Network, cfg : &Config, candidate : &Vec<u8>, names : &ConnNames,
-options : &SocketOptions, deadline : Instant, info : &mut TransferInfo, console : &mut Console,
-looked_up : &mut Lookups, started : &Instant) -> Result<Conn, Failure> {
+options : &SocketOptions, dial_until : Instant, deadline : Instant, info : &mut TransferInfo,
+console : &mut Console, looked_up : &mut Lookups, started : &Instant) -> Result<Conn, Failure> {
   let scope = attempt_lines(cfg, candidate, options, console, looked_up);
   let texts = dial_texts(candidate, scope)?;
   let mut notes = Vec<Vec<u8>>::new();
-  let dialed = dial_here(network, &texts, deadline, &options.bind, options.zone_scope,
+  let dialed = dial_here(network, &texts, dial_until, &options.bind, options.zone_scope,
     &mut notes);
   let mut warnings = Vec<Vec<u8>>::new();
   let opened = finish_dial(dialed, &texts.target, candidate, names, deadline, options, started,
@@ -3634,8 +3680,18 @@ names : &ConnNames, options : &SocketOptions, deadline : Instant, info : &mut Tr
 console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
   let started = Instant::now();
   if candidates.len() == 1 {
-    return connect_alone(network, cfg, candidates.get_ref(0), names, options, deadline, info,
-      console, looked_up, &started);
+    return connect_alone(network, cfg, candidates.get_ref(0), names, options, deadline, deadline,
+      info, console, looked_up, &started);
+  }
+  let mut all_loopback = true;
+  for c in candidates.iter() {
+    if !is_loopback(c) {
+      all_loopback = false;
+    }
+  }
+  if all_loopback {
+    return connect_in_turn(network, cfg, candidates, names, options, deadline, info, console,
+      looked_up, &started);
   }
   let (tx, rx) = channel<DialDone>(candidates.len() as i64);
   let mut race = Eyeballs::new(candidates.len(), cfg.happy_eyeballs_ms);
