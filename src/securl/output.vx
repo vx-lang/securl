@@ -29,6 +29,9 @@ const MAX_ENCODE_STACK : i32 = 5;
 // The types of a trace with a dump, as `Config.trace_type`.
 const DUMP_ASCII : i32 = 2;
 const DUMP_BIN : i32 = 3;
+// How often a transfer of `--parallel` gives its counts to the meter, in milliseconds. The meter
+// draws a line at most each 500.
+const COUNTS_MS : i64 = 100i64;
 
 /// The rights to write to standard output and to standard error. Only `main` can make one,
 /// because only `main` has the rights of the program. So code that gets no `&mut Console`
@@ -75,6 +78,52 @@ struct Console {
   // Whether a meter of the screen draws. When none does, as with `-s`, the counts of a transfer
   // go nowhere, and it takes no lock on the screen, which the transfers of `--parallel` share.
   meters : Arc<AtomicBool>,
+  // The transfer started the progress meter, or the bar, of the screen. A transfer of
+  // `--parallel` starts neither: it takes the lock of the screen only for the meter of
+  // `--parallel`, and gives it its counts at most each COUNTS_MS.
+  own_progress : bool,
+  own_bar : bool,
+  counts : MeterCounts,
+}
+
+/// The counts of a transfer for the meter of `--parallel`, as the progress bar takes them: the
+/// totals 0 when not known. `fresh` says that the meter does not have them yet.
+struct MeterCounts {
+  dl_total : i64,
+  dl_now : i64,
+  ul_total : i64,
+  ul_now : i64,
+  fresh : bool,
+  sent : Instant,
+}
+
+/// No counts yet.
+pub fn no_counts() -> MeterCounts {
+  return MeterCounts {
+    dl_total : 0i64,
+    dl_now : 0i64,
+    ul_total : 0i64,
+    ul_now : 0i64,
+    fresh : false,
+    sent : Instant::now()
+  };
+}
+
+/// A total of the counts, 0 when not known (-1).
+fn known_total(total : i64) -> i64 {
+  if total < 0i64 {
+    return 0i64;
+  }
+  return total;
+}
+
+/// Give the counts `c` of the transfer in `slot` to the meter of `--parallel`, which draws a
+/// line when it is time.
+fn give_counts(screen : &Arc<Mutex<Screen>>, slot : i32, c : &MeterCounts) -> void {
+  let mut g = screen.get().lock();
+  let s = g.get();
+  let text = s.meter.counts(slot, c.dl_total, c.dl_now, c.ul_total, c.ul_now);
+  s.to_stderr_if_any(&text);
 }
 
 /// What a transfer of `--parallel` needs to make its own console in its task: the screen that
@@ -116,7 +165,10 @@ pub fn console_of(seed : ConsoleSeed) -> Console {
     trace_started : seed.trace_started,
     trace_time : seed.trace_time,
     meter_slot : seed.meter_slot,
-    meters : seed.meters
+    meters : seed.meters,
+    own_progress : false,
+    own_bar : false,
+    counts : no_counts()
   };
 }
 
@@ -633,6 +685,7 @@ impl Console {
 
   /// Draw `bar` for the transfer that starts, in the place of the bar before.
   pub fn bar_start(self : &mut Console, bar : ProgressBar) -> void {
+    self.own_bar = true;
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.bar = bar;
@@ -643,6 +696,13 @@ impl Console {
   /// -1, and the bytes so far.
   pub fn progress_download(self : &mut Console, total : i64, now : i64) -> void {
     if !self.drawing() {
+      return;
+    }
+    if !self.own_progress && !self.own_bar {
+      self.counts.dl_total = known_total(total);
+      self.counts.dl_now = now;
+      self.counts.fresh = true;
+      self.counts_now();
       return;
     }
     let mut g = self.screen.get().lock();
@@ -659,6 +719,13 @@ impl Console {
     if !self.drawing() {
       return;
     }
+    if !self.own_progress && !self.own_bar {
+      self.counts.ul_total = known_total(total);
+      self.counts.ul_now = now;
+      self.counts.fresh = true;
+      self.counts_now();
+      return;
+    }
     let mut g = self.screen.get().lock();
     let s = g.get();
     let line = s.progress.upload(total, now);
@@ -670,6 +737,7 @@ impl Console {
 
   /// Draw the progress meter `m` for the transfer of a URL that starts.
   pub fn progress_start(self : &mut Console, m : ProgressMeter) -> void {
+    self.own_progress = true;
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.progress = m;
@@ -678,9 +746,10 @@ impl Console {
 
   /// The transfer of the URL ended: no meter until the next one starts.
   pub fn progress_end(self : &mut Console) -> void {
-    if !self.drawing() {
+    if !self.drawing() || !self.own_progress {
       return;
     }
+    self.own_progress = false;
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.progress = hidden_meter();
@@ -689,7 +758,7 @@ impl Console {
 
   /// A request of the transfer starts: the first, a redirect, or one again with credentials.
   pub fn request_starts(self : &mut Console) -> void {
-    if !self.drawing() {
+    if !self.drawing() || !self.own_progress {
       return;
     }
     let mut g = self.screen.get().lock();
@@ -698,7 +767,7 @@ impl Console {
 
   /// The connection of the request is up, and the progress meter draws its first line.
   pub fn request_connected(self : &mut Console) -> void {
-    if !self.drawing() {
+    if !self.drawing() || !self.own_progress {
       return;
     }
     let mut g = self.screen.get().lock();
@@ -710,7 +779,7 @@ impl Console {
   /// The request ended. `complete` says that all of the response came, and `follows` that a
   /// redirect or the same request again follows it.
   pub fn request_ends(self : &mut Console, complete : bool, follows : bool) -> void {
-    if !self.drawing() {
+    if !self.drawing() || !self.own_progress {
       return;
     }
     let mut g = self.screen.get().lock();
@@ -737,6 +806,7 @@ impl Console {
     if !self.drawing() {
       return;
     }
+    self.counts = no_counts();
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.progress.start_try();
@@ -749,6 +819,7 @@ impl Console {
     if !self.drawing() {
       return;
     }
+    self.counts.fresh = false;
     let mut g = self.screen.get().lock();
     g.get().meter.retry(self.meter_slot);
   }
@@ -758,8 +829,26 @@ impl Console {
     if !self.drawing() {
       return;
     }
+    // The last counts, in the same lock.
     let mut g = self.screen.get().lock();
-    g.get().meter.done(self.meter_slot);
+    let s = g.get();
+    if self.counts.fresh {
+      let c = &self.counts;
+      let text = s.meter.counts(self.meter_slot, c.dl_total, c.dl_now, c.ul_total, c.ul_now);
+      s.to_stderr_if_any(&text);
+    }
+    s.meter.done(self.meter_slot);
+  }
+
+  /// Give the counts that the meter of `--parallel` does not have to it, when COUNTS_MS went
+  /// since the last ones.
+  fn counts_now(self : &mut Console) -> void {
+    if !self.counts.fresh || (self.counts.sent.elapsed().as_millis() as i64) < COUNTS_MS {
+      return;
+    }
+    give_counts(&self.screen, self.meter_slot, &self.counts);
+    self.counts.fresh = false;
+    self.counts.sent = Instant::now();
   }
 
   /// The last line of the meter, after all the transfers.
@@ -776,9 +865,10 @@ impl Console {
 
   /// End the progress bar of the transfer.
   pub fn bar_end(self : &mut Console) -> void {
-    if !self.drawing() {
+    if !self.drawing() || !self.own_bar {
       return;
     }
+    self.own_bar = false;
     let mut g = self.screen.get().lock();
     let s = g.get();
     let text = s.bar.finish();
