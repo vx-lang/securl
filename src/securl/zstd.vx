@@ -7,6 +7,7 @@
 //
 // As in libzstd, a frame may not need a window of more than 128 MiB, a frame that names a
 // dictionary fails, and frames may follow each other, with skippable frames between them.
+import core::mem;
 import core::num;
 import core::option;
 import core::result;
@@ -32,6 +33,8 @@ const BLOCK_COMPRESSED : i32 = 2;
 // 2^27 bytes and one.
 const BLOCK_MAX : i32 = 131072;
 const WINDOW_LIMIT : i64 = 134217729i64;
+// The entries of each table of `seq_entries`: 2 to the largest log, ML_MAX_LOG.
+const TABLE_SIZE : i32 = 512;
 
 // The largest symbol of each code of the sequences, and the largest accuracy of its table.
 const LL_MAX_CODE : i32 = 35;
@@ -776,8 +779,8 @@ max_log : i32, t : &mut FseTable, default : &FseTable) -> i32 {
 
 /// Fill `t.seq` for the codes of `kind`: for each state, the base of the value of its code (bits
 /// 0 to 31), the extra bits of that code (32 to 39), the bits of the next state (40 to 47), and
-/// the base of the next state (48 to 63). False when a symbol is not a code of `kind`, or a
-/// table has more bits than a code may have.
+/// the base of the next state (48 to 63); then 0 up to TABLE_SIZE entries. False when a symbol is
+/// not a code of `kind`, or a table has more bits than a code may have.
 fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
   let mut seq = Vec<u64>::with_capacity(t.symbols.len());
   let mut i = 0;
@@ -815,6 +818,11 @@ fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
     seq.push((base as u64) | ((extra as u64) << 32u64) | ((nb as u64) << 40u64)
       | ((next as u64) << 48u64));
     i = i + 1;
+  }
+  // Up to TABLE_SIZE, for `decode_seqs`. A state is below the size of its table, so it never
+  // reaches these.
+  while seq.len() < TABLE_SIZE {
+    seq.push(0u64);
   }
   t.seq = seq;
   return true;
@@ -1091,6 +1099,7 @@ impl Zstd {
       if regen > self.block_max {
         return self.bad_block();
       }
+      lits.reserve(regen);
       p = header;
       if lit_type == 0 {
         if p + regen > end {
@@ -1150,6 +1159,7 @@ impl Zstd {
       if regen > self.block_max || header + csize > end {
         return self.bad_block();
       }
+      lits.reserve(regen);
       let mut q = header;
       let stop = header + csize;
       if lit_type == 2 {
@@ -1251,15 +1261,15 @@ impl Zstd {
       p = p + ml_size;
       // The sequences make their output in two steps: `decode_seqs` reads and checks them, and
       // `run_seqs` copies their literals and matches.
-      let made = self.decode_seqs(block, p, end, nb_seq, lits.len());
-      if made < 0 {
+      if !self.decode_seqs(block, p, end, nb_seq) {
         return self.bad_block();
       }
-      lit_pos = run_seqs(&mut self.hist, &lits, &self.seqs, made);
+      lit_pos = run_seqs(&mut self.hist, &lits, &self.seqs, self.block_max);
       if lit_pos < 0 {
         return self.bad_block();
       }
-      block_out = made;
+      block_out = self.hist.len() - start;
+      self.frame_out = self.frame_out + (block_out as i64);
     } else {
       if p != end {
         return self.bad_block();
@@ -1279,16 +1289,29 @@ impl Zstd {
 
   /// Read the `nb_seq` sequences of the stream at `block[p..end)` into `seqs`, one number each
   /// (`run_seqs`): the length of the literals, the length of the match, and its offset, one of the
-  /// three last ones resolved (RFC 8878, 3.1.1.5). They have `lit_count` literals. Gives how many
-  /// bytes they make, or -1 when the stream is bad or they do not fit the block, the frame or the
-  /// window.
+  /// three last ones resolved (RFC 8878, 3.1.1.5). False when the stream is bad, or an offset is
+  /// beyond the window. `run_seqs` checks the rest: that the literals are there, that each offset
+  /// is inside the frame, and that they make at most a block.
   ///
   /// It is apart from `compressed_block`, whose checks would make the compiler take this loop
   /// for one that seldom runs.
-  fn decode_seqs(self : &mut Zstd, block : &Vec<u8>, p : i32, end : i32, nb_seq : i32,
-  lit_count : i32) -> i32 {
-    self.seqs.clear();
-    self.seqs.reserve(nb_seq);
+  ///
+  /// The tables and the sequences are local variables during the loop, and go back at the end, so
+  /// that the compiler knows that the writes of the loop do not change the tables. Each state
+  /// is masked to below TABLE_SIZE, so the reads of the tables need one comparison each.
+  fn decode_seqs(self : &mut Zstd, block : &Vec<u8>, p : i32, end : i32, nb_seq : i32) -> bool {
+    let ll = replace(&mut self.ll.seq, Vec<u64>::new());
+    let ml = replace(&mut self.ml.seq, Vec<u64>::new());
+    let of = replace(&mut self.of.seq, Vec<u64>::new());
+    let mut seqs = replace(&mut self.seqs, Vec<u64>::new());
+    seqs.clear();
+    seqs.reserve(nb_seq);
+    let mut result = false;
+    // The tables have TABLE_SIZE entries (`seq_entries`): the check tells the compiler.
+    let mut count = nb_seq;
+    if ll.len() < TABLE_SIZE || ml.len() < TABLE_SIZE || of.len() < TABLE_SIZE {
+      count = 0;
+    }
     match back_bits(block, p, end) {
       Option<BackBits>::Some(r0) => {
         let mut r = r0;
@@ -1298,20 +1321,17 @@ impl Zstd {
         // The bits of the stream that are left, in a local variable that the compiler keeps in
         // a register: the reads near the start of the stream make a reader of their own.
         let mut off = r.offset;
-        let before = self.hist.len() as i64;
-        let window = self.window;
-        let block_max = self.block_max as i64;
-        let mut frame_out = self.frame_out;
+        // The window is at most WINDOW_LIMIT, 28 bits, so the offsets fit their 28 bits.
+        let window = self.window as u64;
         let mut rep0 = self.rep0;
         let mut rep1 = self.rep1;
         let mut rep2 = self.rep2;
-        let mut lit_pos = 0i64;
-        let mut made = 0i64;
+        let mut bad = count == 0;
         let mut i = 0;
-        while i < nb_seq {
-          let ll_e = self.ll.seq.get(ll_state);
-          let ml_e = self.ml.seq.get(ml_state);
-          let of_e = self.of.seq.get(of_state);
+        while i < count {
+          let ll_e = ll.get(ll_state & (TABLE_SIZE - 1));
+          let ml_e = ml.get(ml_state & (TABLE_SIZE - 1));
+          let of_e = of.get(of_state & (TABLE_SIZE - 1));
           let mut offset_value = 0i64;
           let mut match_len = 0i64;
           let mut lit_len = 0i64;
@@ -1335,14 +1355,15 @@ impl Zstd {
             }
             lit_len = code_base(ll_e) + take(w, used, extra_bits(ll_e));
             used = used + extra_bits(ll_e);
-            if i != nb_seq - 1 {
-              ll_state = next_base(ll_e) + (take(w, used, state_bits(ll_e)) as i32);
-              used = used + state_bits(ll_e);
-              ml_state = next_base(ml_e) + (take(w, used, state_bits(ml_e)) as i32);
-              used = used + state_bits(ml_e);
-              of_state = next_base(of_e) + (take(w, used, state_bits(of_e)) as i32);
-              used = used + state_bits(of_e);
-            }
+            // Also after the last sequence, which has no new states: its stream is bad here, as
+            // it has at most 63 bits for the sequence, and at least SEQ_FAST_BITS left. The
+            // check of `off` at the end finds it.
+            ll_state = next_base(ll_e) + (take(w, used, state_bits(ll_e)) as i32);
+            used = used + state_bits(ll_e);
+            ml_state = next_base(ml_e) + (take(w, used, state_bits(ml_e)) as i32);
+            used = used + state_bits(ml_e);
+            of_state = next_base(of_e) + (take(w, used, state_bits(of_e)) as i32);
+            used = used + state_bits(of_e);
             off = (top as i64) * 8i64 - (used as i64);
           } else {
             // The last bytes of the stream, where each read checks.
@@ -1355,7 +1376,7 @@ impl Zstd {
             offset_value = code_base(of_e) + back_read(block, &mut r, extra_bits(of_e) as i32);
             match_len = code_base(ml_e) + back_read(block, &mut r, extra_bits(ml_e) as i32);
             lit_len = code_base(ll_e) + back_read(block, &mut r, extra_bits(ll_e) as i32);
-            if i != nb_seq - 1 {
+            if i != count - 1 {
               ll_state = next_base(ll_e)
                 + (back_read(block, &mut r, state_bits(ll_e) as i32) as i32);
               ml_state = next_base(ml_e)
@@ -1364,10 +1385,6 @@ impl Zstd {
                 + (back_read(block, &mut r, state_bits(of_e) as i32) as i32);
             }
             off = r.offset;
-          }
-          lit_pos = lit_pos + lit_len;
-          if lit_pos > (lit_count as i64) || match_len > (BLOCK_MAX as i64) {
-            return -1;
           }
           // The offset: a new one, or one of the three last ones.
           let mut offset = 0i64;
@@ -1398,35 +1415,29 @@ impl Zstd {
               rep0 = offset;
             }
           }
-          // The literals come before the match, so the match may reach them.
-          frame_out = frame_out + lit_len;
-          if offset <= 0i64 || offset > frame_out || offset > window || offset >= 268435456i64
-             || offset > before + made + lit_len {
-            return -1;
+          // From 1 to the window, in one comparison.
+          if ((offset - 1i64) as u64) >= window {
+            bad = true;
+            break;
           }
-          made = made + lit_len + match_len;
-          if made > block_max {
-            return -1;
-          }
-          frame_out = frame_out + match_len;
-          // The literals and the match are at most BLOCK_MAX, 18 bits, and the offset at most
-          // the window, 28 bits.
-          self.seqs.push((lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
+          // The codes of the tables make lengths of at most 17 bits, which fit their 18.
+          seqs.push((lit_len as u64) | ((match_len as u64) << 18u64) | ((offset as u64) << 36u64));
           i = i + 1;
         }
-        if off != 0i64 {
-          return -1;
+        if !bad && off == 0i64 {
+          self.rep0 = rep0;
+          self.rep1 = rep1;
+          self.rep2 = rep2;
+          result = true;
         }
-        self.frame_out = frame_out;
-        self.rep0 = rep0;
-        self.rep1 = rep1;
-        self.rep2 = rep2;
-        return made as i32;
       },
-      Option<BackBits>::None() => {
-        return -1;
-      }
+      Option<BackBits>::None() => {}
     }
+    self.ll.seq = ll;
+    self.ml.seq = ml;
+    self.of.seq = of;
+    self.seqs = seqs;
+    return result;
   }
 
   fn bad_block(self : &mut Zstd) -> bool {

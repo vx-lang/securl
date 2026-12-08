@@ -69,7 +69,7 @@ pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
 /// Run the sequences of LZ77 in `seqs`, as zstd decodes them: each is one number, with the length
 /// of its literals in bits 0 to 17, the length of its match in bits 18 to 35, and the offset of
 /// the match in bits 36 to 63. For each, add the next bytes of `lits`, then the bytes of the
-/// match. `total` is how many bytes they all add. Gives how many bytes of `lits` they used, or
+/// match. `total` is the most bytes they may add. Gives how many bytes of `lits` they used, or
 /// -1, with `v` as it was, when a sequence does not fit: its literals are not in `lits`, its
 /// offset reaches before the start of `v`, or the sequences add more than `total`.
 ///
