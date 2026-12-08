@@ -88,7 +88,8 @@ fn extend_within_long(v : &mut Vec<u8>, from : i32, n : i32) -> void {
 /// offset reaches before the start of `v`, or the sequences add more than `total`.
 ///
 /// Room for `total` comes first, and the length of `v` is set at the end. In between, the copies
-/// need no call and no check of the room.
+/// need no check of the room, and call no function, so that the compiler keeps the values of the
+/// loop in registers.
 pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32, total : i32)
 -> i32 {
   let len0 = v.len();
@@ -112,14 +113,15 @@ pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32, to
     let ll = e & 262143u64;
     let ml = (e >> 18u64) & 262143u64;
     let off = e >> 36u64;
-    if ll > nl - lit || ll + ml > limit - out || off == 0u64 || off > out + ll {
+    // The offset from 1 to the bytes before the match, in one comparison.
+    if ll > nl - lit || ll + ml > limit - out || off - 1u64 >= out + ll {
       return -1;
     }
-    if ll + 16u64 <= nl - lit && ll <= (SHORT as u64) {
+    if ll + 16u64 <= nl - lit {
       // The chunks read at most 15 bytes past the literals, which are still in `lits`.
       chunks(s, d, ll as usize);
     } else {
-      unsafe { copy_nonoverlapping(s, d, ll as usize); }
+      last_chunks(s, d, ll as usize);
     }
     s = add(s, ll as usize);
     d = add_mut(d, ll as usize);
@@ -159,34 +161,59 @@ fn chunks(s : *const u8, d : *mut u8, n : usize) -> void {
   }
 }
 
+/// `chunks` for the bytes at the end of a buffer, which no chunk may read past: whole chunks,
+/// then one byte at a time.
+fn last_chunks(s : *const u8, d : *mut u8, n : usize) -> void {
+  let mut k = 0usize;
+  while k + 16usize <= n {
+    unsafe { copy_nonoverlapping(add(s, k), add_mut(d, k), 16usize); }
+    k = k + 16usize;
+  }
+  while k < n {
+    unsafe { write(add_mut(d, k), read(add(s, k))); }
+    k = k + 1usize;
+  }
+}
+
 /// Write `n` bytes at `d` from `from`, `back` bytes before it, as LZ77 does: when the copy reaches
 /// the bytes that it writes, it goes on with them. The caller makes sure that there is room for
 /// `n + CHUNK` bytes at `d`, and that the `back` bytes before it are there.
 ///
 /// From 16 or more back, a chunk reads only bytes that are there, or that a chunk before wrote;
-/// from 8 or more, the same with chunks of 8. Closer, each step copies all the bytes from `from`
-/// up to where it writes, so the steps double, and none reads what it writes.
+/// from 8 or more, the same with chunks of 8. Closer, the first bytes go one at a time, up to
+/// `dist`, the first multiple of `back` from 8 on. Then the bytes at `d` repeat each `back`, so
+/// the rest goes in chunks of 8 from `d + r`, where `r` is the place of the chunk in the
+/// pattern: those bytes went long before, so the processor reads them at once. No step calls a
+/// function.
 fn lz_copy(d : *mut u8, from : *const u8, back : i32, n : i32) -> void {
   if back >= CHUNK {
     chunks(from, d, n as usize);
     return;
   }
+  let mut k = 0usize;
   if back >= 8 {
-    let mut k = 0usize;
     while k < (n as usize) {
       unsafe { copy_nonoverlapping(add(from, k), add_mut(d, k), 8usize); }
       k = k + 8usize;
     }
     return;
   }
-  let mut done = 0;
-  while done < n {
-    let mut step = back + done;
-    if step > n - done {
-      step = n - done;
+  let b = back as usize;
+  let dist = b * ((b + 7usize) / b);
+  while k < dist && k < (n as usize) {
+    unsafe { write(add_mut(d, k), read(add(from, k))); }
+    k = k + 1usize;
+  }
+  // `k` is `dist` here when bytes are left, so `r` starts at 0, and `r + 8` is at most `k`.
+  let step = 8usize % b;
+  let mut r = 0usize;
+  while k < (n as usize) {
+    unsafe { copy_nonoverlapping(add(d as *const u8, r), add_mut(d, k), 8usize); }
+    k = k + 8usize;
+    r = r + step;
+    if r >= b {
+      r = r - b;
     }
-    unsafe { copy_nonoverlapping(from, add_mut(d, done as usize), step as usize); }
-    done = done + step;
   }
 }
 
