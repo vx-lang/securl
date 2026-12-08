@@ -137,6 +137,12 @@ struct Brotli {
   lit_at : i32,
   cmd_at : i32,
   dist_at : i32,
+  // The table of the command code of a block type, then the tables of the four distance codes
+  // of a block type: copies of parts of `tabs` for `fast_run`, which can find a symbol in them
+  // with no check of the index. `ctab_of` and `dtab_of` are their block types, or -1.
+  btab : Vec<i32>,
+  ctab_of : i32,
+  dtab_of : i32,
   // The command being decoded.
   insert_left : i64,
   copy_len : i64,
@@ -218,6 +224,9 @@ pub fn idle_brotli() -> Brotli {
     lit_at : 0,
     cmd_at : 0,
     dist_at : 0,
+    btab : Vec<i32>::new(),
+    ctab_of : -1,
+    dtab_of : -1,
     insert_left : 0i64,
     copy_len : 0i64,
     implicit_distance : false,
@@ -348,6 +357,25 @@ fn read_symbol_slow(input : &Vec<u8>, b : &mut BitPos, h : &PrefixCode) -> i32 {
   let mut first = 0;
   let mut index = 0;
   let mut len = 1;
+  if b.pos <= input.len() - 8 {
+    // The 15 bits of the longest code from one load, the first bit read the lowest.
+    let w = ((le64_at(input, b.pos) >> (b.bit as u64)) & 32767u64) as i32;
+    while len < 16 {
+      code = code | ((w >> (len - 1)) & 1);
+      let count = h.counts.get(len);
+      if code - count < first {
+        let total = b.bit + len;
+        b.pos = b.pos + (total >> 3);
+        b.bit = total & 7;
+        return h.symbols.get(index + (code - first));
+      }
+      index = index + count;
+      first = (first + count) << 1;
+      code = code << 1;
+      len = len + 1;
+    }
+    return BR_BAD;
+  }
   while len < 16 {
     let bit = read_bits(input, b, 1);
     if bit < 0 {
@@ -1437,11 +1465,14 @@ impl Brotli {
   /// needs more: those of `command`, `literal` and `distance`, one after the other. The vectors
   /// and numbers they use are in local variables, which the compiler keeps in registers, as a
   /// byte written to the output cannot change them; the tables are in two vectors (`fast_tables`),
-  /// for fewer of them. The count of the output and what is left of the meta-block follow the
+  /// for fewer of them, and those of the command and distance block types in a third
+  /// (`block_tables`). The count of the output and what is left of the meta-block follow the
   /// length of `hist`, and the last two bytes are in it. Switches of block, codes longer than
-  /// FAST_BITS bits and words of the dictionary go through the functions of `feed`. It stops
-  /// between two steps, for `feed` to go on, and gives 0, or BR_BAD or BR_BAD_23.
+  /// FAST_BITS bits and words of the dictionary go through the functions of `feed`; a switch of
+  /// the command or distance block type ends the call. It stops between two steps, for `feed`
+  /// to go on, and gives 0, or BR_BAD or BR_BAD_23.
   fn fast_run(self : &mut Brotli) -> i32 {
+    let ok = self.block_tables();
     let mut input = Vec<u8>::new();
     swap(&mut input, &mut self.input);
     let mut hist = Vec<u8>::new();
@@ -1452,12 +1483,15 @@ impl Brotli {
     swap(&mut bases, &mut self.bases);
     let mut rb = Vec<i64>::new();
     swap(&mut rb, &mut self.dist_rb);
+    let mut btab = Vec<i32>::new();
+    swap(&mut btab, &mut self.btab);
     let mut r = 0;
-    // The lookup is the first LOOKUP_SIZE entries of `tabs`, the last distances 4, and `bases`
-    // has CMD_TABLE and DIST_TABLE entries: with the checks, the masks below tell the compiler
-    // that each index is in them.
-    if self.state == S_COMMAND && tabs.len() >= LOOKUP_SIZE && rb.len() >= 4
-       && bases.len() >= CMD_TABLE + DIST_TABLE
+    // The lookup is the first LOOKUP_SIZE entries of `tabs`, the last distances 4, `bases` has
+    // CMD_TABLE and DIST_TABLE entries, and `btab` 5 times FAST_SIZE: with the checks, the masks
+    // below tell the compiler that each index is in them. A new block type of commands or
+    // distances ends the loop, so that the next call has its tables.
+    if ok && self.state == S_COMMAND && tabs.len() >= LOOKUP_SIZE && rb.len() >= 4
+       && bases.len() >= CMD_TABLE + DIST_TABLE && btab.len() >= 5 * FAST_SIZE
        && self.lit.current < self.context_modes.len() {
       let limit = input.len() - SAFE_BYTES;
       // The input from bit `br.bit` of byte `br.pos` on: `nb` bits of it in `w`, and the next
@@ -1479,10 +1513,8 @@ impl Brotli {
       let mut lit_count = self.lit.count;
       let mut cmd_count = self.cmd.count;
       let mut dst_count = self.dst.count;
-      // Where the table of the code of the command block type starts in `tabs`, and the part of
-      // the distance map of the distance block type.
-      let mut cmd_base = self.cmd_at + FAST_SIZE * self.cmd.current;
-      let mut dist_base = self.dmap_at + 4 * self.dst.current;
+      // The part of the distance map of the distance block type.
+      let dist_base = self.dmap_at + 4 * self.dst.current;
       let window = self.window;
       let npostfix = self.npostfix as i64;
       // The place of the context mode of the literal block type in the lookup, and the place of
@@ -1497,20 +1529,10 @@ impl Brotli {
         pos = pos + ((63 - nb) >> 3);
         nb = nb | 56;
         if cmd_count == 0i64 {
-          set_place(&mut self.br, pos, nb);
-          r = switch_block(&input, &mut self.br, &mut self.cmd);
-          pos = self.br.pos;
-          w = le64_at(&input, pos) >> (self.br.bit as u64);
-          nb = 56 - self.br.bit;
-          pos = pos + 7;
-          if r < 0 {
-            break;
-          }
-          cmd_count = self.cmd.count;
-          cmd_base = self.cmd_at + FAST_SIZE * self.cmd.current;
+          break;
         }
         let mut sym = 0;
-        let e = tabs.get(cmd_base + ((w & ((FAST_SIZE - 1) as u64)) as i32));
+        let e = btab.get((w & ((FAST_SIZE - 1) as u64)) as i32);
         if e >= 0 {
           sym = e >> 5;
           w = w >> ((e & 31) as u64);
@@ -1634,17 +1656,10 @@ impl Brotli {
           distance = rb.get((dist_idx + 3) & 3);
         } else {
           if dst_count == 0i64 {
-            set_place(&mut self.br, pos, nb);
-            r = switch_block(&input, &mut self.br, &mut self.dst);
-            pos = self.br.pos;
-            w = le64_at(&input, pos) >> (self.br.bit as u64);
-            nb = 56 - self.br.bit;
-            pos = pos + 7;
-            if r < 0 {
-              break;
-            }
-            dst_count = self.dst.count;
-            dist_base = self.dmap_at + 4 * self.dst.current;
+            state = S_DISTANCE;
+            copy_len = copy;
+            implicit = imp;
+            break;
           }
           // A code of up to FAST_BITS bits and up to 24 extra bits.
           if nb < 33 {
@@ -1656,15 +1671,15 @@ impl Brotli {
           if copy <= 4i64 {
             cid = (copy as i32) - 2;
           }
-          let at = tabs.get(dist_base + cid);
-          let e = tabs.get(at + ((w & ((FAST_SIZE - 1) as u64)) as i32));
+          let e = btab.get(FAST_SIZE + (((cid & 3) << FAST_BITS) | ((w & ((FAST_SIZE - 1)
+            as u64)) as i32)));
           if e >= 0 {
             code = e >> 5;
             w = w >> ((e & 31) as u64);
             nb = nb - (e & 31);
           } else {
             set_place(&mut self.br, pos, nb);
-            let tree = (at - self.dist_at) / FAST_SIZE;
+            let tree = (tabs.get(dist_base + cid) - self.dist_at) / FAST_SIZE;
             code = read_symbol(&input, &mut self.br, self.dist_codes.get_ref(tree));
             pos = self.br.pos;
             w = le64_at(&input, pos) >> (self.br.bit as u64);
@@ -1748,7 +1763,55 @@ impl Brotli {
     swap(&mut tabs, &mut self.tabs);
     swap(&mut bases, &mut self.bases);
     swap(&mut rb, &mut self.dist_rb);
+    swap(&mut btab, &mut self.btab);
     return r;
+  }
+
+  /// Make `btab` the tables of the command and distance block types of now, from `tabs`, unless
+  /// it is already. Gives false when `tabs` does not have them.
+  fn block_tables(self : &mut Brotli) -> bool {
+    if self.btab.len() != 5 * FAST_SIZE {
+      self.btab = zeros(5 * FAST_SIZE);
+      self.ctab_of = -1;
+      self.dtab_of = -1;
+    }
+    let cmd = self.cmd.current;
+    if cmd != self.ctab_of {
+      let from = self.cmd_at + FAST_SIZE * cmd;
+      if cmd < 0 || cmd >= self.cmd_codes.len() || from < 0
+         || from > self.tabs.len() - FAST_SIZE {
+        return false;
+      }
+      let mut i = 0;
+      while i < FAST_SIZE {
+        self.btab.set(i, self.tabs.get(from + i));
+        i = i + 1;
+      }
+      self.ctab_of = cmd;
+    }
+    let dst = self.dst.current;
+    if dst != self.dtab_of {
+      self.dtab_of = -1;
+      let map = self.dmap_at + 4 * dst;
+      if dst < 0 || map < 0 || map > self.tabs.len() - 4 {
+        return false;
+      }
+      let mut k = 0;
+      while k < 4 {
+        let from = self.tabs.get(map + k);
+        if from < 0 || from > self.tabs.len() - FAST_SIZE {
+          return false;
+        }
+        let mut i = 0;
+        while i < FAST_SIZE {
+          self.btab.set(FAST_SIZE * (k + 1) + i, self.tabs.get(from + i));
+          i = i + 1;
+        }
+        k = k + 1;
+      }
+      self.dtab_of = dst;
+    }
+    return true;
   }
 
   /// The tables of `fast_run` for the meta-block. `tabs`: the lookup (LOOKUP_SIZE entries), the
@@ -1757,6 +1820,8 @@ impl Brotli {
   /// table and the distance table (`distance_table`). The lookup and the command table stay
   /// from one meta-block to the next.
   fn fast_tables(self : &mut Brotli) -> void {
+    self.ctab_of = -1;
+    self.dtab_of = -1;
     if self.lookup.len() != LOOKUP_SIZE || self.commands.len() != CMD_TABLE {
       return;
     }
