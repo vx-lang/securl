@@ -43,16 +43,22 @@ pub fn extend_range(dst : &mut Vec<u8>, src : &Vec<u8>, start : i32, end : i32) 
 /// is not inside `v`. Room for all `n` comes first, so the buffer does not move during the copy.
 pub fn extend_within(v : &mut Vec<u8>, from : i32, n : i32) -> void {
   let len = v.len();
+  let cap = v.capacity();
+  let new_len = len + n;
   // Most copies: up to 32 bytes from 16 or more back, with room. Two chunks, whatever `n` is.
-  // The others go to a function of their own, so that this one saves no registers.
-  if n >= 0 && n <= 2 * CHUNK && from >= 0 && len - from >= CHUNK
-     && v.capacity() - len >= 2 * CHUNK {
+  // The others go to a function of their own, so that this one saves no registers. The test
+  // has the one of `set_len`, which then folds away: with no message to print, this function
+  // is small enough for the compiler to put it in its callers.
+  if n >= 0 && n <= 2 * CHUNK && from >= 0 && len - from >= CHUNK && cap - len >= 2 * CHUNK
+     && new_len >= 0 && new_len <= cap {
+    // The length first, before a store to the bytes, which could change the capacity as far
+    // as the compiler knows.
+    unsafe { v.set_len(new_len); }
     let s = add(v.as_mut_ptr() as *const u8, from as usize);
     let to = add_mut(v.as_mut_ptr(), len as usize);
     unsafe {
       copy_nonoverlapping(s, to, 16usize);
       copy_nonoverlapping(add(s, 16usize), add_mut(to, 16usize), 16usize);
-      v.set_len(len + n);
     }
     return;
   }
