@@ -58,6 +58,8 @@ const SAFE_BYTES : i32 = 32;
 // two, so that a mask keeps an index in them.
 const CMD_TABLE : i32 = 1024;
 const DIST_TABLE : i32 = 1024;
+// The entries of `context_lookup`.
+const LOOKUP_SIZE : i32 = 2048;
 
 /// A canonical prefix code: how many codes each length from 0 to 15 has, and the symbols in
 /// the order of their codes. A code with one symbol (`single`) takes no bits.
@@ -127,13 +129,14 @@ struct Brotli {
   lit_codes : Vec<PrefixCode>,
   cmd_codes : Vec<PrefixCode>,
   dist_codes : Vec<PrefixCode>,
-  // The tables of `securl::prefix` of the codes of the meta-block, FAST_SIZE entries for each
-  // one after the other, for `fast_run`: `symbol * 32 + length`, or -1 for a longer code.
-  lit_flat : Vec<i32>,
-  cmd_flat : Vec<i32>,
-  dist_flat : Vec<i32>,
-  // The distance codes of the meta-block (`distance_table`).
-  dist_tab : Vec<u64>,
+  // The tables of `fast_run` (`fast_tables`), and where its distance map and its tables of
+  // literal, command and distance codes start in `tabs`.
+  tabs : Vec<i32>,
+  bases : Vec<u64>,
+  dmap_at : i32,
+  lit_at : i32,
+  cmd_at : i32,
+  dist_at : i32,
   // The command being decoded.
   insert_left : i64,
   copy_len : i64,
@@ -209,10 +212,12 @@ pub fn idle_brotli() -> Brotli {
     lit_codes : Vec<PrefixCode>::new(),
     cmd_codes : Vec<PrefixCode>::new(),
     dist_codes : Vec<PrefixCode>::new(),
-    lit_flat : Vec<i32>::new(),
-    cmd_flat : Vec<i32>::new(),
-    dist_flat : Vec<i32>::new(),
-    dist_tab : Vec<u64>::new(),
+    tabs : Vec<i32>::new(),
+    bases : Vec<u64>::new(),
+    dmap_at : 0,
+    lit_at : 0,
+    cmd_at : 0,
+    dist_at : 0,
     insert_left : 0i64,
     copy_len : 0i64,
     implicit_distance : false,
@@ -1089,10 +1094,7 @@ impl Brotli {
     }
     self.code_index = self.code_index + 1;
     if self.code_index == self.ntrees_lit + self.cmd.types + self.ntrees_dist {
-      self.lit_flat = flat_tables(&self.lit_codes);
-      self.cmd_flat = flat_tables(&self.cmd_codes);
-      self.dist_flat = flat_tables(&self.dist_codes);
-      self.dist_tab = distance_table(self.npostfix, self.ndirect);
+      self.fast_tables();
       self.state = S_COMMAND;
     }
   }
@@ -1434,40 +1436,28 @@ impl Brotli {
   /// The commands of `feed`, from S_COMMAND, while SAFE_BYTES of input are left, so that no step
   /// needs more: those of `command`, `literal` and `distance`, one after the other. The vectors
   /// and numbers they use are in local variables, which the compiler keeps in registers, as a
-  /// byte written to the output cannot change them. The count of the output and what is left of
-  /// the meta-block follow the length of `hist`, and the last two bytes are in it. Switches of
-  /// block, codes longer than FAST_BITS bits and words of the dictionary go through the
-  /// functions of `feed`. It stops between two steps, for `feed` to go on, and gives 0, or
-  /// BR_BAD or BR_BAD_23.
+  /// byte written to the output cannot change them; the tables are in two vectors (`fast_tables`),
+  /// for fewer of them. The count of the output and what is left of the meta-block follow the
+  /// length of `hist`, and the last two bytes are in it. Switches of block, codes longer than
+  /// FAST_BITS bits and words of the dictionary go through the functions of `feed`. It stops
+  /// between two steps, for `feed` to go on, and gives 0, or BR_BAD or BR_BAD_23.
   fn fast_run(self : &mut Brotli) -> i32 {
     let mut input = Vec<u8>::new();
     swap(&mut input, &mut self.input);
     let mut hist = Vec<u8>::new();
     swap(&mut hist, &mut self.hist);
-    let mut lit_flat = Vec<i32>::new();
-    swap(&mut lit_flat, &mut self.lit_flat);
-    let mut cmd_flat = Vec<i32>::new();
-    swap(&mut cmd_flat, &mut self.cmd_flat);
-    let mut dist_flat = Vec<i32>::new();
-    swap(&mut dist_flat, &mut self.dist_flat);
-    let mut dist_tab = Vec<u64>::new();
-    swap(&mut dist_tab, &mut self.dist_tab);
-    let mut lookup = Vec<u8>::new();
-    swap(&mut lookup, &mut self.lookup);
-    let mut lit_map = Vec<i32>::new();
-    swap(&mut lit_map, &mut self.lit_map);
-    let mut dist_map = Vec<i32>::new();
-    swap(&mut dist_map, &mut self.dist_map);
-    let mut commands = Vec<u64>::new();
-    swap(&mut commands, &mut self.commands);
+    let mut tabs = Vec<i32>::new();
+    swap(&mut tabs, &mut self.tabs);
+    let mut bases = Vec<u64>::new();
+    swap(&mut bases, &mut self.bases);
     let mut rb = Vec<i64>::new();
     swap(&mut rb, &mut self.dist_rb);
     let mut r = 0;
-    // The lookup has 2048 entries (`context_lookup`), the last distances 4, and the tables of
-    // commands and distances CMD_TABLE and DIST_TABLE: with the checks, the masks below tell
-    // the compiler that each index is in them.
-    if self.state == S_COMMAND && lookup.len() >= 2048 && rb.len() >= 4
-       && commands.len() >= CMD_TABLE && dist_tab.len() >= DIST_TABLE
+    // The lookup is the first LOOKUP_SIZE entries of `tabs`, the last distances 4, and `bases`
+    // has CMD_TABLE and DIST_TABLE entries: with the checks, the masks below tell the compiler
+    // that each index is in them.
+    if self.state == S_COMMAND && tabs.len() >= LOOKUP_SIZE && rb.len() >= 4
+       && bases.len() >= CMD_TABLE + DIST_TABLE
        && self.lit.current < self.context_modes.len() {
       let limit = input.len() - SAFE_BYTES;
       // The input from bit `br.bit` of byte `br.pos` on: `nb` bits of it in `w`, and the next
@@ -1489,16 +1479,16 @@ impl Brotli {
       let mut lit_count = self.lit.count;
       let mut cmd_count = self.cmd.count;
       let mut dst_count = self.dst.count;
-      let mut cmd_cur = self.cmd.current;
-      let mut dst_cur = self.dst.current;
-      // Where the table of the code of the command block type starts in `cmd_flat`.
-      let mut cmd_base = FAST_SIZE * cmd_cur;
+      // Where the table of the code of the command block type starts in `tabs`, and the part of
+      // the distance map of the distance block type.
+      let mut cmd_base = self.cmd_at + FAST_SIZE * self.cmd.current;
+      let mut dist_base = self.dmap_at + 4 * self.dst.current;
       let window = self.window;
       let npostfix = self.npostfix as i64;
       // The place of the context mode of the literal block type in the lookup, and the place of
       // its part of the map.
       let mut mode = 512 * (self.context_modes.get(self.lit.current) & 3);
-      let mut lit_base = 64 * self.lit.current;
+      let mut lit_base = LOOKUP_SIZE + 64 * self.lit.current;
       while pos <= limit {
         if (hist.len() as i64) >= end {
           break;
@@ -1517,18 +1507,17 @@ impl Brotli {
             break;
           }
           cmd_count = self.cmd.count;
-          cmd_cur = self.cmd.current;
-          cmd_base = FAST_SIZE * cmd_cur;
+          cmd_base = self.cmd_at + FAST_SIZE * self.cmd.current;
         }
         let mut sym = 0;
-        let e = cmd_flat.get(cmd_base + ((w & ((FAST_SIZE - 1) as u64)) as i32));
+        let e = tabs.get(cmd_base + ((w & ((FAST_SIZE - 1) as u64)) as i32));
         if e >= 0 {
           sym = e >> 5;
           w = w >> ((e & 31) as u64);
           nb = nb - (e & 31);
         } else {
           set_place(&mut self.br, pos, nb);
-          sym = read_symbol(&input, &mut self.br, self.cmd_codes.get_ref(cmd_cur));
+          sym = read_symbol(&input, &mut self.br, self.cmd_codes.get_ref(self.cmd.current));
           pos = self.br.pos;
           w = le64_at(&input, pos) >> (self.br.bit as u64);
           nb = 56 - self.br.bit;
@@ -1539,7 +1528,7 @@ impl Brotli {
           }
         }
         // The extra bits of both lengths, at most 24 each, in one read.
-        let lens = commands.get(sym & (CMD_TABLE - 1));
+        let lens = bases.get(sym & (CMD_TABLE - 1));
         let n_insert = ((lens >> 24u64) & 255u64) as i32;
         let n_extra = n_insert + ((lens >> 56u64) as i32);
         if nb < n_extra {
@@ -1588,19 +1577,19 @@ impl Brotli {
               }
               lit_count = self.lit.count;
               mode = 512 * (self.context_modes.get(self.lit.current) & 3);
-              lit_base = 64 * self.lit.current;
+              lit_base = LOOKUP_SIZE + 64 * self.lit.current;
             }
-            let context = (lookup.get(mode + (p1 & 255)) as i32)
-              | (lookup.get(mode + 256 + (p2 & 255)) as i32);
-            let tree = lit_map.get(lit_base + context);
+            let context = tabs.get(mode + (p1 & 255)) | tabs.get(mode + 256 + (p2 & 255));
+            let at = tabs.get(lit_base + context);
             let mut s = 0;
-            let e = lit_flat.get(FAST_SIZE * tree + ((w & ((FAST_SIZE - 1) as u64)) as i32));
+            let e = tabs.get(at + ((w & ((FAST_SIZE - 1) as u64)) as i32));
             if e >= 0 {
               s = e >> 5;
               w = w >> ((e & 31) as u64);
               nb = nb - (e & 31);
             } else {
               set_place(&mut self.br, pos, nb);
+              let tree = (at - self.lit_at) / FAST_SIZE;
               s = read_symbol(&input, &mut self.br, self.lit_codes.get_ref(tree));
               pos = self.br.pos;
               w = le64_at(&input, pos) >> (self.br.bit as u64);
@@ -1655,7 +1644,7 @@ impl Brotli {
               break;
             }
             dst_count = self.dst.count;
-            dst_cur = self.dst.current;
+            dist_base = self.dmap_at + 4 * self.dst.current;
           }
           // A code of up to FAST_BITS bits and up to 24 extra bits.
           if nb < 33 {
@@ -1667,14 +1656,15 @@ impl Brotli {
           if copy <= 4i64 {
             cid = (copy as i32) - 2;
           }
-          let tree = dist_map.get(4 * dst_cur + cid);
-          let e = dist_flat.get(FAST_SIZE * tree + ((w & ((FAST_SIZE - 1) as u64)) as i32));
+          let at = tabs.get(dist_base + cid);
+          let e = tabs.get(at + ((w & ((FAST_SIZE - 1) as u64)) as i32));
           if e >= 0 {
             code = e >> 5;
             w = w >> ((e & 31) as u64);
             nb = nb - (e & 31);
           } else {
             set_place(&mut self.br, pos, nb);
+            let tree = (at - self.dist_at) / FAST_SIZE;
             code = read_symbol(&input, &mut self.br, self.dist_codes.get_ref(tree));
             pos = self.br.pos;
             w = le64_at(&input, pos) >> (self.br.bit as u64);
@@ -1688,7 +1678,7 @@ impl Brotli {
           if code < 16 {
             distance = recent_distance(&rb, dist_idx, code);
           } else {
-            let d = dist_tab.get(code & (DIST_TABLE - 1));
+            let d = bases.get(CMD_TABLE + (code & (DIST_TABLE - 1)));
             let nbits = ((d >> 32u64) & 31u64) as i32;
             let extra = (w & ((1u64 << (nbits as u64)) - 1u64)) as i64;
             w = w >> (nbits as u64);
@@ -1726,12 +1716,13 @@ impl Brotli {
           let from = hist.len() - (distance as i32);
           extend_within(&mut hist, from, copy as i32);
         }
-        if (hist.len() as i64) > end {
-          r = BR_BAD;
-          break;
-        }
+        // A copy past the end of the meta-block stops the loop at its next turn, and fails
+        // below.
       }
       let h = hist.len();
+      if r == 0 && (h as i64) > end {
+        r = BR_BAD;
+      }
       set_place(&mut self.br, pos, nb);
       self.state = state;
       self.total = base + (h as i64);
@@ -1754,16 +1745,63 @@ impl Brotli {
     }
     swap(&mut input, &mut self.input);
     swap(&mut hist, &mut self.hist);
-    swap(&mut lit_flat, &mut self.lit_flat);
-    swap(&mut cmd_flat, &mut self.cmd_flat);
-    swap(&mut dist_flat, &mut self.dist_flat);
-    swap(&mut dist_tab, &mut self.dist_tab);
-    swap(&mut lookup, &mut self.lookup);
-    swap(&mut lit_map, &mut self.lit_map);
-    swap(&mut dist_map, &mut self.dist_map);
-    swap(&mut commands, &mut self.commands);
+    swap(&mut tabs, &mut self.tabs);
+    swap(&mut bases, &mut self.bases);
     swap(&mut rb, &mut self.dist_rb);
     return r;
+  }
+
+  /// The tables of `fast_run` for the meta-block. `tabs`: the lookup (LOOKUP_SIZE entries), the
+  /// literal and distance maps with the place in `tabs` of the table of each tree, and the
+  /// tables of the literal, command and distance codes (`flat_tables`). `bases`: the command
+  /// table and the distance table (`distance_table`). The lookup and the command table stay
+  /// from one meta-block to the next.
+  fn fast_tables(self : &mut Brotli) -> void {
+    if self.lookup.len() != LOOKUP_SIZE || self.commands.len() != CMD_TABLE {
+      return;
+    }
+    self.dmap_at = LOOKUP_SIZE + self.lit_map.len();
+    self.lit_at = self.dmap_at + self.dist_map.len();
+    self.cmd_at = self.lit_at + FAST_SIZE * self.lit_codes.len();
+    self.dist_at = self.cmd_at + FAST_SIZE * self.cmd_codes.len();
+    let mut t = Vec<i32>::new();
+    swap(&mut t, &mut self.tabs);
+    if t.len() < LOOKUP_SIZE {
+      t = Vec<i32>::with_capacity(self.dist_at + FAST_SIZE * self.dist_codes.len());
+      let mut i = 0;
+      while i < LOOKUP_SIZE {
+        t.push(self.lookup.get(i) as i32);
+        i = i + 1;
+      }
+    }
+    t.truncate(LOOKUP_SIZE);
+    let mut i = 0;
+    while i < self.lit_map.len() {
+      t.push(self.lit_at + FAST_SIZE * self.lit_map.get(i));
+      i = i + 1;
+    }
+    i = 0;
+    while i < self.dist_map.len() {
+      t.push(self.dist_at + FAST_SIZE * self.dist_map.get(i));
+      i = i + 1;
+    }
+    flat_tables(&mut t, &self.lit_codes);
+    flat_tables(&mut t, &self.cmd_codes);
+    flat_tables(&mut t, &self.dist_codes);
+    swap(&mut t, &mut self.tabs);
+    let mut b = Vec<u64>::new();
+    swap(&mut b, &mut self.bases);
+    if b.len() < CMD_TABLE {
+      b = Vec<u64>::with_capacity(CMD_TABLE + DIST_TABLE);
+      i = 0;
+      while i < CMD_TABLE {
+        b.push(self.commands.get(i));
+        i = i + 1;
+      }
+    }
+    b.truncate(CMD_TABLE);
+    distance_table(&mut b, self.npostfix, self.ndirect);
+    swap(&mut b, &mut self.bases);
   }
 
   /// The block state of category `which` (0 literals, 1 commands, 2 distances), to go back to.
@@ -1827,11 +1865,10 @@ impl Brotli {
   }
 }
 
-/// The tables of `codes`, FAST_SIZE entries for each, one after the other: `symbol * 32 + length`
-/// for a code of up to FAST_BITS bits, `symbol * 32` for a code of one symbol, which takes no
-/// bits, and -1 for a longer code, which `read_symbol` reads.
-fn flat_tables(codes : &Vec<PrefixCode>) -> Vec<i32> {
-  let mut out = Vec<i32>::with_capacity(codes.len() * FAST_SIZE);
+/// The tables of `codes`, FAST_SIZE entries for each, one after the other, at the end of `out`:
+/// `symbol * 32 + length` for a code of up to FAST_BITS bits, `symbol * 32` for a code of one
+/// symbol, which takes no bits, and -1 for a longer code, which `read_symbol` reads.
+fn flat_tables(out : &mut Vec<i32>, codes : &Vec<PrefixCode>) -> void {
   for h in codes.iter() {
     let mut i = 0;
     while i < FAST_SIZE {
@@ -1845,16 +1882,14 @@ fn flat_tables(codes : &Vec<PrefixCode>) -> Vec<i32> {
       i = i + 1;
     }
   }
-  return out;
 }
 
 /// For each distance code from 16 on (RFC 7932, section 4), in one number: its number of extra
 /// bits (bits 32 to 39), and its distance with extra bits of 0 (bits 0 to 31). The distance is
 /// that and the extra bits shifted by NPOSTFIX. 0 for codes 0 to 15, and up to DIST_TABLE
-/// entries past the alphabet.
-fn distance_table(npostfix : i32, ndirect : i32) -> Vec<u64> {
+/// entries past the alphabet. At the end of `t`.
+fn distance_table(t : &mut Vec<u64>, npostfix : i32, ndirect : i32) -> void {
   let size = 16 + ndirect + (48 << npostfix);
-  let mut t = Vec<u64>::with_capacity(DIST_TABLE);
   let mut code = 0;
   while code < DIST_TABLE {
     let mut e = 0u64;
@@ -1872,7 +1907,6 @@ fn distance_table(npostfix : i32, ndirect : i32) -> Vec<u64> {
     t.push(e);
     code = code + 1;
   }
-  return t;
 }
 
 /// Set `b` to the place of a reader of `fast_run`, with `nb` bits loaded before byte `pos`.
