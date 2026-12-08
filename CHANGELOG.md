@@ -28,6 +28,21 @@
   another, where each transfer had a thread of its own, which costs more to start than a small
   transfer takes. 1000 requests, 50 at a time: 91 ms in the place of 106 over HTTP/1.1 and 64
   in the place of 72 over HTTP/2, in half the memory.
+- **Faster decoders:** zstd reads its bits from one 8-byte window, keeps its tables in
+  registers, runs the sequences of a block in one step, and takes each Huffman literal from one
+  entry of a table; brotli decodes each command in one straight path, with a 64-bit window and
+  flat tables; gzip copies a match in one step. 100 MB of text: zstd 164 ms in the place of
+  236, brotli 218 in the place of 319, gzip 217 in the place of 296 (curl: 95, 159, 260).
+- **HTTPS starts sooner:** as in curl, the client hello goes before the certificate
+  authorities load, and `localhost` connects with no task of its own. One request: 4.6 ms in
+  the place of 5.3 (curl: 4.3).
+- **`-Z` wakes fewer threads:** `run_jobs` makes the mailboxes of the workers, which were all
+  in one bucket of the waits of Vx, so each job woke every worker, and a worker keeps its idle
+  connection for its next transfer with no lock. 1000 requests, 50 at a time, HTTP/1.1: 37 ms
+  in the place of 91 (curl: 42).
+- **HTTP/3 polls its socket,** as TCP does, where a thread of the runtime watched it. With less
+  work for each request (no copy of the TLS session of a reused connection, nor of the rest of
+  the buffer of HTTP/3): 1000 requests over HTTP/3 take 89 ms in the place of 102 (curl: 79).
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good
