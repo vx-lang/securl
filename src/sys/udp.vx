@@ -6,16 +6,12 @@
 // socket with the C library: `socket`, `bind` for a local address, `connect`, and
 // `getsockname`. OpenSSL then reads and writes it (sys::tls).
 //
-// The socket does not block. A task waits for it in a `select` of `std::sync::select`: a
-// `UdpConn` is ready when a read does not wait, or at its wake time, so the wait parks the
-// task, and a cancel or the time limit of `within` ends it.
+// The socket does not block. sys::tls waits for it with `poll`, as for TCP.
 //
 // The rest of securl sees `udp_connect` and the safe methods of `UdpConn`. The addresses are
 // byte lists: 4 bytes for IPv4 and 16 for IPv6, in network order.
 import core::ptr;
 import std::net;
-import std::sync::select;
-import std::sync::wait;
 import std::time;
 import std::vec;
 import sys::socket;
@@ -41,8 +37,6 @@ const SOCKADDR_SIZE : i32 = 28;
 /// A connected UDP socket. It closes when it drops.
 struct UdpConn {
   fd : i32,
-  // `is_ready` is true from this time on, so that a `select` wakes then.
-  wake_at : Instant,
   // The error numbers of the type of service and the priority that `udp_connect` set, or 0.
   tos_errno : i32,
   priority_errno : i32,
@@ -129,7 +123,6 @@ local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpC
   // From here, the drop of `conn` closes the socket.
   let mut conn = UdpConn {
     fd : fd,
-    wake_at : Instant::never(),
     tos_errno : 0,
     priority_errno : 0
   };
@@ -220,30 +213,6 @@ impl UdpConn {
     out.push(addr.get(2));
     out.push(addr.get(3));
     return out;
-  }
-
-  /// Make `is_ready` true from `at` on, so that a `select` on the socket wakes then.
-  pub fn wake_at(self : &mut UdpConn, at : Instant) -> void {
-    self.wake_at = at;
-  }
-}
-
-impl WaitSource for UdpConn {
-  /// Ready when a read does not wait, an error waits, or the wake time came.
-  fn is_ready(self : &UdpConn) -> bool {
-    return past_deadline(self.wake_at) || unsafe { vx_fd_can_read(self.fd) } != 0;
-  }
-
-  fn watch(self : &UdpConn, w : &Waiter) -> void {
-    w.watch_fd(self.fd);
-  }
-
-  fn unwatch(self : &UdpConn, w : &Waiter) -> void {
-    w.unwatch_fd(self.fd);
-  }
-
-  fn deadline(self : &UdpConn) -> Instant {
-    return self.wake_at;
   }
 }
 

@@ -33,7 +33,6 @@ import std::fs;
 import std::net;
 import std::string;
 import std::sync::mutex;
-import std::sync::select;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -3467,13 +3466,14 @@ impl NetStream {
     }
     match &mut self.sock {
       Socket::Udp(u) => {
-        u.wake_at(timer);
-        let limit = Deadline::until(until);
-        match select2(u, &limit) {
-          Result<i32, SelectError>::Ok(_i) => {},
-          Result<i32, SelectError>::Err(_e) => {
-            return Result<bool, TlsError>::Err(timed_out());
-          }
+        // A poll of the socket, as for TCP: a wait of the runtime of Vx watches the socket from
+        // a thread of its own, which then wakes this one.
+        let mut wake = until;
+        if timer < wake {
+          wake = timer;
+        }
+        if !wait_for(u.fd(), POLLIN, wake) && (past_deadline(until) || cancelled()) {
+          return Result<bool, TlsError>::Err(timed_out());
         }
       },
       _ => {
