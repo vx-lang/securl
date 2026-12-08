@@ -10,6 +10,7 @@
 // The errors give libcurl's exit codes: 61 for bad data, and 23 where libbrotli's error is one
 // that libcurl does not list (a reserved bit, a distance out of range) and for bytes after the
 // end of the stream.
+import core::mem;
 import core::num;
 import core::option;
 import core::result;
@@ -53,6 +54,10 @@ const MAX_DISTANCE : i64 = 2147483644i64;
 // The input that a command, a literal or a distance can read, with a switch of block: at most
 // 117 bits, and the reads load 8 bytes. With this many bytes left, `fast_run` needs no way back.
 const SAFE_BYTES : i32 = 32;
+// The entries of the tables of commands and of distances: past the largest alphabet, a power of
+// two, so that a mask keeps an index in them.
+const CMD_TABLE : i32 = 1024;
+const DIST_TABLE : i32 = 1024;
 
 /// A canonical prefix code: how many codes each length from 0 to 15 has, and the symbols in
 /// the order of their codes. A code with one symbol (`single`) takes no bits.
@@ -122,6 +127,13 @@ struct Brotli {
   lit_codes : Vec<PrefixCode>,
   cmd_codes : Vec<PrefixCode>,
   dist_codes : Vec<PrefixCode>,
+  // The tables of `securl::prefix` of the codes of the meta-block, FAST_SIZE entries for each
+  // one after the other, for `fast_run`: `symbol * 32 + length`, or -1 for a longer code.
+  lit_flat : Vec<i32>,
+  cmd_flat : Vec<i32>,
+  dist_flat : Vec<i32>,
+  // The distance codes of the meta-block (`distance_table`).
+  dist_tab : Vec<u64>,
   // The command being decoded.
   insert_left : i64,
   copy_len : i64,
@@ -197,6 +209,10 @@ pub fn idle_brotli() -> Brotli {
     lit_codes : Vec<PrefixCode>::new(),
     cmd_codes : Vec<PrefixCode>::new(),
     dist_codes : Vec<PrefixCode>::new(),
+    lit_flat : Vec<i32>::new(),
+    cmd_flat : Vec<i32>::new(),
+    dist_flat : Vec<i32>::new(),
+    dist_tab : Vec<u64>::new(),
     insert_left : 0i64,
     copy_len : 0i64,
     implicit_distance : false,
@@ -224,11 +240,11 @@ pub fn new_brotli() -> Brotli {
 
 /// For each of the 704 command symbols (RFC 7932, section 5), in one number: the base of its
 /// insert length (bits 0 to 23) and the extra bits of it (24 to 31), and the base of its copy
-/// length (32 to 55) and the extra bits of it (56 to 63).
+/// length (32 to 55) and the extra bits of it (56 to 63). Then 0 up to CMD_TABLE entries.
 fn command_table() -> Vec<u64> {
   let insert_codes = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16];
   let copy_codes = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16];
-  let mut table = Vec<u64>::with_capacity(704);
+  let mut table = Vec<u64>::with_capacity(CMD_TABLE);
   let mut sym = 0;
   while sym < 704 {
     let cell = sym >> 6;
@@ -237,6 +253,9 @@ fn command_table() -> Vec<u64> {
     table.push((insert_base(ic) as u64) | ((insert_bits(ic) as u64) << 24u64)
       | ((copy_base(cc) as u64) << 32u64) | ((copy_bits(cc) as u64) << 56u64));
     sym = sym + 1;
+  }
+  while table.len() < CMD_TABLE {
+    table.push(0u64);
   }
   return table;
 }
@@ -303,29 +322,6 @@ fn read_symbol(input : &Vec<u8>, b : &mut BitPos, h : &PrefixCode) -> i32 {
     }
   }
   return read_symbol_slow(input, b, h);
-}
-
-/// What `read_symbol` reads at bit `bit` of byte `pos` for a code of one symbol or a code of up
-/// to FAST_BITS bits: `symbol * 32 + length`. -1 for a longer code. `pos` must be at most the
-/// length of `input` less 8.
-fn symbol_entry(input : &Vec<u8>, pos : i32, bit : i32, h : &PrefixCode) -> i32 {
-  if h.single >= 0 {
-    return h.single * 32;
-  }
-  if h.fast.len() != FAST_SIZE {
-    return -1;
-  }
-  let entry = h.fast.get(((le64_at(input, pos) >> (bit as u64)) & ((FAST_SIZE - 1) as u64))
-    as i32);
-  if entry <= 0 {
-    return -1;
-  }
-  return entry;
-}
-
-/// The `n` bits (at most 48) at bit `bit` of byte `pos`, the first one lowest, from one load.
-fn bits_at(input : &Vec<u8>, pos : i32, bit : i32, n : i32) -> i64 {
-  return ((le64_at(input, pos) >> (bit as u64)) & ((1u64 << (n as u64)) - 1u64)) as i64;
 }
 
 /// `read_symbol` for a code of one symbol, a code longer than FAST_BITS bits, or near the end of
@@ -1093,6 +1089,10 @@ impl Brotli {
     }
     self.code_index = self.code_index + 1;
     if self.code_index == self.ntrees_lit + self.cmd.types + self.ntrees_dist {
+      self.lit_flat = flat_tables(&self.lit_codes);
+      self.cmd_flat = flat_tables(&self.cmd_codes);
+      self.dist_flat = flat_tables(&self.dist_codes);
+      self.dist_tab = distance_table(self.npostfix, self.ndirect);
       self.state = S_COMMAND;
     }
   }
@@ -1169,7 +1169,7 @@ impl Brotli {
         return code;
       }
       if code < 16 {
-        distance = self.recent_distance(code);
+        distance = recent_distance(&self.dist_rb, self.dist_idx, code);
       } else {
         if code < 16 + self.ndirect {
           distance = (code - 15) as i64;
@@ -1213,36 +1213,6 @@ impl Brotli {
     }
     self.left = self.left - self.copy_len;
     return 0;
-  }
-
-  /// The distance of distance code `code` (0 to 15): one of the last four, maybe changed by up
-  /// to 3. One that is not more than 0 gives a distance that libbrotli refuses.
-  fn recent_distance(self : &Brotli, code : i32) -> i64 {
-    let last = self.dist_rb.get((self.dist_idx + 3) & 3);
-    let second = self.dist_rb.get((self.dist_idx + 2) & 3);
-    if code == 0 {
-      return last;
-    }
-    if code == 1 {
-      return second;
-    }
-    if code == 2 {
-      return self.dist_rb.get((self.dist_idx + 1) & 3);
-    }
-    if code == 3 {
-      return self.dist_rb.get(self.dist_idx & 3);
-    }
-    let deltas = [-1, 1, -2, 2, -3, 3];
-    let mut d : i64 = 0i64;
-    if code < 10 {
-      d = last + (deltas[code - 4] as i64);
-    } else {
-      d = second + (deltas[code - 10] as i64);
-    }
-    if d <= 0i64 {
-      return 2147483647i64;
-    }
-    return d;
   }
 
   /// A word of the static dictionary, with a transform, for the distance beyond the output
@@ -1316,8 +1286,7 @@ impl Brotli {
     append(&mut self.input, piece);
     let out_from = self.hist.len();
     loop {
-      if self.br.pos <= self.input.len() - SAFE_BYTES
-         && (self.state == S_COMMAND || self.state == S_LITERALS || self.state == S_DISTANCE) {
+      if self.br.pos <= self.input.len() - SAFE_BYTES && self.state == S_COMMAND {
         let f = self.fast_run();
         if f < 0 {
           return self.fail(f);
@@ -1462,221 +1431,338 @@ impl Brotli {
     }
   }
 
-  /// The steps of `feed` for commands, literals and distances while SAFE_BYTES of input are left,
-  /// so that none needs more: those of `command`, `literal` and `distance`, with the place in the
-  /// input, the last two bytes and the counts of the literals in local variables, which the
-  /// compiler keeps in registers. Switches of block, codes longer than FAST_BITS bits and words
-  /// of the dictionary go through the functions of `feed`. It stops between two steps, for
-  /// `feed` to go on, and gives 0, or BR_BAD or BR_BAD_23.
+  /// The commands of `feed`, from S_COMMAND, while SAFE_BYTES of input are left, so that no step
+  /// needs more: those of `command`, `literal` and `distance`, one after the other. The vectors
+  /// and numbers they use are in local variables, which the compiler keeps in registers, as a
+  /// byte written to the output cannot change them. The count of the output and what is left of
+  /// the meta-block follow the length of `hist`, and the last two bytes are in it. Switches of
+  /// block, codes longer than FAST_BITS bits and words of the dictionary go through the
+  /// functions of `feed`. It stops between two steps, for `feed` to go on, and gives 0, or
+  /// BR_BAD or BR_BAD_23.
   fn fast_run(self : &mut Brotli) -> i32 {
-    let limit = self.input.len() - SAFE_BYTES;
-    let mut pos = self.br.pos;
-    let mut bit = self.br.bit;
+    let mut input = Vec<u8>::new();
+    swap(&mut input, &mut self.input);
+    let mut hist = Vec<u8>::new();
+    swap(&mut hist, &mut self.hist);
+    let mut lit_flat = Vec<i32>::new();
+    swap(&mut lit_flat, &mut self.lit_flat);
+    let mut cmd_flat = Vec<i32>::new();
+    swap(&mut cmd_flat, &mut self.cmd_flat);
+    let mut dist_flat = Vec<i32>::new();
+    swap(&mut dist_flat, &mut self.dist_flat);
+    let mut dist_tab = Vec<u64>::new();
+    swap(&mut dist_tab, &mut self.dist_tab);
+    let mut lookup = Vec<u8>::new();
+    swap(&mut lookup, &mut self.lookup);
+    let mut lit_map = Vec<i32>::new();
+    swap(&mut lit_map, &mut self.lit_map);
+    let mut dist_map = Vec<i32>::new();
+    swap(&mut dist_map, &mut self.dist_map);
+    let mut commands = Vec<u64>::new();
+    swap(&mut commands, &mut self.commands);
+    let mut rb = Vec<i64>::new();
+    swap(&mut rb, &mut self.dist_rb);
     let mut r = 0;
-    while pos <= limit {
-      if self.state == S_COMMAND {
-        if self.left <= 0i64 {
+    // The lookup has 2048 entries (`context_lookup`), the last distances 4, and the tables of
+    // commands and distances CMD_TABLE and DIST_TABLE: with the checks, the masks below tell
+    // the compiler that each index is in them.
+    if self.state == S_COMMAND && lookup.len() >= 2048 && rb.len() >= 4
+       && commands.len() >= CMD_TABLE && dist_tab.len() >= DIST_TABLE
+       && self.lit.current < self.context_modes.len() {
+      let limit = input.len() - SAFE_BYTES;
+      // The input from bit `br.bit` of byte `br.pos` on: `nb` bits of it in `w`, and the next
+      // byte to load at `pos`. Above those `nb` bits, `w` has the next bits as they are, or 0,
+      // so that 8 bytes from `pos`, shifted by `nb`, add to it with an or (`refill`). When `pos`
+      // is at most `limit`, a step finds the bits it needs, and each load the 8 bytes.
+      let mut pos = self.br.pos;
+      let mut w = le64_at(&input, pos) >> (self.br.bit as u64);
+      let mut nb = 56 - self.br.bit;
+      pos = pos + 7;
+      let mut state = S_COMMAND;
+      // The output before `hist`, and the length of `hist` at the end of the meta-block.
+      let base = self.total - (hist.len() as i64);
+      let end = (hist.len() as i64) + self.left;
+      let mut insert_left = 0i64;
+      let mut copy_len = 0i64;
+      let mut implicit = false;
+      let mut dist_idx = self.dist_idx;
+      let mut lit_count = self.lit.count;
+      let mut cmd_count = self.cmd.count;
+      let mut dst_count = self.dst.count;
+      let mut cmd_cur = self.cmd.current;
+      let mut dst_cur = self.dst.current;
+      // Where the table of the code of the command block type starts in `cmd_flat`.
+      let mut cmd_base = FAST_SIZE * cmd_cur;
+      let window = self.window;
+      let npostfix = self.npostfix as i64;
+      // The place of the context mode of the literal block type in the lookup, and the place of
+      // its part of the map.
+      let mut mode = 512 * (self.context_modes.get(self.lit.current) & 3);
+      let mut lit_base = 64 * self.lit.current;
+      while pos <= limit {
+        if (hist.len() as i64) >= end {
           break;
         }
-        if self.cmd.count == 0i64 {
-          self.br.pos = pos;
-          self.br.bit = bit;
-          r = switch_block(&self.input, &mut self.br, &mut self.cmd);
+        w = w | (le64_at(&input, pos) << (nb as u64));
+        pos = pos + ((63 - nb) >> 3);
+        nb = nb | 56;
+        if cmd_count == 0i64 {
+          set_place(&mut self.br, pos, nb);
+          r = switch_block(&input, &mut self.br, &mut self.cmd);
           pos = self.br.pos;
-          bit = self.br.bit;
+          w = le64_at(&input, pos) >> (self.br.bit as u64);
+          nb = 56 - self.br.bit;
+          pos = pos + 7;
           if r < 0 {
             break;
           }
+          cmd_count = self.cmd.count;
+          cmd_cur = self.cmd.current;
+          cmd_base = FAST_SIZE * cmd_cur;
         }
         let mut sym = 0;
-        let e = symbol_entry(&self.input, pos, bit, self.cmd_codes.get_ref(self.cmd.current));
+        let e = cmd_flat.get(cmd_base + ((w & ((FAST_SIZE - 1) as u64)) as i32));
         if e >= 0 {
           sym = e >> 5;
-          bit = bit + (e & 31);
-          pos = pos + (bit >> 3);
-          bit = bit & 7;
+          w = w >> ((e & 31) as u64);
+          nb = nb - (e & 31);
         } else {
-          self.br.pos = pos;
-          self.br.bit = bit;
-          sym = read_symbol(&self.input, &mut self.br, self.cmd_codes.get_ref(self.cmd.current));
+          set_place(&mut self.br, pos, nb);
+          sym = read_symbol(&input, &mut self.br, self.cmd_codes.get_ref(cmd_cur));
           pos = self.br.pos;
-          bit = self.br.bit;
+          w = le64_at(&input, pos) >> (self.br.bit as u64);
+          nb = 56 - self.br.bit;
+          pos = pos + 7;
           if sym < 0 {
             r = sym;
             break;
           }
         }
-        // The extra bits of both lengths, at most 24 each, from one load.
-        let lens = self.commands.get(sym);
+        // The extra bits of both lengths, at most 24 each, in one read.
+        let lens = commands.get(sym & (CMD_TABLE - 1));
         let n_insert = ((lens >> 24u64) & 255u64) as i32;
-        let n_copy = (lens >> 56u64) as i32;
-        let extra = bits_at(&self.input, pos, bit, n_insert + n_copy);
-        bit = bit + n_insert + n_copy;
-        pos = pos + (bit >> 3);
-        bit = bit & 7;
-        self.cmd.count = self.cmd.count - 1i64;
-        self.insert_left = ((lens & 16777215u64) as i64) + (extra & ((1i64 << (n_insert as i64))
+        let n_extra = n_insert + ((lens >> 56u64) as i32);
+        if nb < n_extra {
+          w = w | (le64_at(&input, pos) << (nb as u64));
+          pos = pos + ((63 - nb) >> 3);
+          nb = nb | 56;
+        }
+        let extra = (w & ((1u64 << (n_extra as u64)) - 1u64)) as i64;
+        w = w >> (n_extra as u64);
+        nb = nb - n_extra;
+        cmd_count = cmd_count - 1i64;
+        let insert = ((lens & 16777215u64) as i64) + (extra & ((1i64 << (n_insert as i64))
           - 1i64));
-        self.copy_len = (((lens >> 32u64) & 16777215u64) as i64) + (extra >> (n_insert as i64));
-        self.implicit_distance = sym < 128;
-        if self.insert_left > self.left {
+        let copy = (((lens >> 32u64) & 16777215u64) as i64) + (extra >> (n_insert as i64));
+        let imp = sym < 128;
+        if (hist.len() as i64) + insert > end {
           r = BR_BAD;
           break;
         }
-        self.state = S_LITERALS;
-      } else if self.state == S_LITERALS {
-        let mut p1 = self.p1;
-        let mut p2 = self.p2;
-        let mut todo = self.insert_left;
-        while todo > 0i64 && pos <= limit {
-          if self.lit.count == 0i64 {
-            self.br.pos = pos;
-            self.br.bit = bit;
-            r = switch_block(&self.input, &mut self.br, &mut self.lit);
-            pos = self.br.pos;
-            bit = self.br.bit;
-            if r < 0 {
-              break;
-            }
+        if insert > 0i64 {
+          let h = hist.len();
+          let mut p1 = 0;
+          let mut p2 = 0;
+          if h >= 1 {
+            p1 = hist.get(h - 1) as i32;
           }
-          let mode = self.context_modes.get(self.lit.current);
-          let context = (self.lookup.get(512 * mode + p1) as i32)
-            | (self.lookup.get(512 * mode + 256 + p2) as i32);
-          let tree = self.lit_map.get(64 * self.lit.current + context);
-          let mut s = 0;
-          let e = symbol_entry(&self.input, pos, bit, self.lit_codes.get_ref(tree));
-          if e >= 0 {
-            s = e >> 5;
-            bit = bit + (e & 31);
-            pos = pos + (bit >> 3);
-            bit = bit & 7;
-          } else {
-            self.br.pos = pos;
-            self.br.bit = bit;
-            s = read_symbol(&self.input, &mut self.br, self.lit_codes.get_ref(tree));
-            pos = self.br.pos;
-            bit = self.br.bit;
-            if s < 0 {
-              r = s;
-              break;
-            }
+          if h >= 2 {
+            p2 = hist.get(h - 2) as i32;
           }
-          self.lit.count = self.lit.count - 1i64;
-          self.hist.push(s as u8);
-          p2 = p1;
-          p1 = s;
-          todo = todo - 1i64;
+          let mut todo = insert;
+          while todo > 0i64 && pos <= limit {
+            if nb < 16 {
+              w = w | (le64_at(&input, pos) << (nb as u64));
+              pos = pos + ((63 - nb) >> 3);
+              nb = nb | 56;
+            }
+            if lit_count == 0i64 {
+              set_place(&mut self.br, pos, nb);
+              r = switch_block(&input, &mut self.br, &mut self.lit);
+              pos = self.br.pos;
+              w = le64_at(&input, pos) >> (self.br.bit as u64);
+              nb = 56 - self.br.bit;
+              pos = pos + 7;
+              if r < 0 {
+                break;
+              }
+              lit_count = self.lit.count;
+              mode = 512 * (self.context_modes.get(self.lit.current) & 3);
+              lit_base = 64 * self.lit.current;
+            }
+            let context = (lookup.get(mode + (p1 & 255)) as i32)
+              | (lookup.get(mode + 256 + (p2 & 255)) as i32);
+            let tree = lit_map.get(lit_base + context);
+            let mut s = 0;
+            let e = lit_flat.get(FAST_SIZE * tree + ((w & ((FAST_SIZE - 1) as u64)) as i32));
+            if e >= 0 {
+              s = e >> 5;
+              w = w >> ((e & 31) as u64);
+              nb = nb - (e & 31);
+            } else {
+              set_place(&mut self.br, pos, nb);
+              s = read_symbol(&input, &mut self.br, self.lit_codes.get_ref(tree));
+              pos = self.br.pos;
+              w = le64_at(&input, pos) >> (self.br.bit as u64);
+              nb = 56 - self.br.bit;
+              pos = pos + 7;
+              if s < 0 {
+                r = s;
+                break;
+              }
+            }
+            lit_count = lit_count - 1i64;
+            hist.push(s as u8);
+            p2 = p1;
+            p1 = s;
+            todo = todo - 1i64;
+          }
+          if r < 0 {
+            break;
+          }
+          if todo > 0i64 {
+            state = S_LITERALS;
+            insert_left = todo;
+            copy_len = copy;
+            implicit = imp;
+            break;
+          }
         }
-        let done = self.insert_left - todo;
-        self.total = self.total + done;
-        self.left = self.left - done;
-        self.insert_left = todo;
-        self.p1 = p1;
-        self.p2 = p2;
-        if r < 0 || todo > 0i64 {
-          break;
-        }
-        if self.left <= 0i64 {
+        if (hist.len() as i64) >= end {
           // The meta-block ends after the literals, and the copy does not count.
-          self.state = S_BLOCK_DONE;
+          state = S_BLOCK_DONE;
           break;
         }
-        self.state = S_DISTANCE;
-      } else if self.state == S_DISTANCE {
+        if pos > limit {
+          state = S_DISTANCE;
+          copy_len = copy;
+          implicit = imp;
+          break;
+        }
         let mut code = 0;
         let mut distance = 0i64;
-        if self.implicit_distance {
-          distance = self.dist_rb.get((self.dist_idx + 3) & 3);
+        if imp {
+          distance = rb.get((dist_idx + 3) & 3);
         } else {
-          if self.dst.count == 0i64 {
-            self.br.pos = pos;
-            self.br.bit = bit;
-            r = switch_block(&self.input, &mut self.br, &mut self.dst);
+          if dst_count == 0i64 {
+            set_place(&mut self.br, pos, nb);
+            r = switch_block(&input, &mut self.br, &mut self.dst);
             pos = self.br.pos;
-            bit = self.br.bit;
+            w = le64_at(&input, pos) >> (self.br.bit as u64);
+            nb = 56 - self.br.bit;
+            pos = pos + 7;
             if r < 0 {
               break;
             }
+            dst_count = self.dst.count;
+            dst_cur = self.dst.current;
+          }
+          // A code of up to FAST_BITS bits and up to 24 extra bits.
+          if nb < 33 {
+            w = w | (le64_at(&input, pos) << (nb as u64));
+            pos = pos + ((63 - nb) >> 3);
+            nb = nb | 56;
           }
           let mut cid = 3;
-          if self.copy_len <= 4i64 {
-            cid = (self.copy_len as i32) - 2;
+          if copy <= 4i64 {
+            cid = (copy as i32) - 2;
           }
-          let tree = self.dist_map.get(4 * self.dst.current + cid);
-          let e = symbol_entry(&self.input, pos, bit, self.dist_codes.get_ref(tree));
+          let tree = dist_map.get(4 * dst_cur + cid);
+          let e = dist_flat.get(FAST_SIZE * tree + ((w & ((FAST_SIZE - 1) as u64)) as i32));
           if e >= 0 {
             code = e >> 5;
-            bit = bit + (e & 31);
-            pos = pos + (bit >> 3);
-            bit = bit & 7;
+            w = w >> ((e & 31) as u64);
+            nb = nb - (e & 31);
           } else {
-            self.br.pos = pos;
-            self.br.bit = bit;
-            code = read_symbol(&self.input, &mut self.br, self.dist_codes.get_ref(tree));
+            set_place(&mut self.br, pos, nb);
+            code = read_symbol(&input, &mut self.br, self.dist_codes.get_ref(tree));
             pos = self.br.pos;
-            bit = self.br.bit;
+            w = le64_at(&input, pos) >> (self.br.bit as u64);
+            nb = 56 - self.br.bit;
+            pos = pos + 7;
             if code < 0 {
               r = code;
               break;
             }
           }
           if code < 16 {
-            distance = self.recent_distance(code);
-          } else if code < 16 + self.ndirect {
-            distance = (code - 15) as i64;
+            distance = recent_distance(&rb, dist_idx, code);
           } else {
-            let d = code - self.ndirect - 16;
-            let ndistbits = 1 + (d >> (self.npostfix + 1));
-            let hcode = d >> self.npostfix;
-            let lcode = d & ((1 << self.npostfix) - 1);
-            let offset = ((2i64 + ((hcode & 1) as i64)) << (ndistbits as i64)) - 4i64;
-            let extra = bits_at(&self.input, pos, bit, ndistbits);
-            bit = bit + ndistbits;
-            pos = pos + (bit >> 3);
-            bit = bit & 7;
-            distance = ((offset + extra) << (self.npostfix as i64)) + (lcode as i64)
-              + (self.ndirect as i64) + 1i64;
+            let d = dist_tab.get(code & (DIST_TABLE - 1));
+            let nbits = ((d >> 32u64) & 31u64) as i32;
+            let extra = (w & ((1u64 << (nbits as u64)) - 1u64)) as i64;
+            w = w >> (nbits as u64);
+            nb = nb - nbits;
+            distance = ((d & 4294967295u64) as i64) + (extra << npostfix);
           }
-          self.dst.count = self.dst.count - 1i64;
+          dst_count = dst_count - 1i64;
         }
-        let mut max_distance = self.window;
-        if self.total < max_distance {
-          max_distance = self.total;
+        let total = base + (hist.len() as i64);
+        let mut max_distance = window;
+        if total < max_distance {
+          max_distance = total;
         }
         if distance > max_distance {
           if distance > MAX_DISTANCE {
             r = BR_BAD_23;
             break;
           }
+          // A word of the dictionary, which `dictionary_word` writes with the fields.
+          swap(&mut hist, &mut self.hist);
+          self.total = total;
+          self.left = end - (self.hist.len() as i64);
+          self.copy_len = copy;
           r = self.dictionary_word(distance - max_distance - 1i64);
+          swap(&mut hist, &mut self.hist);
           if r < 0 {
             break;
           }
         } else {
           // A copy from the output. Distance code 0 keeps the last distances as they are.
-          if !self.implicit_distance && code != 0 {
-            self.dist_rb.set(self.dist_idx & 3, distance);
-            self.dist_idx = self.dist_idx + 1;
+          if !imp && code != 0 {
+            rb.set(dist_idx & 3, distance);
+            dist_idx = dist_idx + 1;
           }
-          let n = self.copy_len as i32;
-          if n > 0 {
-            let from = self.hist.len() - (distance as i32);
-            extend_within(&mut self.hist, from, n);
-            self.emitted(n);
-          }
-          self.left = self.left - self.copy_len;
+          let from = hist.len() - (distance as i32);
+          extend_within(&mut hist, from, copy as i32);
         }
-        if self.left < 0i64 {
+        if (hist.len() as i64) > end {
           r = BR_BAD;
           break;
         }
-        self.state = S_COMMAND;
-      } else {
-        break;
       }
+      let h = hist.len();
+      set_place(&mut self.br, pos, nb);
+      self.state = state;
+      self.total = base + (h as i64);
+      self.left = end - (h as i64);
+      self.p1 = 0;
+      self.p2 = 0;
+      if h >= 1 {
+        self.p1 = hist.get(h - 1) as i32;
+      }
+      if h >= 2 {
+        self.p2 = hist.get(h - 2) as i32;
+      }
+      self.insert_left = insert_left;
+      self.copy_len = copy_len;
+      self.implicit_distance = implicit;
+      self.dist_idx = dist_idx;
+      self.lit.count = lit_count;
+      self.cmd.count = cmd_count;
+      self.dst.count = dst_count;
     }
-    self.br.pos = pos;
-    self.br.bit = bit;
+    swap(&mut input, &mut self.input);
+    swap(&mut hist, &mut self.hist);
+    swap(&mut lit_flat, &mut self.lit_flat);
+    swap(&mut cmd_flat, &mut self.cmd_flat);
+    swap(&mut dist_flat, &mut self.dist_flat);
+    swap(&mut dist_tab, &mut self.dist_tab);
+    swap(&mut lookup, &mut self.lookup);
+    swap(&mut lit_map, &mut self.lit_map);
+    swap(&mut dist_map, &mut self.dist_map);
+    swap(&mut commands, &mut self.commands);
+    swap(&mut rb, &mut self.dist_rb);
     return r;
   }
 
@@ -1739,6 +1825,92 @@ impl Brotli {
   pub fn complete(self : &Brotli) -> bool {
     return !self.started || self.state == S_DONE;
   }
+}
+
+/// The tables of `codes`, FAST_SIZE entries for each, one after the other: `symbol * 32 + length`
+/// for a code of up to FAST_BITS bits, `symbol * 32` for a code of one symbol, which takes no
+/// bits, and -1 for a longer code, which `read_symbol` reads.
+fn flat_tables(codes : &Vec<PrefixCode>) -> Vec<i32> {
+  let mut out = Vec<i32>::with_capacity(codes.len() * FAST_SIZE);
+  for h in codes.iter() {
+    let mut i = 0;
+    while i < FAST_SIZE {
+      let mut e = -1;
+      if h.single >= 0 {
+        e = h.single * 32;
+      } else if h.fast.len() == FAST_SIZE && h.fast.get(i) > 0 {
+        e = h.fast.get(i);
+      }
+      out.push(e);
+      i = i + 1;
+    }
+  }
+  return out;
+}
+
+/// For each distance code from 16 on (RFC 7932, section 4), in one number: its number of extra
+/// bits (bits 32 to 39), and its distance with extra bits of 0 (bits 0 to 31). The distance is
+/// that and the extra bits shifted by NPOSTFIX. 0 for codes 0 to 15, and up to DIST_TABLE
+/// entries past the alphabet.
+fn distance_table(npostfix : i32, ndirect : i32) -> Vec<u64> {
+  let size = 16 + ndirect + (48 << npostfix);
+  let mut t = Vec<u64>::with_capacity(DIST_TABLE);
+  let mut code = 0;
+  while code < DIST_TABLE {
+    let mut e = 0u64;
+    if code >= 16 && code < 16 + ndirect {
+      e = (code - 15) as u64;
+    } else if code >= 16 + ndirect && code < size {
+      let d = code - ndirect - 16;
+      let ndistbits = 1 + (d >> (npostfix + 1));
+      let hcode = d >> npostfix;
+      let lcode = d & ((1 << npostfix) - 1);
+      let offset = ((2i64 + ((hcode & 1) as i64)) << (ndistbits as i64)) - 4i64;
+      let base = (offset << (npostfix as i64)) + (lcode as i64) + (ndirect as i64) + 1i64;
+      e = (base as u64) | ((ndistbits as u64) << 32u64);
+    }
+    t.push(e);
+    code = code + 1;
+  }
+  return t;
+}
+
+/// Set `b` to the place of a reader of `fast_run`, with `nb` bits loaded before byte `pos`.
+fn set_place(b : &mut BitPos, pos : i32, nb : i32) -> void {
+  let at = (pos as i64) * 8i64 - (nb as i64);
+  b.pos = (at >> 3i64) as i32;
+  b.bit = (at & 7i64) as i32;
+}
+
+/// The distance of distance code `code` (0 to 15): one of the last four in `rb`, of which the
+/// next goes at `idx`, maybe changed by up to 3. One that is not more than 0 gives a distance
+/// that libbrotli refuses.
+fn recent_distance(rb : &Vec<i64>, idx : i32, code : i32) -> i64 {
+  let last = rb.get((idx + 3) & 3);
+  let second = rb.get((idx + 2) & 3);
+  if code == 0 {
+    return last;
+  }
+  if code == 1 {
+    return second;
+  }
+  if code == 2 {
+    return rb.get((idx + 1) & 3);
+  }
+  if code == 3 {
+    return rb.get(idx & 3);
+  }
+  let deltas = [-1, 1, -2, 2, -3, 3];
+  let mut d : i64 = 0i64;
+  if code < 10 {
+    d = last + (deltas[code - 4] as i64);
+  } else {
+    d = second + (deltas[code - 10] as i64);
+  }
+  if d <= 0i64 {
+    return 2147483647i64;
+  }
+  return d;
 }
 
 fn zeros(n : i32) -> Vec<i32> {
