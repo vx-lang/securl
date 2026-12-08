@@ -2323,8 +2323,8 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Pool) -> i32 {
           let console_seed = console.seed(i, (i as i64) - 1i64);
           let session_seed = session.seed();
           let done = tx.clone();
-          // An idle worker: the loop runs only while there is one. (A `match` on the
-          // `Option<i32>` of `pop` fails in vxc's code generator.)
+          // An idle worker: the loop runs only while there is one. (A `match` that binds `k`
+          // here fails in vxc's code generator, because of the `let mut k` above: Vx #4827.)
           let worker = idle.get(idle.len() - 1);
           idle.truncate(idle.len() - 1);
           give_job(&mut mailboxes, worker, ParallelInput {

@@ -4,9 +4,9 @@
 #   tools/fix-vx-solver.sh ~/vx
 #
 # Vx's scripts/release/package.sh leaves lib/libvx_solver.so naming the libvx_std_core.so of the
-# build folder by its full path. On another machine, or once that folder is gone, vxc cannot load
-# its solver, proves nothing, and fails with E8006. The library finds a bare name through its
-# RUNPATH, $ORIGIN. It needs patchelf.
+# build folder by its full path (Vx #4826). On another machine, or once that folder is gone, vxc
+# cannot load its solver, proves nothing, and fails with E8006. The library finds a bare name
+# through its RUNPATH, $ORIGIN. It needs patchelf.
 set -eu
 so=$1/lib/libvx_solver.so
 [ -f "$so" ] || exit 0
