@@ -677,7 +677,8 @@ struct Found {
   kind : i32,
   link : Option<Link>,
   slot : Option<SharedSlot>,
-  wait : Option<Receiver<i32>>,
+  // FOUND_WAIT: where the stream on the connection comes when it is up, or none.
+  wait : Option<Receiver<Option<SharedSlot>>>,
   // FOUND_NONE: other transfers wait for the connection that this one opens, so it calls
   // `Pool::opened` or `Pool::adopt` when it is up, or failed.
   opens : bool,
@@ -690,7 +691,7 @@ fn found(kind : i32, shares : bool) -> Found {
     kind : kind,
     link : Option<Link>::None(),
     slot : Option<SharedSlot>::None(),
-    wait : Option<Receiver<i32>>::None(),
+    wait : Option<Receiver<Option<SharedSlot>>>::None(),
     opens : false,
     shares : shares
   };
@@ -747,7 +748,7 @@ struct SharedConn {
 /// wait for it, and `waiters` ring when it is up or failed.
 struct Opening {
   key : ConnKey,
-  waiters : Vec<Sender<i32>>,
+  waiters : Vec<Sender<Option<SharedSlot>>>,
 }
 
 /// The open connections that wait for another request: `links[i]` was opened for `keys[i]`,
@@ -924,16 +925,16 @@ impl PoolState {
     }
     for o in self.opening.iter_mut() {
       if same_key(&o.key, key) {
-        let (ring, bell) = channel<i32>(1i64);
+        let (ring, bell) = channel<Option<SharedSlot>>(1i64);
         o.waiters.push(ring);
         let mut out = found(FOUND_WAIT, shares);
-        out.wait = Option<Receiver<i32>>::Some(bell);
+        out.wait = Option<Receiver<Option<SharedSlot>>>::Some(bell);
         return out;
       }
     }
     self.opening.push(Opening {
       key : clone_key(key),
-      waiters : Vec<Sender<i32>>::new()
+      waiters : Vec<Sender<Option<SharedSlot>>>::new()
     });
     let mut out = found(FOUND_NONE, shares);
     out.opens = true;
@@ -976,8 +977,8 @@ impl PoolState {
 
   /// The transfers that wait for the connection that a transfer opens for `key`, which no
   /// longer opens.
-  fn opened_for(self : &mut PoolState, key : &ConnKey) -> Vec<Sender<i32>> {
-    let mut waiters = Vec<Sender<i32>>::new();
+  fn opened_for(self : &mut PoolState, key : &ConnKey) -> Vec<Sender<Option<SharedSlot>>> {
+    let mut waiters = Vec<Sender<Option<SharedSlot>>>::new();
     let mut kept = Vec<Opening>::new();
     loop {
       match self.opening.pop() {
@@ -986,10 +987,10 @@ impl PoolState {
             let mut w = o.waiters;
             loop {
               match w.pop() {
-                Option<Sender<i32>>::Some(s) => {
+                Option<Sender<Option<SharedSlot>>>::Some(s) => {
                   waiters.push(s);
                 },
-                Option<Sender<i32>>::None() => {
+                Option<Sender<Option<SharedSlot>>>::None() => {
                   break;
                 }
               }
@@ -1008,10 +1009,32 @@ impl PoolState {
   }
 }
 
-/// Ring each of `waiters` once. Each bell has room for one value, and rings only here.
-fn ring_all(waiters : &Vec<Sender<i32>>) -> void {
+/// Ring each of `waiters` once, with no stream: they look again. Each bell has room for one
+/// value, and rings only here or in `give_slots`.
+fn ring_all(waiters : &Vec<Sender<Option<SharedSlot>>>) -> void {
   for w in waiters.iter() {
-    let _rang = w.send(1);
+    let _rang = w.send(Option<SharedSlot>::None());
+  }
+}
+
+/// Give each of `waiters` a stream on the connection of `slot`, while it has room, else none.
+/// So the transfers that waited for the connection do not all take the lock of the pool at
+/// once, where each wait for it wakes all that wait.
+fn give_slots(waiters : &Vec<Sender<Option<SharedSlot>>>, slot : &SharedSlot,
+tickets : &Arc<AtomicI64>) -> void {
+  for w in waiters.iter() {
+    if slot.count.get().reserve() {
+      let mine = copy_slot(slot, tickets.get().fetch_add(1i64, AtomicOrdering::SeqCst));
+      match w.send(Option<SharedSlot>::Some(mine)) {
+        Result<void, SendError<Option<SharedSlot>>>::Ok(_v) => {},
+        Result<void, SendError<Option<SharedSlot>>>::Err(_e) => {
+          // The transfer stopped waiting.
+          slot.count.get().release(1i64);
+        }
+      }
+    } else {
+      let _rang = w.send(Option<SharedSlot>::None());
+    }
   }
 }
 
@@ -1210,13 +1233,18 @@ impl Pool {
   fn remember(self : &mut Pool, key : &ConnKey, slot : &Option<SharedSlot>) -> void {
     match slot {
       Option<SharedSlot>::Some(s) => {
-        self.hint = Option<SharedHint>::Some(SharedHint {
-          key : clone_key(key),
-          slot : copy_slot(s, s.ticket)
-        });
+        self.remember_slot(key, s);
       },
       Option<SharedSlot>::None() => {}
     }
+  }
+
+  /// The stream `slot` for `key`, which another transfer gave, is the hint for the next one.
+  pub fn remember_slot(self : &mut Pool, key : &ConnKey, slot : &SharedSlot) -> void {
+    self.hint = Option<SharedHint>::Some(SharedHint {
+      key : clone_key(key),
+      slot : copy_slot(slot, slot.ticket)
+    });
   }
 
   /// Share the HTTP/2 connections of `--parallel` through the task that `hub` reaches, or no
@@ -1242,7 +1270,7 @@ impl Pool {
     ring_all(&waiters);
   }
 
-  fn not_opening(self : &mut Pool, key : &ConnKey) -> Vec<Sender<i32>> {
+  fn not_opening(self : &mut Pool, key : &ConnKey) -> Vec<Sender<Option<SharedSlot>>> {
     let mut g = self.shared.get().lock();
     let s = g.get();
     s.no_share.push(clone_key(key));
@@ -1250,13 +1278,20 @@ impl Pool {
   }
 
   /// Give the HTTP/2 connection `c`, which a transfer opened for `key`, to the task, and share
-  /// it from now on. The transfers that wait for it look again. Gives the stream of the
-  /// transfer on it, or none when the run shares no connections.
+  /// it from now on. The transfers that wait for it get a stream on it. Gives the stream of
+  /// the transfer on it, or none when the run shares no connections.
   pub fn adopt(self : &mut Pool, key : &ConnKey, c : Conn) -> Option<SharedSlot> {
-    let mut waiters = Vec<Sender<i32>>::new();
+    let mut waiters = Vec<Sender<Option<SharedSlot>>>::new();
     let slot = self.adopt_locked(key, c, &mut waiters);
     self.remember(key, &slot);
-    ring_all(&waiters);
+    match &slot {
+      Option<SharedSlot>::Some(s) => {
+        give_slots(&waiters, s, &self.tickets);
+      },
+      Option<SharedSlot>::None() => {
+        ring_all(&waiters);
+      }
+    }
     match &slot {
       Option<SharedSlot>::Some(s) => {
         // The task takes the connection now, before a stream of it, which it would refuse
@@ -1268,7 +1303,8 @@ impl Pool {
     return slot;
   }
 
-  fn adopt_locked(self : &mut Pool, key : &ConnKey, c : Conn, waiters : &mut Vec<Sender<i32>>)
+  fn adopt_locked(self : &mut Pool, key : &ConnKey, c : Conn,
+  waiters : &mut Vec<Sender<Option<SharedSlot>>>)
   -> Option<SharedSlot> {
     let mut g = self.shared.get().lock();
     let s = g.get();

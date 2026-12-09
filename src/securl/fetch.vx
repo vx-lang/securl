@@ -4775,18 +4775,32 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Link {
 
 /// Wait for the bell `bell`, which rings when the connection that another transfer opens is up
 /// or failed, at most until `deadline`.
-fn wait_opening(bell : &Receiver<i32>, deadline : Instant) -> Result<i32, Failure> {
+fn wait_opening(bell : &Receiver<Option<SharedSlot>>, deadline : Instant)
+-> Result<Option<SharedSlot>, Failure> {
   match bell.recv_until(deadline) {
-    Result<i32, RecvError>::Ok(_v) => {
-      return Result<i32, Failure>::Ok(0);
+    Result<Option<SharedSlot>, RecvError>::Ok(given) => {
+      return Result<Option<SharedSlot>, Failure>::Ok(given);
     },
-    Result<i32, RecvError>::Err(e) => {
+    Result<Option<SharedSlot>, RecvError>::Err(e) => {
       match e {
         RecvError::Closed => {
-          return Result<i32, Failure>::Ok(0);
+          return Result<Option<SharedSlot>, Failure>::Ok(Option<SharedSlot>::None());
         },
         _ => {
-          return Result<i32, Failure>::Err(fail_lit(OPERATION_TIMEDOUT, "Operation timed out"));
+          // A stream that came as the wait ended goes back.
+          match bell.try_recv() {
+            Result<Option<SharedSlot>, TryRecvError>::Ok(late) => {
+              match late {
+                Option<SharedSlot>::Some(slot) => {
+                  slot.count.get().release(1i64);
+                },
+                Option<SharedSlot>::None() => {}
+              }
+            },
+            Result<Option<SharedSlot>, TryRecvError>::Err(_e) => {}
+          }
+          return Result<Option<SharedSlot>, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
+            "Operation timed out"));
         }
       }
     }
@@ -4812,10 +4826,19 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     }
     if found.kind == FOUND_WAIT {
       match found.wait.take() {
-        Option<Receiver<i32>>::Some(bell) => {
-          let _w = wait_opening(&bell, deadline)?;
+        Option<Receiver<Option<SharedSlot>>>::Some(bell) => {
+          // The transfer that opened the connection gives a stream on it, or none: then this
+          // one looks again.
+          match wait_opening(&bell, deadline)? {
+            Option<SharedSlot>::Some(slot) => {
+              session.pool.remember_slot(key, &slot);
+              return Result<Link, Failure>::Ok(shared_link(slot, true, cfg, u, proxy, deadline,
+                info, console));
+            },
+            Option<SharedSlot>::None() => {}
+          }
         },
-        Option<Receiver<i32>>::None() => {}
+        Option<Receiver<Option<SharedSlot>>>::None() => {}
       }
       continue;
     }
