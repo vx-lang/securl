@@ -102,6 +102,27 @@ pub fn transfer_scope(first : &Url, location_trusted : bool) -> Scope {
   };
 }
 
+/// The scope of credentials for `u` when they are `present`. Absent ones go nowhere, and their
+/// scope is empty, which takes no copy of the origin.
+fn scope_if(present : bool, u : &Url) -> Scope {
+  if present {
+    return transfer_scope(u, false);
+  }
+  return Scope {
+    origin : no_origin(),
+    any_origin : false
+  };
+}
+
+/// The origin of what is absent, which nothing compares.
+fn no_origin() -> Origin {
+  return Origin {
+    scheme : Vec<u8>::with_capacity(0),
+    host : Vec<u8>::with_capacity(0),
+    port : 0
+  };
+}
+
 pub fn clone_scope(s : &Scope) -> Scope {
   return Scope {
     origin : clone_origin(&s.origin),
@@ -135,7 +156,7 @@ struct Credential {
 pub fn no_credential(u : &Url) -> Credential {
   return Credential {
     present : false,
-    scope : transfer_scope(u, false),
+    scope : scope_if(false, u),
     user : Vec<u8>::with_capacity(0),
     password : Vec<u8>::with_capacity(0),
     bearer : Vec<u8>::with_capacity(0)
@@ -195,7 +216,7 @@ bearer : &Vec<u8>, u : &Url, netrc : &Netrc, note : &mut Vec<u8>) -> Result<Cred
   }
   let from_url = Credential {
     present : u.has_user,
-    scope : transfer_scope(u, false),
+    scope : scope_if(u.has_user, u),
     user : clone_bytes(&u.user),
     password : clone_bytes(&u.password),
     bearer : Vec<u8>::with_capacity(0)
@@ -259,7 +280,7 @@ pub fn proxy_credential(proxy : &Url, has_login : bool, login : &Vec<u8>) -> Cre
   }
   return Credential {
     present : proxy.has_user,
-    scope : transfer_scope(proxy, false),
+    scope : scope_if(proxy.has_user, proxy),
     user : clone_bytes(&proxy.user),
     password : clone_bytes(&proxy.password),
     bearer : Vec<u8>::with_capacity(0)
