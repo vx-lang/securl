@@ -25,6 +25,7 @@ import std::time;
 import std::vec;
 import sys::text;
 import sys::tls;
+import sys::copy;
 import securl::bytes;
 import securl::conn;
 import securl::failure;
@@ -1393,6 +1394,10 @@ struct StreamEvent {
   head : Vec<u8>,
   too_many : bool,
   data : Vec<u8>,
+  // The bytes of the head or the DATA, in the bytes of the box, which the transfer copies into
+  // `head` or `data` (`SharedStream::next`).
+  bytes_at : i32,
+  bytes_len : i32,
   frame_len : i64,
   pad_byte : i64,
   end : bool,
@@ -1412,6 +1417,8 @@ fn stream_event(kind : i32) -> StreamEvent {
     head : Vec<u8>::with_capacity(0),
     too_many : false,
     data : Vec<u8>::with_capacity(0),
+    bytes_at : 0,
+    bytes_len : 0,
     frame_len : 0i64,
     pad_byte : 0i64,
     end : false,
@@ -1422,11 +1429,17 @@ fn stream_event(kind : i32) -> StreamEvent {
 }
 
 /// The events of a stream that wait for its transfer, and whether its bell rang since the
-/// transfer last answered it.
+/// transfer last answered it. The task copies the heads and the DATA of the events into
+/// `bytes`, which the transfer made: the memory that the task takes stays with the task, as a
+/// free of memory of another thread waits on that thread's arena of malloc.
 struct StreamBox {
   events : Vec<StreamEvent>,
   rung : bool,
+  bytes : Vec<u8>,
 }
+
+// The room for bytes of a box, and of its spare, which holds a small response.
+const BOX_BYTES : i32 = 4096;
 
 /// A command of a transfer to the task.
 struct MuxCmd {
@@ -1508,18 +1521,38 @@ fn put_event(inbox : &Arc<Mutex<StreamBox>>, ev : StreamEvent) -> bool {
   return true;
 }
 
-/// The events in the box, which go to `spare`, an empty vector that takes the place of theirs:
-/// the two vectors go back and forth between the task and the transfer, so that neither frees
-/// memory of the other, which would wait for the lock of the other's arena of malloc. With
-/// `answered`, the transfer took a ring of the bell, which may ring again.
-fn take_events(inbox : &Arc<Mutex<StreamBox>>, answered : bool, spare : &mut Vec<StreamEvent>)
--> void {
+/// `post` of `ev` with the bytes `start..end` of `src`, which go into the bytes of the box.
+fn post_bytes(inbox : &Arc<Mutex<StreamBox>>, bell : &Sender<i32>, ev : StreamEvent,
+src : &Vec<u8>, start : i32, end : i32, rings : &mut Vec<Sender<i32>>) -> void {
+  let mut e = ev;
+  let mut g = inbox.get().lock();
+  let b = g.get();
+  e.bytes_at = b.bytes.len();
+  e.bytes_len = end - start;
+  extend_range(&mut b.bytes, src, start, end);
+  b.events.push(e);
+  if !b.rung {
+    b.rung = true;
+    rings.push(bell.clone());
+  }
+}
+
+/// The events in the box, which go to `spare`, an empty vector that takes the place of theirs,
+/// and their bytes, which go to `bytes`: the vectors go back and forth between the task and the
+/// transfer, so that neither frees memory of the other, which would wait for the lock of the
+/// other's arena of malloc. With `answered`, the transfer took a ring of the bell, which may
+/// ring again.
+fn take_events(inbox : &Arc<Mutex<StreamBox>>, answered : bool, spare : &mut Vec<StreamEvent>,
+bytes : &mut Vec<u8>) -> void {
+  // The bytes of the events taken before, which the transfer copied out.
+  bytes.truncate(0);
   let mut g = inbox.get().lock();
   let b = g.get();
   if answered {
     b.rung = false;
   }
   swap(&mut b.events, spare);
+  swap(&mut b.bytes, bytes);
 }
 
 /// The stream of a transfer on a shared connection.
@@ -1534,6 +1567,8 @@ struct SharedStream {
   pending : Vec<StreamEvent>,
   // The vector that goes to the box for the next events (`take_events`).
   spare : Vec<StreamEvent>,
+  // The bytes of the events taken last, and then the vector for the next ones.
+  bytes : Vec<u8>,
   // The DATA taken since the last CMD_CONSUMED.
   consumed : i64,
   opened : bool,
@@ -1552,12 +1587,14 @@ pub fn shared_stream(hub : Sender<MuxCmd>, conn : i32, ticket : i64) -> SharedSt
     inbox : Arc<Mutex<StreamBox>>::new(Mutex<StreamBox>::new(StreamBox {
       // Room for the events of a small response, which the transfer makes, as it frees it.
       events : Vec<StreamEvent>::with_capacity(8),
-      rung : false
+      rung : false,
+      bytes : Vec<u8>::with_capacity(BOX_BYTES)
     })),
     bell : bell,
     ring : ring,
     pending : Vec<StreamEvent>::new(),
     spare : Vec<StreamEvent>::with_capacity(8),
+    bytes : Vec<u8>::with_capacity(BOX_BYTES),
     consumed : 0i64,
     opened : false,
     done : false
@@ -1616,15 +1653,24 @@ impl SharedStream {
     let mut answered = false;
     loop {
       match self.pending.pop() {
-        Option<StreamEvent>::Some(ev) => {
+        Option<StreamEvent>::Some(taken) => {
+          let mut ev = taken;
           if ev.end || ev.kind == EV_RESET || ev.kind == EV_FAIL {
             self.done = true;
+          }
+          if ev.bytes_len > 0 {
+            let bytes = range_of(&self.bytes, ev.bytes_at, ev.bytes_at + ev.bytes_len);
+            if ev.kind == EV_HEAD {
+              ev.head = bytes;
+            } else {
+              ev.data = bytes;
+            }
           }
           return Result<StreamEvent, Failure>::Ok(ev);
         },
         Option<StreamEvent>::None() => {}
       }
-      take_events(&self.inbox, answered, &mut self.spare);
+      take_events(&self.inbox, answered, &mut self.spare, &mut self.bytes);
       answered = false;
       if self.spare.len() == 0 {
         let _w = c.wait_bell(&self.bell)?;
@@ -2262,11 +2308,10 @@ impl MuxConn {
           let mut s = taken;
           stop_body(&mut s, &mut self.rings);
           let mut ev = stream_event(EV_HEAD);
-          ev.head = head;
           ev.end = (f.flags & FLAG_END_STREAM) != 0;
           ev.too_many = self.h.too_many_continuations;
           s.ended = ev.end;
-          post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);
+          post_bytes(&s.open.inbox, &s.open.bell, ev, &head, 0, head.len(), &mut self.rings);
           return self.settle(s);
         },
         Option<MuxStream>::None() => {}
@@ -2302,15 +2347,20 @@ impl MuxConn {
           let mut ev = stream_event(EV_DATA);
           ev.end = (f.flags & FLAG_END_STREAM) != 0;
           ev.frame_len = f.payload.len() as i64;
-          if start == 0 && end == f.payload.len() {
-            // The payload itself, with no copy.
-            ev.data = replace(&mut f.payload, Vec<u8>::with_capacity(0));
-          } else {
-            ev.data = range_of(&f.payload, start, end);
-          }
           ev.pad_byte = pad_byte;
           s.ended = ev.end;
-          post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);
+          if end - start <= BOX_BYTES {
+            post_bytes(&s.open.inbox, &s.open.bell, ev, &f.payload, start, end, &mut self.rings);
+          } else {
+            // A large payload goes as it is: one free in another arena for many bytes costs
+            // less than two copies of them.
+            if start == 0 && end == f.payload.len() {
+              ev.data = replace(&mut f.payload, Vec<u8>::with_capacity(0));
+            } else {
+              ev.data = range_of(&f.payload, start, end);
+            }
+            post(&s.open.inbox, &s.open.bell, ev, &mut self.rings);
+          }
           return self.settle(s);
         },
         Option<MuxStream>::None() => {}
