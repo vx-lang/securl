@@ -191,11 +191,65 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     counts : no_counts()
   };
   let mut stdin = root.stdin;
-  let args = words_of(&command_line);
-  let columns = columns_of(&root.env);
+  // With an https:// URL on the command line, OpenSSL loads its algorithms in a task of its own
+  // while securl reads the command line, as libcurl's global init does before curl reads it:
+  // the first context of a process takes over a millisecond, the next ones a tenth of that.
+  let mut code = 0;
+  tasks {
+    if names_https(&command_line) {
+      let files = &root.files;
+      spawn {
+        preload_tls(files)
+      };
+    }
+    code = read_and_run(&root.network, &root.files, &root.env, &mut stdin, &mut console,
+      &command_line);
+  };
+  return code;
+}
+
+/// Whether a word of the command line starts with `https://`, in any case.
+fn names_https(command_line : &Vec<String>) -> bool {
+  let scheme = lit("https://");
+  for word in command_line.iter() {
+    let w = word.to_bytes();
+    if w.len() >= scheme.len() {
+      let mut i = 0;
+      while i < scheme.len() {
+        let mut b = w.get(i);
+        if b >= 65u8 && b <= 90u8 {
+          b = b + 32u8;
+        }
+        if b != scheme.get(i) {
+          break;
+        }
+        i = i + 1;
+      }
+      if i == scheme.len() {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Make a context of TLS, and let it go: OpenSSL keeps the algorithms that it loaded for it.
+fn preload_tls(files : &Files) -> void {
+  match TlsConfig::new(files, true, &Vec<u8>::new(), &Vec<u8>::new()) {
+    Result<TlsConfig, TlsError>::Ok(c) => {
+      c.warm();
+    },
+    Result<TlsConfig, TlsError>::Err(_e) => {}
+  }
+}
+
+/// Read the command line, and run its transfers.
+fn read_and_run(network : &Network, files : &Files, env : &Environment, stdin : &mut Stdin,
+console : &mut Console, command_line : &Vec<String>) -> i32 {
+  let args = words_of(command_line);
+  let columns = columns_of(env);
   let mut parser = new_arg_parser();
-  match read_command_line(&mut parser, &args, &root.files, &root.env, &mut stdin, &mut console,
-    columns) {
+  match read_command_line(&mut parser, &args, files, env, stdin, console, columns) {
     Result<i32, Failure>::Ok(_n) => {},
     Result<i32, Failure>::Err(f) => {
       let mut m = lit("curl: ");
@@ -212,23 +266,23 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     console.to_stderr(&lit("curl: --continue-at and --remote-header-name cannot be combined\ncurl: try 'curl --help' for more information\n"));
     return FAILED_INIT;
   }
-  let env_vars = proxy_env(&root.env);
-  let links = vte_links(&root.env);
+  let env_vars = proxy_env(env);
+  let links = vte_links(env);
   for cfg in groups.iter_mut() {
     cfg.proxy_env = clone_env(&env_vars);
     cfg.columns = columns;
     cfg.vte_links = links;
     if cfg.has_time_cond_file {
-      time_of_file(&mut console, &root.files, cfg);
+      time_of_file(console, files, cfg);
     }
   }
   for cfg in groups.iter_mut() {
-    ca_from_env(&root.env, cfg);
+    ca_from_env(env, cfg);
     if cfg.use_netrc || cfg.netrc_optional || cfg.has_netrc_file {
-      cfg.netrc = load_netrc(&root.files, &root.env, cfg);
+      cfg.netrc = load_netrc(files, env, cfg);
     }
   }
-  let code = run(&root.network, &root.files, &mut stdin, &mut console, &groups);
+  let code = run(network, files, stdin, console, &groups);
   // The lines of curl's trace parts that came after the last line of `-v`.
   console.flush_trace();
   return code;
