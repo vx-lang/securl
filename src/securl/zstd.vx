@@ -377,9 +377,11 @@ fn back_read_refill(src : &Vec<u8>, r : &mut BackBits, n : i32) -> i64 {
   return v << (0i64 - r.offset);
 }
 
-/// Build the FSE table of the probabilities `freqs` with accuracy `log`. False for
-/// probabilities that do not fill the table.
-fn build_fse(freqs : &Vec<i32>, log : i32, t : &mut FseTable) -> bool {
+/// The symbols of the probabilities `freqs` spread over the 2^`log` states, with in `next` the
+/// first number of the states of each symbol (RFC 8878, 4.1.1); empty for probabilities that do
+/// not fill the table. The symbols are a local vector, whose length the loops keep in a
+/// register.
+fn spread_fse(freqs : &Vec<i32>, log : i32, next : &mut Vec<i32>) -> Vec<i32> {
   let size = 1 << log;
   let mut symbols = Vec<i32>::with_capacity(size);
   let mut i = 0;
@@ -387,7 +389,6 @@ fn build_fse(freqs : &Vec<i32>, log : i32, t : &mut FseTable) -> bool {
     symbols.push(0);
     i = i + 1;
   }
-  let mut next = Vec<i32>::new();
   let mut high = size;
   let mut s = 0;
   while s < freqs.len() {
@@ -395,7 +396,7 @@ fn build_fse(freqs : &Vec<i32>, log : i32, t : &mut FseTable) -> bool {
     if f == -1 {
       high = high - 1;
       if high < 0 {
-        return false;
+        return Vec<i32>::new();
       }
       symbols.set(high, s);
       next.push(1);
@@ -422,11 +423,23 @@ fn build_fse(freqs : &Vec<i32>, log : i32, t : &mut FseTable) -> bool {
     s = s + 1;
   }
   if pos != 0 {
+    return Vec<i32>::new();
+  }
+  return symbols;
+}
+
+/// Build the FSE table of the probabilities `freqs` with accuracy `log`. False for
+/// probabilities that do not fill the table.
+fn build_fse(freqs : &Vec<i32>, log : i32, t : &mut FseTable) -> bool {
+  let size = 1 << log;
+  let mut next = Vec<i32>::with_capacity(freqs.len());
+  let symbols = spread_fse(freqs, log, &mut next);
+  if symbols.len() != size {
     return false;
   }
   let mut bits = Vec<i32>::with_capacity(size);
   let mut base = Vec<i32>::with_capacity(size);
-  i = 0;
+  let mut i = 0;
   while i < size {
     let sym = symbols.get(i);
     let desc = next.get(sym);
@@ -460,6 +473,20 @@ fn rle_fse(symbol : i32, t : &mut FseTable) -> void {
 /// `max_log` and at most `max_symbols` symbols. Gives its size in bytes, or -1 when it is bad.
 fn read_fse(src : &Vec<u8>, start : i32, end : i32, max_log : i32, max_symbols : i32,
 t : &mut FseTable) -> i32 {
+  let mut freqs = Vec<i32>::new();
+  let mut log = 0;
+  let used = read_fse_freqs(src, start, end, max_log, max_symbols, &mut freqs, &mut log);
+  if used < 0 || !build_fse(&freqs, log, t) {
+    return -1;
+  }
+  return used;
+}
+
+/// Read the probabilities of an FSE table description at `src[start..end)` into `freqs`, and its
+/// accuracy into `log`, at most `max_log`, for at most `max_symbols` symbols. Gives its size in
+/// bytes, or -1 when it is bad.
+fn read_fse_freqs(src : &Vec<u8>, start : i32, end : i32, max_log : i32, max_symbols : i32,
+freqs : &mut Vec<i32>, log_out : &mut i32) -> i32 {
   if end - start < 1 {
     return -1;
   }
@@ -469,7 +496,6 @@ t : &mut FseTable) -> i32 {
   }
   let mut bp : i64 = 4i64;
   let mut remaining = 1 << log;
-  let mut freqs = Vec<i32>::new();
   while remaining > 0 && freqs.len() < 256 {
     let bits = high_bit((remaining + 1) as i64) + 1;
     let val = le_bits(src, start, end, bp, bits) as i32;
@@ -511,9 +537,7 @@ t : &mut FseTable) -> i32 {
   if remaining != 0 || freqs.len() > max_symbols || used > end - start {
     return -1;
   }
-  if !build_fse(&freqs, log, t) {
-    return -1;
-  }
+  *log_out = log;
   return used;
 }
 
@@ -909,8 +933,10 @@ max_log : i32, t : &mut FseTable, default : &FseTable) -> i32 {
     return 1;
   }
   if mode == MODE_FSE {
-    let size = read_fse(src, at, end, max_log, max_code + 1, t);
-    if size >= 0 && !seq_entries(t, kind) {
+    let mut freqs = Vec<i32>::new();
+    let mut log = 0;
+    let size = read_fse_freqs(src, at, end, max_log, max_code + 1, &mut freqs, &mut log);
+    if size < 0 || !build_seq_fse(&freqs, log, kind, t) {
       return -1;
     }
     return size;
@@ -927,28 +953,8 @@ max_log : i32, t : &mut FseTable, default : &FseTable) -> i32 {
 /// the base of the next state (48 to 63); then 0 up to TABLE_SIZE entries. False when a symbol is
 /// not a code of `kind`, or a table has more bits than a code may have.
 fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
-  // The base and the extra bits of each code of `kind`, in their places of an entry.
-  let mut max_code = OF_MAX_CODE;
-  if kind == KIND_LL {
-    max_code = LL_MAX_CODE;
-  } else if kind == KIND_ML {
-    max_code = ML_MAX_CODE;
-  }
-  let mut codes = Vec<u64>::with_capacity(max_code + 1);
-  let mut c = 0;
-  while c <= max_code {
-    let mut base = 1i64 << (c as i64);
-    let mut extra = c;
-    if kind == KIND_LL {
-      base = ll_base(c);
-      extra = ll_bits(c);
-    } else if kind == KIND_ML {
-      base = ml_base(c);
-      extra = ml_bits(c);
-    }
-    codes.push((base as u64) | ((extra as u64) << 32u64));
-    c = c + 1;
-  }
+  let codes = seq_codes(kind);
+  let max_code = codes.len() - 1;
   let mut seq = Vec<u64>::with_capacity(TABLE_SIZE);
   let mut i = 0;
   while i < t.symbols.len() {
@@ -971,6 +977,71 @@ fn seq_entries(t : &mut FseTable, kind : i32) -> bool {
   }
   t.seq = seq;
   return true;
+}
+
+/// `seq_entries` of the FSE table of the probabilities `freqs` with accuracy `log`, made
+/// straight from them, as libzstd's `ZSTD_buildFSETable` does. False for probabilities that do
+/// not fill the table, or for a symbol that is not a code of `kind`.
+fn build_seq_fse(freqs : &Vec<i32>, log : i32, kind : i32, t : &mut FseTable) -> bool {
+  let codes = seq_codes(kind);
+  if freqs.len() > codes.len() || log > LL_MAX_LOG {
+    return false;
+  }
+  let size = 1 << log;
+  let mut next = Vec<i32>::with_capacity(freqs.len());
+  let symbols = spread_fse(freqs, log, &mut next);
+  if symbols.len() != size {
+    return false;
+  }
+  let mut seq = Vec<u64>::with_capacity(TABLE_SIZE);
+  let mut i = 0;
+  while i < symbols.len() {
+    let sym = symbols.get(i);
+    let desc = next.get(sym);
+    next.set(sym, desc + 1);
+    // From 0 to `log` bits for the next state, from `next_base`, which is below `size`.
+    let nb = log - high_bit(desc as i64);
+    if nb < 0 {
+      return false;
+    }
+    let next_base = (desc << nb) - size;
+    seq.push(codes.get(sym) | ((nb as u64) << 40u64) | (((next_base & 65535) as u64) << 48u64));
+    i = i + 1;
+  }
+  while seq.len() < TABLE_SIZE {
+    seq.push(0u64);
+  }
+  t.log = log;
+  t.seq = seq;
+  t.ready = true;
+  return true;
+}
+
+/// The base and the extra bits of each code of `kind`, in their places of an entry of
+/// `seq_entries`.
+fn seq_codes(kind : i32) -> Vec<u64> {
+  let mut max_code = OF_MAX_CODE;
+  if kind == KIND_LL {
+    max_code = LL_MAX_CODE;
+  } else if kind == KIND_ML {
+    max_code = ML_MAX_CODE;
+  }
+  let mut codes = Vec<u64>::with_capacity(max_code + 1);
+  let mut c = 0;
+  while c <= max_code {
+    let mut base = 1i64 << (c as i64);
+    let mut extra = c;
+    if kind == KIND_LL {
+      base = ll_base(c);
+      extra = ll_bits(c);
+    } else if kind == KIND_ML {
+      base = ml_base(c);
+      extra = ml_bits(c);
+    }
+    codes.push((base as u64) | ((extra as u64) << 32u64));
+    c = c + 1;
+  }
+  return codes;
 }
 
 /// Push the entries `from` to `t`, with `at` added to the bases of their next states.
