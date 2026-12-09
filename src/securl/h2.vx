@@ -112,6 +112,8 @@ struct H2 {
   // The SETTINGS of the server that curl's trace names, as nghttp2 keeps them: no limit of
   // streams and push allowed until the server says otherwise.
   peer_max_streams : i64,
+  // The first SETTINGS of the server came.
+  peer_settings : bool,
   peer_push : bool,
   // The stream of a transfer of `--parallel` on a connection that the task of securl::mux
   // owns, or none when the transfer has the connection to itself.
@@ -153,6 +155,7 @@ fn h2_with(hpack_in : Hpack, hpack_out : Hpack) -> H2 {
     too_many_continuations : false,
     body_sent : 0i64,
     peer_max_streams : 4294967295i64,
+    peer_settings : false,
     peer_push : true,
     shared : Option<SharedStream>::None()
   };
@@ -615,6 +618,7 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
       }
       i = i + 6;
     }
+    h.peer_settings = true;
     if c.traces(TRC_HTTP2) {
       let mut streams = lit("[0] MAX_CONCURRENT_STREAMS: ");
       push_i64(&mut streams, h.peer_max_streams);
@@ -1880,6 +1884,16 @@ impl MuxConn {
     return MUX_STREAMS;
   }
 
+  /// The streams that the connection opens at once now: one until the first SETTINGS of the
+  /// server say how many it takes, as a server refuses the streams above its limit (nginx's
+  /// http2_max_concurrent_streams), and each refusal is a try of the transfer.
+  fn start_limit(self : &MuxConn) -> i64 {
+    if !self.h.peer_settings {
+      return 1i64;
+    }
+    return self.limit();
+  }
+
   /// Whether the connection takes no new stream: it failed, or the server sent GOAWAY.
   pub fn gone(self : &MuxConn) -> bool {
     return self.failed || self.h.goaway;
@@ -1967,7 +1981,7 @@ impl MuxConn {
       self.refuse(open);
       return Result<i32, Failure>::Ok(0);
     }
-    if (self.streams.len() as i64) >= self.limit() {
+    if (self.streams.len() as i64) >= self.start_limit() {
       self.waiting.push(MuxWait {
         ticket : ticket,
         open : open
@@ -2013,7 +2027,8 @@ impl MuxConn {
 
   /// Open the streams that wait, while there is room.
   fn start_waiting(self : &mut MuxConn) -> Result<i32, Failure> {
-    while self.waiting.len() > 0 && (self.streams.len() as i64) < self.limit() && !self.gone() {
+    while self.waiting.len() > 0 && (self.streams.len() as i64) < self.start_limit()
+          && !self.gone() {
       let waited = take_at(&mut self.waiting, 0);
       match waited {
         Option<MuxWait>::Some(w) => {
