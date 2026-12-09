@@ -194,16 +194,20 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
   // With an https:// URL on the command line, OpenSSL loads its algorithms in a task of its own
   // while securl reads the command line, as libcurl's global init does before curl reads it:
   // the first context of a process takes over a millisecond, the next ones a tenth of that.
+  // The task that makes the contexts of the first transfer waits for it at `gate`: two tasks
+  // that load the same algorithms at once each do all the work, and wait on each other.
+  let gate = Mutex<i32>::new(0);
   let mut code = 0;
   tasks {
     if names_https(&command_line) {
       let files = &root.files;
+      let preload_gate = &gate;
       spawn {
-        preload_tls(files)
+        preload_tls(files, preload_gate)
       };
     }
     code = read_and_run(&root.network, &root.files, &root.env, &mut stdin, &mut console,
-      &command_line);
+      &command_line, &gate);
   };
   return code;
 }
@@ -234,7 +238,8 @@ fn names_https(command_line : &Vec<String>) -> bool {
 }
 
 /// Make a context of TLS, and let it go: OpenSSL keeps the algorithms that it loaded for it.
-fn preload_tls(files : &Files) -> void {
+fn preload_tls(files : &Files, gate : &Mutex<i32>) -> void {
+  let _g = gate.lock();
   match TlsConfig::new(files, true, &Vec<u8>::new(), &Vec<u8>::new()) {
     Result<TlsConfig, TlsError>::Ok(c) => {
       c.warm();
@@ -243,9 +248,10 @@ fn preload_tls(files : &Files) -> void {
   }
 }
 
-/// Read the command line, and run its transfers.
+/// Read the command line, and run its transfers. The contexts of TLS wait at `gate` for the
+/// preload of `tool_main`.
 fn read_and_run(network : &Network, files : &Files, env : &Environment, stdin : &mut Stdin,
-console : &mut Console, command_line : &Vec<String>) -> i32 {
+console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>) -> i32 {
   let args = words_of(command_line);
   let columns = columns_of(env);
   let mut parser = new_arg_parser();
@@ -282,7 +288,7 @@ console : &mut Console, command_line : &Vec<String>) -> i32 {
       cfg.netrc = load_netrc(files, env, cfg);
     }
   }
-  let code = run(network, files, stdin, console, &groups);
+  let code = run(network, files, stdin, console, &groups, gate);
   // The lines of curl's trace parts that came after the last line of `-v`.
   console.flush_trace();
   return code;
@@ -1241,7 +1247,7 @@ fn upload_url(url_text : &Vec<u8>, file_name : &Vec<u8>) -> Vec<u8> {
 /// transfer, as curl does. The cookies and the HSTS cache go on from one group to the next, as
 /// curl shares them.
 fn run(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
-groups : &Vec<Config>) -> i32 {
+groups : &Vec<Config>, gate : &Mutex<i32>) -> i32 {
   let first = groups.get_ref(0);
   if first.show_help {
     print_help(console);
@@ -1287,7 +1293,7 @@ groups : &Vec<Config>) -> i32 {
   let mut code = 0;
   for cfg in groups.iter() {
     let before = session.transfers;
-    let group_code = run_group(network, files, stdin, console, cfg, &mut session);
+    let group_code = run_group(network, files, stdin, console, cfg, &mut session, gate);
     // A group whose transfers `--etag-save` skipped leaves the exit code as it was. With
     // `--parallel`, the exit code is the one of the last transfer that failed.
     if (session.transfers > before && !first.parallel) || group_code != 0 {
@@ -1477,7 +1483,7 @@ fn doh_tls_config(files : &Files, cfg : &Config) -> Result<TlsConfig, TlsError> 
 
 /// Run the transfers of one group of the command line, and give the exit code of the last one.
 fn run_group(network : &Network, files : &Files, stdin : &mut Stdin, console : &mut Console,
-cfg : &Config, session : &mut Session) -> i32 {
+cfg : &Config, session : &mut Session, gate : &Mutex<i32>) -> i32 {
   if !has_url(cfg) {
     console.to_stderr(&lit("curl: (2) no URL specified\ncurl: try 'curl --help' for more information\n"));
     return FAILED_INIT;
@@ -1709,7 +1715,7 @@ cfg : &Config, session : &mut Session) -> i32 {
             if https_first(cfg) {
               let server = &settings.server;
               spawn {
-                server.warm()
+                warm_after(gate, server)
               };
             }
             code = run_all(network, files, stdin, console, &settings, cfg, &headers,
@@ -1732,6 +1738,12 @@ cfg : &Config, session : &mut Session) -> i32 {
       return f.code;
     }
   }
+}
+
+/// Make the contexts of `server` once the preload of `tool_main` at `gate` is done.
+fn warm_after(gate : &Mutex<i32>, server : &TlsConfig) -> void {
+  let _g = gate.lock();
+  server.warm();
 }
 
 /// Whether the first URL of the command line is an HTTPS one.
