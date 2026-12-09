@@ -9,10 +9,8 @@ import sys::copy;
 
 /// The bytes of the string literal `s`, without its NUL.
 pub fn lit(s : *const i8) -> Vec<u8> {
-  let n = lit_len(s);
-  let mut out = Vec<u8>::with_capacity(n);
-  // In one copy: the 81 literals of the static dictionary of brotli have 245,568 bytes.
-  let _n = unsafe { out.extend_from_raw(s as *const u8, n) };
+  let mut out = Vec<u8>::with_capacity(0);
+  push_lit(&mut out, s);
   return out;
 }
 
@@ -28,10 +26,25 @@ fn lit_len(s : *const i8) -> i32 {
 /// Whether `a` holds the bytes of the literal `s`, with ASCII letters in either case, as
 /// `eq_nocase(a, &lit(s))` with no copy of `s`.
 pub fn eq_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
+  return eq_lit_folded(a, s, true);
+}
+
+/// Whether `a` holds the bytes of the literal `s`, as `same_bytes(a, &lit(s))` with no copy of
+/// `s`.
+pub fn eq_lit_exact(a : &Vec<u8>, s : *const i8) -> bool {
+  return eq_lit_folded(a, s, false);
+}
+
+/// Whether `a` holds the bytes of the literal `s`, with ASCII letters in either case when `fold`.
+fn eq_lit_folded(a : &Vec<u8>, s : *const i8, fold : bool) -> bool {
   let mut i = 0;
   while i < a.len() {
     let b = unsafe { s[i] } as u8;
-    if b == 0u8 || lower(a.get(i)) != lower(b) {
+    if b == 0u8 {
+      return false;
+    }
+    let c = a.get(i);
+    if c != b && (!fold || lower(c) != lower(b)) {
       return false;
     }
     i = i + 1;
@@ -46,8 +59,9 @@ fn lower(b : u8) -> u8 {
   return b;
 }
 
-/// Add the bytes of the string literal `s` to the end of `dst`.
+/// Add the bytes of the string literal `s` to the end of `dst`, in one copy: the 81 literals of
+/// the static dictionary of brotli have 245,568 bytes.
 pub fn push_lit(dst : &mut Vec<u8>, s : *const i8) -> void {
-  let bytes = lit(s);
-  extend_range(dst, &bytes, 0, bytes.len());
+  let n = lit_len(s);
+  let _n = unsafe { dst.extend_from_raw(s as *const u8, n) };
 }

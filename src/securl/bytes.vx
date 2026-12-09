@@ -91,7 +91,7 @@ pub fn eq_nocase(a : &Vec<u8>, b : &Vec<u8>) -> bool {
 
 /// Whether `a` holds the bytes of the string literal `s`.
 pub fn eq_lit(a : &Vec<u8>, s : *const i8) -> bool {
-  return same_bytes(a, &lit(s));
+  return eq_lit_exact(a, s);
 }
 
 
