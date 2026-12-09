@@ -32,7 +32,7 @@ const ERROR_SIZE : i32 = 256;
 /// most 255 bytes. curl prints that after `curl: (code) `, `-v` shows it, and `-w` has it as
 /// `%{errormsg}`.
 pub fn error_text(message : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < message.len() && i < ERROR_SIZE - 1 {
     out.push(message.get(i));

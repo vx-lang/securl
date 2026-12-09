@@ -93,7 +93,7 @@ pub fn alt_svc_for(file : &Vec<u8>) -> AltSvc {
   return AltSvc {
     enabled : true,
     file : clone_bytes(file),
-    entries : Vec<AltEntry>::new(),
+    entries : Vec<AltEntry>::with_capacity(0),
     versions : ALT_NONE,
     preferred : ALT_NONE
   };
@@ -118,7 +118,7 @@ pub fn copy_alt_svc(a : &AltSvc) -> AltSvc {
   let mut out = AltSvc {
     enabled : a.enabled,
     file : clone_bytes(&a.file),
-    entries : Vec<AltEntry>::new(),
+    entries : Vec<AltEntry>::with_capacity(0),
     versions : a.versions,
     preferred : a.preferred
   };
@@ -158,7 +158,7 @@ pub fn alpn_name(id : i32) -> Vec<u8> {
   if id == ALT_H3 {
     return lit("h3");
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// The ALPN id of `name`, as libcurl's `Curl_alpn2alpnid`, or ALT_NONE.
@@ -182,7 +182,7 @@ fn alt_now() -> i64 {
 
 /// Rebuild the list without the entries that went off it.
 fn drop_dead(a : &mut AltSvc) -> void {
-  let mut kept = Vec<AltEntry>::new();
+  let mut kept = Vec<AltEntry>::with_capacity(0);
   for e in a.entries.iter() {
     if e.live {
       kept.push(copy_entry(e));
@@ -455,7 +455,7 @@ fn add_line(a : &mut AltSvc, line : &Vec<u8>) -> void {
   if dst_port_end < 0 || !at_byte(line, dst_port_end, 32u8) {
     return;
   }
-  let mut date = Vec<u8>::new();
+  let mut date = Vec<u8>::with_capacity(0);
   let date_end = quoted_word_end(line, dst_port_end + 1, ALTSVC_MAX_DATELEN, &mut date);
   if date_end < 0 || !at_byte(line, date_end, 32u8) {
     return;
@@ -508,7 +508,7 @@ pub fn load_alt_svc_text(a : &mut AltSvc, text : &Vec<u8>) -> bool {
   let mut start = 0;
   while start < text.len() {
     let mut end = find_byte(text, 10u8, start);
-    let mut line = Vec<u8>::new();
+    let mut line = Vec<u8>::with_capacity(0);
     if end < 0 {
       // libcurl adds a newline to the last line.
       line = rest_from(text, start);
@@ -605,7 +605,7 @@ fn parse_params(v : &Vec<u8>, from : i32, max_age : &mut i64, persist : &mut boo
       return p;
     }
     p = alt_skip_blanks(v, p + 1);
-    let mut val = Vec<u8>::new();
+    let mut val = Vec<u8>::with_capacity(0);
     if at_byte(v, p, 34u8) {
       let after = quoted_word_end(v, p, ALTSVC_MAX_LINE, &mut val);
       if after < 0 {
@@ -696,7 +696,7 @@ alpn : i32, notes : &mut Vec<Vec<u8>>) -> void {
       break;
     }
     p = p + 1;
-    let mut dst_host = Vec<u8>::new();
+    let mut dst_host = Vec<u8>::with_capacity(0);
     if at_byte(&v, p, 58u8) {
       p = p + 1;
       dst_host = clone_bytes(host);

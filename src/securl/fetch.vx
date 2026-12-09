@@ -133,27 +133,27 @@ pub fn new_info() -> TransferInfo {
     size_upload : 0i64,
     num_redirects : 0,
     filetime : -1i64,
-    url_effective : Vec<u8>::new(),
-    content_type : Vec<u8>::new(),
+    url_effective : Vec<u8>::with_capacity(0),
+    content_type : Vec<u8>::with_capacity(0),
     has_redirect_url : false,
-    redirect_url : Vec<u8>::new(),
-    method : Vec<u8>::new(),
+    redirect_url : Vec<u8>::with_capacity(0),
+    method : Vec<u8>::with_capacity(0),
     num_connects : 0,
     num_headers : 0,
-    headers : Vec<Vec<u8>>::new(),
-    all_headers : Vec<Vec<u8>>::new(),
-    remote_address : Vec<u8>::new(),
-    local_address : Vec<u8>::new(),
-    referer : Vec<u8>::new(),
+    headers : Vec<Vec<u8>>::with_capacity(0),
+    all_headers : Vec<Vec<u8>>::with_capacity(0),
+    remote_address : Vec<u8>::with_capacity(0),
+    local_address : Vec<u8>::with_capacity(0),
+    referer : Vec<u8>::with_capacity(0),
     size_header_total : 0i64,
     expected_size : -1i64,
     received_http10 : false,
     retry_after : 0i64,
     num_retries : 0,
-    header_name : Vec<u8>::new(),
+    header_name : Vec<u8>::with_capacity(0),
     has_header_name : false,
     header_name_final : false,
-    filename_effective : Vec<u8>::new(),
+    filename_effective : Vec<u8>::with_capacity(0),
     started : Instant::now(),
     hop_started_us : 0i64,
     starttransfer_added : false,
@@ -241,7 +241,7 @@ impl Session {
   /// The seed of the session of a transfer of `--parallel`. A run with `--doh-url` or
   /// `--libcurl` runs its transfers one after another, so the seed has neither.
   pub fn seed(self : &Session) -> SessionSeed {
-    let mut keys = Vec<Vec<u8>>::new();
+    let mut keys = Vec<Vec<u8>>::with_capacity(0);
     for k in self.looked_up.keys.iter() {
       keys.push(clone_bytes(k));
     }
@@ -481,7 +481,7 @@ fn shown_request_as(request : &Vec<u8>, version : *const i8) -> Vec<u8> {
   if line_end < 8 {
     return clone_bytes(request);
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   append_range(&mut out, request, 0, line_end - 8);
   push_lit(&mut out, version);
   append_range(&mut out, request, line_end, request.len());
@@ -501,7 +501,7 @@ fn verbose_info(console : &mut Console, text : &Vec<u8>) -> void {
 
 /// `host:port` with brackets around an IPv6 address.
 fn address_of(host : &Vec<u8>, port : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let v6 = find_byte(host, 58u8, 0) >= 0 && !(host.len() > 0 && host.get(0) == 91u8);
   if v6 {
     push_lit(&mut out, "[");
@@ -517,8 +517,8 @@ fn address_of(host : &Vec<u8>, port : i32) -> Vec<u8> {
 
 /// The fields of `text` split at each `:`, with `[..]` kept whole.
 fn colon_fields(text : &Vec<u8>) -> Vec<Vec<u8>> {
-  let mut fields = Vec<Vec<u8>>::new();
-  let mut cur = Vec<u8>::new();
+  let mut fields = Vec<Vec<u8>>::with_capacity(0);
+  let mut cur = Vec<u8>::with_capacity(0);
   let mut in_brackets = false;
   for b in text.iter() {
     if *b == 91u8 {
@@ -529,7 +529,7 @@ fn colon_fields(text : &Vec<u8>) -> Vec<Vec<u8>> {
     }
     if *b == 58u8 && !in_brackets {
       fields.push(cur);
-      cur = Vec<u8>::new();
+      cur = Vec<u8>::with_capacity(0);
     } else {
       cur.push(*b);
     }
@@ -572,7 +572,7 @@ lookups : &mut Lookups, deadline : Instant) -> Result<Vec<u8>, Failure> {
   if cfg.ip_version == 0 || parse_ipv4(host).is_some() || parse_ipv6(host).is_some() {
     return Result<Vec<u8>, Failure>::Ok(clone_bytes(host));
   }
-  let mut found = Vec<Vec<u8>>::new();
+  let mut found = Vec<Vec<u8>>::with_capacity(0);
   if is_localhost_name(host) {
     found = localhost_addresses();
   } else if lookups.uses_doh() {
@@ -726,7 +726,7 @@ fn lookup_addresses(network : &Network, name : &Vec<u8>) -> Option<Vec<Vec<u8>>>
     Option<String>::Some(host) => {
       match lookup(network, &host) {
         Result<Vec<IpAddress>, NetError>::Ok(found) => {
-          let mut out = Vec<Vec<u8>>::new();
+          let mut out = Vec<Vec<u8>>::with_capacity(0);
           for a in found.iter() {
             out.push(clone_bytes(&a.bytes));
           }
@@ -823,17 +823,17 @@ impl Lookups {
 /// The URL of a `--doh-url` that does not parse: its lookups fail.
 fn empty_doh_url() -> Url {
   return Url {
-    scheme : Vec<u8>::new(),
+    scheme : Vec<u8>::with_capacity(0),
     has_user : false,
-    user : Vec<u8>::new(),
+    user : Vec<u8>::with_capacity(0),
     has_password : false,
-    password : Vec<u8>::new(),
-    host : Vec<u8>::new(),
+    password : Vec<u8>::with_capacity(0),
+    host : Vec<u8>::with_capacity(0),
     ipv6 : false,
-    zone : Vec<u8>::new(),
+    zone : Vec<u8>::with_capacity(0),
     port : 0,
     port_given : false,
-    path : Vec<u8>::new()
+    path : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -855,16 +855,16 @@ key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Fa
     }
     i = i + 1;
   }
-  let mut types = Vec<i32>::new();
+  let mut types = Vec<i32>::with_capacity(0);
   if ip_version != 4 {
     types.push(DNS_TYPE_AAAA);
   }
   if ip_version != 6 {
     types.push(DNS_TYPE_A);
   }
-  let mut queries = Vec<Vec<u8>>::new();
+  let mut queries = Vec<Vec<u8>>::with_capacity(0);
   for t in types.iter() {
-    let mut query = Vec<u8>::new();
+    let mut query = Vec<u8>::with_capacity(0);
     let rc = dns_query(name, *t, &mut query);
     if rc != DNS_OK {
       let mut m = lit("Failed to encode DoH packet [");
@@ -880,7 +880,7 @@ key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Fa
     }
     queries.push(query);
   }
-  let mut found = Vec<Vec<u8>>::new();
+  let mut found = Vec<Vec<u8>>::with_capacity(0);
   match &lookups.doh {
     Option<DohSetup>::Some(setup) => {
       found = doh_probes(network, cfg, setup, &types, &queries, deadline);
@@ -893,7 +893,7 @@ key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Fa
 }
 
 fn clone_addresses(list : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   for a in list.iter() {
     out.push(clone_bytes(a));
   }
@@ -907,7 +907,7 @@ fn clone_addresses(list : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 /// probe that fails gives no address.
 fn doh_probes(network : &Network, cfg : &Config, setup : &DohSetup, types : &Vec<i32>,
 queries : &Vec<Vec<u8>>, deadline : Instant) -> Vec<Vec<u8>> {
-  let mut found = Vec<Vec<u8>>::new();
+  let mut found = Vec<Vec<u8>>::with_capacity(0);
   if !eq_lit(&setup.url.scheme, "https") || setup.url.host.len() == 0 {
     return found;
   }
@@ -931,7 +931,7 @@ queries : &Vec<Vec<u8>>, deadline : Instant) -> Vec<Vec<u8>> {
       Option<Conn>::Some(c) => {
         match doh_exchange(c, &mut h2, setup, queries.get_ref(i)) {
           Result<Vec<u8>, Failure>::Ok(answer) => {
-            let mut addresses = Vec<Vec<u8>>::new();
+            let mut addresses = Vec<Vec<u8>>::with_capacity(0);
             if dns_answer(&answer, *types.get_ref(i), &mut addresses) == DNS_OK {
               for a in addresses.iter() {
                 found.push(clone_bytes(a));
@@ -963,13 +963,13 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
     is_proxy : false,
     label : host_port_text(&u.host, u.port)
   };
-  let mut port = Vec<u8>::new();
+  let mut port = Vec<u8>::with_capacity(0);
   push_i64(&mut port, u.port as i64);
-  let mut candidates = Vec<Vec<u8>>::new();
+  let mut candidates = Vec<Vec<u8>>::with_capacity(0);
   if parse_ipv4(&host).is_some() || parse_ipv6(&host).is_some() {
     candidates.push(address_of(&host, u.port));
   } else {
-    let mut found = Vec<Vec<u8>>::new();
+    let mut found = Vec<Vec<u8>>::with_capacity(0);
     if is_localhost_name(&host) {
       found = localhost_addresses();
     } else {
@@ -1000,7 +1000,7 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
   let mut conn = race_quietly(network, &candidates, &names, &options, cfg.happy_eyeballs_ms,
     deadline)?;
   let _t = conn.start_tls(&setup.tls, &u.host, u.ipv6 || parse_ipv4(&u.host).is_some(),
-    OFFER_H2_HTTP1, &TlsTrace::none(), &Vec<u8>::new(), false)?;
+    OFFER_H2_HTTP1, &TlsTrace::none(), &Vec<u8>::with_capacity(0), false)?;
   return Result<Conn, Failure>::Ok(conn);
 }
 
@@ -1043,8 +1043,8 @@ options : &SocketOptions, delay_ms : i64, deadline : Instant) -> Result<Conn, Fa
           if !race.ended(d.index) {
             continue;
           }
-          let mut notes = Vec<Vec<u8>>::new();
-          let mut warnings = Vec<Vec<u8>>::new();
+          let mut notes = Vec<Vec<u8>>::with_capacity(0);
+          let mut warnings = Vec<Vec<u8>>::with_capacity(0);
           match finish_dial(d.stream, &d.target, candidates.get_ref(d.index), names, deadline,
             options, &started, &mut notes, &mut warnings) {
             Result<Conn, Failure>::Ok(conn) => {
@@ -1080,7 +1080,7 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
   push_i64(&mut request, query.len() as i64);
   push_lit(&mut request, "\r\n\r\n");
   let failed = doh_failure();
-  let mut body = Vec<u8>::new();
+  let mut body = Vec<u8>::with_capacity(0);
   if c.is_h2() {
     let _s = h2_start(h2, c)?;
     let mut query_body = memory_body(clone_bytes(query));
@@ -1116,7 +1116,7 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
   }
   if head.chunked {
     loop {
-      let mut line = Vec<u8>::new();
+      let mut line = Vec<u8>::with_capacity(0);
       let n = c.read_line(&mut line, MAX_HEADER_LINE, RECV_ERROR, "DoH answer")?;
       let mut digits = 0;
       while digits < line.len() && digits < 8 && hex_value(line.get(digits)) >= 0 {
@@ -1134,7 +1134,7 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
       if size == 0 {
         // The trailers, up to the empty line.
         loop {
-          let mut t = Vec<u8>::new();
+          let mut t = Vec<u8>::with_capacity(0);
           let m = c.read_line(&mut t, MAX_HEADER_LINE, RECV_ERROR, "DoH answer")?;
           if m == 0 || t.get(0) == 13u8 || t.get(0) == 10u8 {
             break;
@@ -1146,7 +1146,7 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
         return Result<Vec<u8>, Failure>::Err(failed);
       }
       let _r = doh_read_exactly(c, size, &mut body)?;
-      let mut end = Vec<u8>::new();
+      let mut end = Vec<u8>::with_capacity(0);
       let _e = c.read_line(&mut end, 2, RECV_ERROR, "DoH answer")?;
     }
   }
@@ -1203,11 +1203,11 @@ console : &mut Console, looked_up : &mut Lookups, deadline : Instant)
 fn socks_request_to(network : &Network, cfg : &Config, target : Target, kind : i32, proxy : &Url,
 credential : &Credential, console : &mut Console, looked_up : &mut Lookups, deadline : Instant)
 -> Result<SocksRequest, Failure> {
-  let mut addresses = Vec<Vec<u8>>::new();
+  let mut addresses = Vec<Vec<u8>>::with_capacity(0);
   let mut lookup_failed = false;
   if socks_resolves_locally(kind) {
     let key = host_port_text(&target.host, target.port);
-    let mut port_text = Vec<u8>::new();
+    let mut port_text = Vec<u8>::with_capacity(0);
     push_i64(&mut port_text, target.port as i64);
     let entry = resolve_entry(cfg, &target.host, &port_text);
     let cached = entry.len() > 0 || looked_up.seen(&key);
@@ -1349,7 +1349,7 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
     head.close = true;
     return Result<ResponseHead, Failure>::Ok(head);
   }
-  let mut line = Vec<u8>::new();
+  let mut line = Vec<u8>::with_capacity(0);
   // libcurl gives CURLE_TOO_LARGE for a line that is too long with no message of its own.
   let mut n = 0;
   match c.read_line(&mut line, MAX_HEADER_LINE, TOO_LARGE,
@@ -1385,10 +1385,10 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
   }
   let mut index = 1;
   // The header line that the next line may continue, and its number.
-  let mut pending = Vec<u8>::new();
+  let mut pending = Vec<u8>::with_capacity(0);
   let mut pending_index = 0;
   loop {
-    let mut h = Vec<u8>::new();
+    let mut h = Vec<u8>::with_capacity(0);
     let mut got = 0;
     match c.read_line(&mut h, MAX_HEADER_LINE, TOO_LARGE,
         "A value or data field grew larger than allowed") {
@@ -1416,7 +1416,7 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
           return Result<ResponseHead, Failure>::Ok(head);
         }
         append(&mut head.raw, &pending);
-        pending = Vec<u8>::new();
+        pending = Vec<u8>::with_capacity(0);
       }
       if got == 0 {
         // The peer closed the connection inside the headers.
@@ -1510,7 +1510,7 @@ fn read_length(c : &mut Conn, length : i64, out : &mut Output, console : &mut Co
 info : &mut TransferInfo)
 -> Result<i32, Failure> {
   let mut left = length;
-  let mut part = Vec<u8>::new();
+  let mut part = Vec<u8>::with_capacity(0);
   while left > 0i64 {
     let _n = c.read_some_into(left, &mut part)?;
     if part.len() == 0 {
@@ -1528,7 +1528,7 @@ info : &mut TransferInfo)
 /// Copy the body bytes to `out` until the peer closes the connection.
 fn read_to_close(c : &mut Conn, out : &mut Output, console : &mut Console, info : &mut TransferInfo)
 -> Result<i32, Failure> {
-  let mut part = Vec<u8>::new();
+  let mut part = Vec<u8>::with_capacity(0);
   loop {
     let _n = c.read_some_into(1048576i64, &mut part)?;
     if part.len() == 0 {
@@ -1601,7 +1601,7 @@ fn chunk_passthru(f : Failure) -> Failure {
 /// `n` as libcurl's `%lx` writes it: lowercase hex digits, with no leading zero.
 fn hex_number(n : i64) -> Vec<u8> {
   let digits = lit("0123456789abcdef");
-  let mut reversed = Vec<u8>::new();
+  let mut reversed = Vec<u8>::with_capacity(0);
   let mut v = n;
   if v <= 0i64 {
     return lit("0");
@@ -1610,7 +1610,7 @@ fn hex_number(n : i64) -> Vec<u8> {
     reversed.push(digits.get((v % 16i64) as i32));
     v = v / 16i64;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = reversed.len() - 1;
   while i >= 0 {
     out.push(reversed.get(i));
@@ -1622,7 +1622,7 @@ fn hex_number(n : i64) -> Vec<u8> {
 /// `b` as libcurl's `%x` writes it: lowercase, with no leading zero.
 fn hex_text(b : u8) -> Vec<u8> {
   let digits = lit("0123456789abcdef");
-  let mut m = Vec<u8>::new();
+  let mut m = Vec<u8>::with_capacity(0);
   if b >= 16u8 {
     m.push(digits.get((b / 16u8) as i32));
   }
@@ -1635,7 +1635,7 @@ fn hex_text(b : u8) -> Vec<u8> {
 fn read_chunked(c : &mut Conn, out : &mut Output, console : &mut Console, info : &mut TransferInfo,
 trailers : &mut Vec<u8>, raw : bool) -> Result<i32, Failure> {
   loop {
-    let mut line = Vec<u8>::new();
+    let mut line = Vec<u8>::with_capacity(0);
     let n = c.read_line(&mut line, MAX_HEADER_LINE, RECV_ERROR,
       "Illegal or missing hexadecimal sequence in chunked-encoding")?;
     if n == 0 {
@@ -1676,7 +1676,7 @@ trailers : &mut Vec<u8>, raw : bool) -> Result<i32, Failure> {
     if size == 0i64 {
       let mut trailer_size : i64 = 0i64;
       loop {
-        let mut t = Vec<u8>::new();
+        let mut t = Vec<u8>::with_capacity(0);
         let got = c.read_line(&mut t, MAX_TRAILER_LINE, TOO_LARGE,
           "Out of memory in chunked-encoding")?;
         trailer_size = trailer_size + (got as i64);
@@ -1715,7 +1715,7 @@ trailers : &mut Vec<u8>, raw : bool) -> Result<i32, Failure> {
       }
     }
     // The data of a chunk ends with CRLF, as curl requires. Any other byte there is an error.
-    let mut end = Vec<u8>::new();
+    let mut end = Vec<u8>::with_capacity(0);
     let got = c.read_line(&mut end, 2, RECV_ERROR, "Malformed encoding found in chunked-encoding")?;
     if raw {
       let _w = out.write(console, &end)?;
@@ -1778,7 +1778,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
   }
   info.method = clone_bytes(&method);
-  info.referer = Vec<u8>::new();
+  info.referer = Vec<u8>::with_capacity(0);
   if has_referer {
     info.referer = clone_bytes(referer);
   }
@@ -1811,7 +1811,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let req_path = request_path(&u.path);
   let mut aws_request = no_aws_request();
   if cfg.has_aws_sigv4 {
-    let mut postfields = Vec<u8>::new();
+    let mut postfields = Vec<u8>::with_capacity(0);
     if sinks.post_fields {
       postfields = body.whole()?;
     }
@@ -1909,7 +1909,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   };
 
   // `--unix-socket` needs no address: `--connect-to` and `--resolve` do not apply to it.
-  let mut address = Vec<u8>::new();
+  let mut address = Vec<u8>::with_capacity(0);
   if proxy.used && proxy.has_pre {
     // `--preproxy`: the connection goes to the SOCKS proxy, which connects to the proxy.
     let pre_host = resolve_rule(cfg, &proxy.pre_url.host, proxy.pre_url.port)?;
@@ -2109,7 +2109,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
         },
         Result<File, Failure>::Err(_f) => {
           let lines = head_lines(&head.raw);
-          let mut shown = Vec<u8>::new();
+          let mut shown = Vec<u8>::with_capacity(0);
           let mut written = 0;
           let mut at = 0;
           while at < lines.len() {
@@ -2236,7 +2236,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
 
 
   // The body of a redirect that curl follows goes nowhere.
-  let mut trailers = Vec<u8>::new();
+  let mut trailers = Vec<u8>::with_capacity(0);
   // curl does not wait for the body of a redirect that it follows when the connection closes
   // after it, or when the body has no known end.
   // An HTTP/2 or HTTP/3 stream always has an end.
@@ -2340,7 +2340,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   }
   // A failure at the end of the body, which comes after the connection is done with.
   let mut ended_badly = Option<Failure>::None();
-  let mut ended_message = Vec<u8>::new();
+  let mut ended_message = Vec<u8>::with_capacity(0);
   if !has_no_body(head.status, req_kind) && !skip_body {
     if discard_body {
       let mut discard = null_output();
@@ -2348,7 +2348,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
         console, info, &mut trailers, false)?;
     } else {
       // `--compressed` decodes the body as its Content-Encoding says.
-      let mut encodings = Vec<u8>::new();
+      let mut encodings = Vec<u8>::with_capacity(0);
       if cfg.compressed && !cfg.raw {
         encodings = content_encodings(&head);
       }
@@ -2505,7 +2505,7 @@ fn show_h2_notes(console : &mut Console, verbose : bool, h2 : &mut H2) -> void {
       verbose_info(console, note);
     }
   }
-  h2.notes = Vec<Vec<u8>>::new();
+  h2.notes = Vec<Vec<u8>>::with_capacity(0);
 }
 
 /// `f`, the failure of a request on `c`. When only its HTTP/2 stream failed, as when the server
@@ -2544,7 +2544,7 @@ fn form_text(kind : i32, boundary : &Vec<u8>) -> Vec<u8> {
   if kind == REQ_POST {
     return clone_bytes(boundary);
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// The host that cookies are for: the host of a custom Host header on the first host (without
@@ -2604,7 +2604,7 @@ pub fn cookie_engine_on(cfg : &Config) -> bool {
 fn jar_header(shared : &Arc<Mutex<CookieJar>>, runs : bool, host : &Vec<u8>, path : &Vec<u8>,
 secure : bool) -> Vec<u8> {
   if !runs {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut g = shared.get().lock();
   return cookie_header(g.get(), host, path, secure);
@@ -2714,7 +2714,7 @@ h3 : bool, notes : &mut HeadNotes) -> void {
   while at < lines.len() {
     let line = lines.get_ref(at);
     if starts_lit_nocase(line, "Alt-Svc:") {
-      let mut said = Vec<Vec<u8>>::new();
+      let mut said = Vec<Vec<u8>>::with_capacity(0);
       alt_svc_header(cache, &rest_from(line, 8), &u.host, u.port, alpn, &mut said);
       for text in said.iter() {
         notes.put(at, clone_bytes(text));
@@ -2776,7 +2776,7 @@ cache : &mut AltSvc) -> void {
 /// libcurl writes it, or empty.
 fn alt_used_of(proxy : &Proxy) -> Vec<u8> {
   if !proxy.alt_used {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   return host_port(&proxy.alt_host, proxy.alt_port);
 }
@@ -2790,8 +2790,8 @@ struct HeadNotes {
 
 fn no_head_notes() -> HeadNotes {
   return HeadNotes {
-    at : Vec<i32>::new(),
-    texts : Vec<Vec<u8>>::new()
+    at : Vec<i32>::with_capacity(0),
+    texts : Vec<Vec<u8>>::with_capacity(0)
   };
 }
 
@@ -2816,7 +2816,7 @@ impl HeadNotes {
 
 /// The lines of the head `raw`, each with its line end.
 fn head_lines(raw : &Vec<u8>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   let mut start = 0;
   while start < raw.len() {
     let mut end = find_byte(raw, 10u8, start);
@@ -2865,7 +2865,7 @@ fn verbose_head(console : &mut Console, raw : &Vec<u8>, notes : &HeadNotes) -> v
 /// header with the sixth, with the error.
 fn limit_encodings(head : &mut ResponseHead) -> void {
   let lines = head_lines(&head.raw);
-  let mut kept = Vec<u8>::new();
+  let mut kept = Vec<u8>::with_capacity(0);
   let mut count = 0;
   let mut at = 0;
   while at < lines.len() {
@@ -2993,7 +2993,7 @@ fn tunnels(cfg : &Config, u : &Url, proxy : &Proxy, secure : bool) -> Result<boo
 
 /// `host:port`, with brackets around an IPv6 address.
 fn host_port_text(host : &Vec<u8>, port : i32) -> Vec<u8> {
-  let mut m = Vec<u8>::new();
+  let mut m = Vec<u8>::with_capacity(0);
   if find_byte(host, 58u8, 0) >= 0 {
     push_lit(&mut m, "[");
     append(&mut m, host);
@@ -3019,7 +3019,7 @@ fn host_port(host : &Vec<u8>, port : i32) -> Vec<u8> {
 /// `--connect-to`; and `over proxy` the name of the proxy.
 fn conn_names(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool) -> Result<ConnNames, Failure> {
   let forwards = proxy.used && is_http_proxy(proxy.kind) && !tunnel;
-  let mut label = Vec<u8>::new();
+  let mut label = Vec<u8>::with_capacity(0);
   if forwards {
     label = host_port(&proxy.url.host, proxy.url.port);
   } else {
@@ -3217,7 +3217,7 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   }
   // libcurl loads the client certificate first: a key that does not load fails before these.
   // With `--cert-status` it resumes no session: the check needs a whole handshake.
-  let mut resume = Vec<u8>::new();
+  let mut resume = Vec<u8>::with_capacity(0);
   if !config.cert_failed() && config.keeps_sessions() && !config.requests_status() {
     match sessions.take(peer) {
       Option<TlsSession>::Some(s) => {
@@ -3257,7 +3257,7 @@ sessions : &mut TlsSessions, peer : &SessionPeer) -> Result<i32, Failure> {
   let started = c.start_tls(config, host, host_is_ip, offer, &trace, &resume, proxy);
   if verbose {
     console.show_tls();
-    console.tls_anchors(Vec<u8>::new(), Vec<Vec<u8>>::new());
+    console.tls_anchors(Vec<u8>::with_capacity(0), Vec<Vec<u8>>::with_capacity(0));
     let checks = config.verifies();
     match &started {
       Result<i32, Failure>::Ok(_v) => {
@@ -3543,7 +3543,7 @@ looked_up : &mut Lookups) -> Result<Conn, Failure> {
     if tunnel {
       m = lit("happy eyeballing to proxy ");
     }
-    let mut path = Vec<u8>::new();
+    let mut path = Vec<u8>::with_capacity(0);
     if cfg.has_unix_socket {
       path = clone_bytes(&cfg.unix_socket);
     } else if proxy.has_pre && proxy.pre_unix_path.len() > 0 {
@@ -3648,10 +3648,10 @@ options : &SocketOptions, dial_until : Instant, deadline : Instant, info : &mut 
 console : &mut Console, looked_up : &mut Lookups, started : &Instant) -> Result<Conn, Failure> {
   let scope = attempt_lines(cfg, candidate, options, console, looked_up);
   let texts = dial_texts(candidate, scope)?;
-  let mut notes = Vec<Vec<u8>>::new();
+  let mut notes = Vec<Vec<u8>>::with_capacity(0);
   let dialed = dial_here(network, &texts, dial_until, &options.bind, options.zone_scope,
     &mut notes);
-  let mut warnings = Vec<Vec<u8>>::new();
+  let mut warnings = Vec<Vec<u8>>::with_capacity(0);
   let opened = finish_dial(dialed, &texts.target, candidate, names, deadline, options, started,
     &mut notes, &mut warnings);
   if cfg.verbose {
@@ -3740,7 +3740,7 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
             continue;
           }
           let mut notes = d.notes;
-          let mut warnings = Vec<Vec<u8>>::new();
+          let mut warnings = Vec<Vec<u8>>::with_capacity(0);
           let opened = finish_dial(d.stream, &d.target, candidates.get_ref(d.index), names,
             deadline, options, &started, &mut notes, &mut warnings);
           if cfg.verbose {
@@ -3926,7 +3926,7 @@ news : Sender<QuicNews>) -> void {
             continue;
           }
           let index = d.index;
-          let mut notes = Vec<Vec<u8>>::new();
+          let mut notes = Vec<Vec<u8>>::with_capacity(0);
           let opened = finish_quic(d, peer.candidates.get_ref(index), &peer.names, deadline,
             &started, &mut notes);
           for note in notes.iter() {
@@ -4204,7 +4204,7 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
 
 /// A copy of the byte lists of `list`.
 fn clone_list(list : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   for item in list.iter() {
     out.push(clone_bytes(item));
   }
@@ -4295,7 +4295,7 @@ names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline :
   let verbose = cfg.verbose;
   let host = address_ip(address);
   let port = address_port(address);
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   // A name has no colon, and an IPv6 address with a zone is not one either.
   if find_byte(&host, 58u8, 0) >= 0 || parse_ipv4(&host).is_some() {
     // The addresses of a `--resolve` entry for `name`, which curl finds in its DNS cache.
@@ -4330,7 +4330,7 @@ names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline :
     }
     return Result<Vec<Vec<u8>>, Failure>::Ok(ordered);
   }
-  let mut found = Vec<Vec<u8>>::new();
+  let mut found = Vec<Vec<u8>>::with_capacity(0);
   let doh = looked_up.uses_doh() && !is_localhost_name(&host);
   if is_localhost_name(&host) {
     found = localhost_addresses();
@@ -4348,7 +4348,7 @@ names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline :
     let mut f = resolve_failure(names, address);
     if doh {
       // libcurl's DoH says it once, for both families.
-      let mut notes = Vec<Vec<u8>>::new();
+      let mut notes = Vec<Vec<u8>>::with_capacity(0);
       let mut k = 1;
       while k < f.notes.len() {
         notes.push(clone_bytes(f.notes.get_ref(k)));
@@ -4388,7 +4388,7 @@ fn peer_zone(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Vec<u8>, Failure
   }
   let target = route_target(cfg, u, proxy)?;
   if !same_bytes(&target.host, &u.host) {
-    return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+    return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
   }
   return Result<Vec<u8>, Failure>::Ok(clone_bytes(&u.zone));
 }
@@ -4409,7 +4409,7 @@ fn peer_name(cfg : &Config, u : &Url, proxy : &Proxy) -> Result<Vec<u8>, Failure
 /// The addresses (of 4 or 16 bytes) of the first `--resolve` entry for `name` and the port
 /// `port`, as `resolve_rule` finds it, or none.
 fn resolve_entry(cfg : &Config, name : &Vec<u8>, port : &Vec<u8>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   let mut port_number = 0;
   match parse_u64(port) {
     Option<u64>::Some(p) => {
@@ -4460,7 +4460,7 @@ fn resolve_entry(cfg : &Config, name : &Vec<u8>, port : &Vec<u8>) -> Vec<Vec<u8>
 
 /// The fields of `f` from `start` on, joined again with `:`.
 fn joined_from(f : &Vec<Vec<u8>>, start : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = start;
   while i < f.len() {
     if i > start {
@@ -4474,12 +4474,12 @@ fn joined_from(f : &Vec<Vec<u8>>, start : i32) -> Vec<u8> {
 
 /// The parts of `text` between the bytes `sep`.
 fn split_on(text : &Vec<u8>, sep : u8) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
-  let mut cur = Vec<u8>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
+  let mut cur = Vec<u8>::with_capacity(0);
   for b in text.iter() {
     if *b == sep {
       out.push(cur);
-      cur = Vec<u8>::new();
+      cur = Vec<u8>::with_capacity(0);
     } else {
       cur.push(*b);
     }
@@ -4596,7 +4596,7 @@ fn local_bind(network : &Network, cfg : &Config) -> Result<LocalBind, Failure> {
     bind.for_v6 = host;
     return Result<LocalBind, Failure>::Ok(bind);
   }
-  let mut found = Vec<Vec<u8>>::new();
+  let mut found = Vec<Vec<u8>>::with_capacity(0);
   if is_localhost_name(&host) {
     found = localhost_addresses();
   } else {
@@ -4631,10 +4631,10 @@ fn interface_device(value : &Vec<u8>) -> Vec<u8> {
     if bang > 0 {
       return range_of(&rest, 0, bang);
     }
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   if starts_lit(value, "host!") {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   return clone_bytes(value);
 }
@@ -4646,7 +4646,7 @@ fn interface_host(value : &Vec<u8>) -> Result<Vec<u8>, Failure> {
   let mut ok = value.len() <= 512;
   if starts_lit(value, "if!") {
     ok = ok && value.len() > 3;
-    host = Vec<u8>::new();
+    host = Vec<u8>::with_capacity(0);
   } else if starts_lit(value, "host!") {
     host = rest_from(value, 5);
     ok = ok && host.len() > 0;
@@ -4684,7 +4684,7 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
   let mut c = open_unix_conn(network, path, names, deadline)?;
   // As curl's socket option callback, after the connect here: the priority, and no type of
   // service, which a Unix socket does not have.
-  let mut warnings = Vec<Vec<u8>>::new();
+  let mut warnings = Vec<Vec<u8>>::with_capacity(0);
   if cfg.vlan_priority > 0i64 {
     let priority = cfg.vlan_priority as i32;
     push_priority_warning(&mut warnings, priority, set_priority(c.fd(), priority));
@@ -4697,7 +4697,7 @@ deadline : Instant, info : &mut TransferInfo, console : &mut Console) -> Result<
   push_lit(&mut shown, ":-1");
   c.remote_address = clone_bytes(&shown);
   info.remote_address = shown;
-  info.local_address = Vec<u8>::new();
+  info.local_address = Vec<u8>::with_capacity(0);
   trace_connected(&mut c, console);
   return Result<Conn, Failure>::Ok(c);
 }
@@ -4961,7 +4961,7 @@ fn show_failure(console : &mut Console, f : &Failure, conn_id : i32) -> void {
 /// head is empty, as for HTTP/0.9.
 fn last_line(raw : &Vec<u8>) -> Vec<u8> {
   if raw.len() == 0 {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut start = raw.len() - 1;
   while start > 0 && raw.get(start - 1) != 10u8 {
@@ -5103,7 +5103,7 @@ console : &mut Console) -> Result<ResponseHead, Failure> {
     // body does not go.
     let waits = sends_body_now && expects_continue(req_info);
     // A chunked body goes from memory, as its chunks.
-    let mut chunks = memory_body(Vec<u8>::new());
+    let mut chunks = memory_body(Vec<u8>::with_capacity(0));
     if sends_body_now && chunked_upload {
       let whole = body.whole()?;
       chunks = memory_body(chunk_encode(&whole));
@@ -5497,9 +5497,9 @@ fn connected(opened : Result<Conn, Failure>, started : &Instant) -> Result<Conn,
 
 /// `body` as one chunk and the last chunk, for `Transfer-Encoding: chunked`.
 fn chunk_encode(body : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if body.len() > 0 {
-    let mut digits = Vec<u8>::new();
+    let mut digits = Vec<u8>::with_capacity(0);
     let mut n = body.len();
     while n > 0 {
       digits.push(ascii_lower(hex_digit((n % 16) as u8)));
@@ -5569,7 +5569,7 @@ fn no_proxy_for(list : &Vec<u8>, host : &Vec<u8>) -> bool {
 fn proxy_env_value(console : &mut Console, cfg : &Config, a : *const i8, b : *const i8)
 -> Vec<u8> {
   if cfg.proxy_env.len() == 0 {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut k = 0;
   while k < 2 {
@@ -5592,7 +5592,7 @@ fn proxy_env_value(console : &mut Console, cfg : &Config, a : *const i8, b : *co
     }
     k = k + 1;
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// The proxy for a request to `u`, as libcurl chooses it. securl speaks only to HTTP proxies.
@@ -5607,14 +5607,14 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
     kind : PROXY_HTTP,
     url : clone_url(u),
     credential : no_credential(u),
-    unix_path : Vec<u8>::new(),
+    unix_path : Vec<u8>::with_capacity(0),
     has_pre : false,
     pre_kind : PROXY_SOCKS4,
     pre_url : clone_url(u),
     pre_credential : no_credential(u),
-    pre_unix_path : Vec<u8>::new(),
+    pre_unix_path : Vec<u8>::with_capacity(0),
     alt_used : false,
-    alt_host : Vec<u8>::new(),
+    alt_host : Vec<u8>::with_capacity(0),
     alt_port : 0,
     alt_versions : ALT_NONE,
     alt_preferred : ALT_NONE
@@ -5721,13 +5721,13 @@ fn parse_proxy(cfg : &Config, given : &Vec<u8>, default_kind : i32, for_pre : bo
       url.port = 443;
     }
   }
-  let no_user = Vec<u8>::new();
+  let no_user = Vec<u8>::with_capacity(0);
   let mut credential = proxy_credential(&url, false, &no_user);
   if !for_pre {
     credential = proxy_credential(&url, cfg.has_proxy_user, &cfg.proxy_user);
   }
   // A SOCKS proxy on the host `localhost` with a path is the Unix-domain socket at that path.
-  let mut unix_path = Vec<u8>::new();
+  let mut unix_path = Vec<u8>::with_capacity(0);
   if is_socks(kind) && eq_lit_nocase(&url.host, "localhost") {
     let path = percent_decode(&url.path);
     if path.len() > 0 && !eq_lit(&path, "/") {
@@ -5746,9 +5746,9 @@ fn parse_proxy(cfg : &Config, given : &Vec<u8>, default_kind : i32, for_pre : bo
     pre_kind : PROXY_SOCKS4,
     pre_url : pre_url,
     pre_credential : pre_credential,
-    pre_unix_path : Vec<u8>::new(),
+    pre_unix_path : Vec<u8>::with_capacity(0),
     alt_used : false,
-    alt_host : Vec<u8>::new(),
+    alt_host : Vec<u8>::with_capacity(0),
     alt_port : 0,
     alt_versions : ALT_NONE,
     alt_preferred : ALT_NONE
@@ -5928,7 +5928,7 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
       // that it cannot read is a receive error.
       let mut discard = null_output();
       let mut scratch = new_info();
-      let mut trailers = Vec<u8>::new();
+      let mut trailers = Vec<u8>::with_capacity(0);
       if head.chunked {
         if cfg.verbose {
           verbose_info(console, &lit("Ignore chunked response-body"));
@@ -6087,7 +6087,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     // A custom Host header goes only to the first host, with the same port and scheme.
     let same_host = eq_nocase(&u.host, &first_host) && u.port == first_port
       && eq_nocase(&u.scheme, &first_scheme);
-    let mut netrc_note = Vec<u8>::new();
+    let mut netrc_note = Vec<u8>::with_capacity(0);
     if cfg.disallow_username && u.has_user && u.user.len() > 0 {
       return Result<i32, Failure>::Err(fail_lit(LOGIN_DENIED,
         "URL rejected: Credentials was passed in the URL when prohibited"));
@@ -6325,7 +6325,7 @@ console : &mut Console, info : &mut TransferInfo, trailers : &mut Vec<u8>) -> Re
 
 /// The values of the Content-Encoding headers of `head`, joined with commas.
 fn content_encodings(head : &ResponseHead) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   for h in head.headers.iter() {
     let colon = find_byte(h, 58u8, 0);
     if colon > 0 && eq_lit_nocase(&trim_blanks(&range_of(h, 0, colon)), "Content-Encoding") {
@@ -6340,7 +6340,7 @@ fn content_encodings(head : &ResponseHead) -> Vec<u8> {
 
 /// A copy of each line of `lines`.
 pub fn clone_lines(lines : &Vec<Vec<u8>>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   for l in lines.iter() {
     out.push(clone_bytes(l));
   }
@@ -6383,7 +6383,7 @@ fn retry_after_of(headers : &Vec<Vec<u8>>) -> i64 {
 /// The range of a request: `N-` for `-C N`, or else the one of `-r`.
 fn range_of_request(cfg : &Config, resume : i64) -> Vec<u8> {
   if resume > 0i64 {
-    let mut r = Vec<u8>::new();
+    let mut r = Vec<u8>::with_capacity(0);
     push_i64(&mut r, resume);
     r.push(45u8);
     return r;

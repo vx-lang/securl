@@ -145,15 +145,15 @@ fn h2_with(hpack_in : Hpack, hpack_out : Hpack) -> H2 {
     refused : false,
     opened : false,
     unsent : false,
-    trailers : Vec<u8>::new(),
+    trailers : Vec<u8>::with_capacity(0),
     has_pending : false,
     pending : Frame {
       kind : 0,
       flags : 0,
       stream : 0,
-      payload : Vec<u8>::new()
+      payload : Vec<u8>::with_capacity(0)
     },
-    notes : Vec<Vec<u8>>::new(),
+    notes : Vec<Vec<u8>>::with_capacity(0),
     too_many_continuations : false,
     body_sent : 0i64,
     peer_max_streams : 4294967295i64,
@@ -254,7 +254,7 @@ start : i32, end : i32) -> Result<i32, Failure> {
 /// Exactly `n` bytes from the connection, while `stream` is the stream of the request.
 fn read_exact(c : &mut Conn, n : i32, stream : i32) -> Result<Vec<u8>, Failure> {
   let mut out = Vec<u8>::with_capacity(n);
-  let mut part = Vec<u8>::new();
+  let mut part = Vec<u8>::with_capacity(0);
   while out.len() < n {
     // Most frames are in the buffer of the connection: one read gives them, into `out`.
     if out.len() == 0 {
@@ -373,7 +373,7 @@ payload : &Vec<u8>) -> void {
       error = read_u32(payload, 4);
     }
     // curl shows up to 127 bytes of the debug data.
-    let mut reason = Vec<u8>::new();
+    let mut reason = Vec<u8>::with_capacity(0);
     if payload.len() > 8 {
       let mut end = payload.len();
       if end > 135 {
@@ -429,7 +429,7 @@ pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
     h.refused = false;
     h.opened = false;
     h.unsent = false;
-    h.trailers = Vec<u8>::new();
+    h.trailers = Vec<u8>::with_capacity(0);
     h.has_pending = false;
     return Result<i32, Failure>::Ok(0);
   }
@@ -453,14 +453,14 @@ pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
   h.end_stream = false;
   h.sent_end = false;
   h.refused = false;
-  h.trailers = Vec<u8>::new();
+  h.trailers = Vec<u8>::with_capacity(0);
   h.has_pending = false;
   return Result<i32, Failure>::Ok(0);
 }
 
 fn send_preface(c : &mut Conn) -> Result<i32, Failure> {
   let preface = lit("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
-  let mut settings = Vec<u8>::new();
+  let mut settings = Vec<u8>::with_capacity(0);
   // SETTINGS_ENABLE_PUSH = 0, SETTINGS_MAX_CONCURRENT_STREAMS = 100,
   // SETTINGS_INITIAL_WINDOW_SIZE = RECV_WINDOW.
   settings.push(0u8);
@@ -474,7 +474,7 @@ fn send_preface(c : &mut Conn) -> Result<i32, Failure> {
   push_u32(&mut settings, RECV_WINDOW);
   let _p = c.send(&preface)?;
   let _s = write_frame(c, FRAME_SETTINGS, 0, 0, &settings)?;
-  let mut inc = Vec<u8>::new();
+  let mut inc = Vec<u8>::with_capacity(0);
   push_u32(&mut inc, RECV_WINDOW - DEFAULT_WINDOW);
   let _w = write_frame(c, FRAME_WINDOW_UPDATE, 0, 0, &inc)?;
   return Result<i32, Failure>::Ok(0);
@@ -496,7 +496,7 @@ fn connection_error(c : &mut Conn, code : i64) -> Failure {
 }
 
 fn send_goaway(c : &mut Conn, code : i64) -> void {
-  let mut payload = Vec<u8>::new();
+  let mut payload = Vec<u8>::with_capacity(0);
   // No stream of the server was processed: securl takes no pushed streams.
   push_u32(&mut payload, 0i64);
   push_u32(&mut payload, code);
@@ -518,7 +518,7 @@ fn shuts_down(code : i64) -> Vec<u8> {
 /// first line is the message (curl's exit code 92).
 fn invalid_frame(c : &mut Conn, stream : i32, frame_text : &Vec<u8>, ngerr : i64,
 ngtext : *const i8, code : i64) -> Failure {
-  let mut reset = Vec<u8>::new();
+  let mut reset = Vec<u8>::with_capacity(0);
   push_u32(&mut reset, ERR_STREAM_CLOSED);
   let _r = write_frame(c, FRAME_RST_STREAM, 0, stream, &reset);
   send_goaway(c, code);
@@ -546,13 +546,13 @@ fn hex_of(n : i64) -> Vec<u8> {
   if n <= 0i64 {
     return lit("0");
   }
-  let mut reversed = Vec<u8>::new();
+  let mut reversed = Vec<u8>::with_capacity(0);
   let mut v = n;
   while v > 0i64 {
     reversed.push(digits.get((v % 16i64) as i32));
     v = v / 16i64;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = reversed.len() - 1;
   while i >= 0 {
     out.push(reversed.get(i));
@@ -631,7 +631,7 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
         c.trc(TRC_HTTP2, &lit("[0] ENABLE_PUSH: false"));
       }
     }
-    let _a = write_frame(c, FRAME_SETTINGS, FLAG_ACK, 0, &Vec<u8>::new())?;
+    let _a = write_frame(c, FRAME_SETTINGS, FLAG_ACK, 0, &Vec<u8>::with_capacity(0))?;
     return Result<i32, Failure>::Ok(0);
   }
   if f.kind == FRAME_PING {
@@ -834,7 +834,7 @@ fn allowed_in_h2(name : &Vec<u8>, value : &Vec<u8>) -> bool {
 
 /// The HTTP/2 fields of the HTTP/1.1 request `request` for `scheme`.
 pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField> {
-  let mut lines = Vec<Vec<u8>>::new();
+  let mut lines = Vec<Vec<u8>>::with_capacity(0);
   let mut start = 0;
   while start < request.len() {
     let mut end = find_byte(request, 10u8, start);
@@ -850,7 +850,7 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
   let first = lines.get_ref(0);
   let sp1 = find_byte(first, 32u8, 0);
   let sp2 = rfind_byte(first, 32u8);
-  let mut authority = Vec<u8>::new();
+  let mut authority = Vec<u8>::with_capacity(0);
   let mut i = 1;
   while i < lines.len() {
     let line = lines.get_ref(i);
@@ -860,7 +860,7 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
     }
     i = i + 1;
   }
-  let mut fields = Vec<HeaderField>::new();
+  let mut fields = Vec<HeaderField>::with_capacity(0);
   fields.push(HeaderField {
     name : lit(":method"),
     value : range_of(first, 0, sp1)
@@ -1158,7 +1158,7 @@ fn head_of(fields : &Vec<HeaderField>, stream : i32) -> Result<ResponseHead, Fai
 fn conn_window(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure> {
   h.recv_conn_used = h.recv_conn_used + used;
   if h.recv_conn_used >= RECV_WINDOW / 2i64 {
-    let mut inc = Vec<u8>::new();
+    let mut inc = Vec<u8>::with_capacity(0);
     push_u32(&mut inc, h.recv_conn_used);
     let _w = write_frame(c, FRAME_WINDOW_UPDATE, 0, 0, &inc)?;
     h.recv_conn_used = 0i64;
@@ -1171,7 +1171,7 @@ fn update_windows(h : &mut H2, c : &mut Conn, used : i64) -> Result<i32, Failure
   let _c = conn_window(h, c, used)?;
   h.recv_stream_used = h.recv_stream_used + used;
   if h.recv_stream_used >= RECV_WINDOW / 2i64 && !h.end_stream {
-    let mut inc = Vec<u8>::new();
+    let mut inc = Vec<u8>::with_capacity(0);
     push_u32(&mut inc, h.recv_stream_used);
     let _w = write_frame(c, FRAME_WINDOW_UPDATE, 0, h.stream, &inc)?;
     h.recv_stream_used = 0i64;
@@ -1218,7 +1218,7 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     }
     let _c = handle_control(h, c, &f)?;
   }
-  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
 }
 
 /// Add the trailers `fields` to those of the stream, as `name: value` lines.
@@ -1247,7 +1247,7 @@ pub fn h2_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failur
       }
       let m = refused_data(h.stream, f.payload.len() as i64,
         (f.flags & FLAG_END_STREAM) != 0, padlen);
-      let mut reset = Vec<u8>::new();
+      let mut reset = Vec<u8>::with_capacity(0);
       push_u32(&mut reset, ERR_STREAM_CLOSED);
       let _r = write_frame(c, FRAME_RST_STREAM, 0, h.stream, &reset)?;
       let _w = conn_window(h, c, f.payload.len() as i64)?;
@@ -1264,7 +1264,7 @@ pub fn h2_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failur
     }
     let _c = handle_control(h, c, &f)?;
   }
-  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
 }
 
 /// libcurl's line of `-v` for DATA of `len` bytes, with END_STREAM when `eos` and the padding
@@ -1593,7 +1593,7 @@ pub fn shared_stream(hub : Sender<MuxCmd>, conn : i32, ticket : i64) -> SharedSt
     })),
     bell : bell,
     ring : ring,
-    pending : Vec<StreamEvent>::new(),
+    pending : Vec<StreamEvent>::with_capacity(0),
     spare : Vec<StreamEvent>::with_capacity(8),
     bytes : Vec<u8>::with_capacity(BOX_BYTES),
     consumed : 0i64,
@@ -1813,7 +1813,7 @@ fn shared_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
       stream_ended(h, c);
     }
   }
-  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
 }
 
 /// `h2_end_without_body` on a shared connection.
@@ -1836,7 +1836,7 @@ fn shared_end_without_body(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failur
       stream_ended(h, c);
     }
   }
-  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+  return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
 }
 
 /// A stream of a shared connection, as the task keeps it.
@@ -1957,14 +1957,14 @@ pub fn mux_conn(id : i32, conn : Conn, count : Arc<SharedCount>) -> MuxConn {
     id : id,
     conn : c,
     h : new_h2(),
-    streams : Vec<MuxStream>::new(),
-    waiting : Vec<MuxWait>::new(),
+    streams : Vec<MuxStream>::with_capacity(0),
+    waiting : Vec<MuxWait>::with_capacity(0),
     released : 0,
     last_stream : 0,
     failed : false,
     told_limit : MUX_STREAMS,
-    refusals : Vec<MuxOpen>::new(),
-    rings : Vec<Sender<i32>>::new(),
+    refusals : Vec<MuxOpen>::with_capacity(0),
+    rings : Vec<Sender<i32>>::with_capacity(0),
     count : count
   };
 }
@@ -2252,7 +2252,7 @@ impl MuxConn {
       i = i + 1;
     }
     if id > 0 {
-      let mut inc = Vec<u8>::new();
+      let mut inc = Vec<u8>::with_capacity(0);
       push_u32(&mut inc, n);
       let _w = write_frame(&mut self.conn, FRAME_WINDOW_UPDATE, 0, id, &inc)?;
     }
@@ -2343,7 +2343,7 @@ impl MuxConn {
       let before = self.h.peer_initial_window;
       self.h.stream = 0;
       let _c = handle_control(&mut self.h, &mut self.conn, &f)?;
-      self.h.notes = Vec<Vec<u8>>::new();
+      self.h.notes = Vec<Vec<u8>>::with_capacity(0);
       if self.h.peer_initial_window != before {
         let delta = self.h.peer_initial_window - before;
         for s in self.streams.iter_mut() {
@@ -2489,7 +2489,7 @@ impl MuxConn {
     if f.payload.len() >= 8 {
       last = read_u32(&f.payload, 0) % 2147483648i64;
     }
-    let mut kept = Vec<MuxStream>::new();
+    let mut kept = Vec<MuxStream>::with_capacity(0);
     loop {
       match self.streams.pop() {
         Option<MuxStream>::Some(s) => {
@@ -2531,7 +2531,7 @@ fn stop_body(s : &mut MuxStream, rings : &mut Vec<Sender<i32>>) -> void {
 
 /// RST_STREAM on `stream` with `code`.
 fn reset_frame(c : &mut Conn, stream : i32, code : i64) -> Result<i32, Failure> {
-  let mut payload = Vec<u8>::new();
+  let mut payload = Vec<u8>::with_capacity(0);
   push_u32(&mut payload, code);
   return write_frame(c, FRAME_RST_STREAM, 0, stream, &payload);
 }

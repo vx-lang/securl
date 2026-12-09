@@ -17,7 +17,7 @@ pub fn clone_bytes(src : &Vec<u8>) -> Vec<u8> {
 /// The bytes of `src` from `start` up to `end`, without `end`.
 pub fn range_of(src : &Vec<u8>, start : i32, end : i32) -> Vec<u8> {
   if end <= start {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut out = Vec<u8>::with_capacity(end - start);
   extend_range(&mut out, src, start, end);
@@ -134,7 +134,7 @@ pub fn starts_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
 /// `bytes` with each LF that does not follow a CR as CRLF, as libcurl's line-end reader of
 /// `--crlf` makes it.
 pub fn crlf_lines(bytes : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut after_cr = false;
   for b in bytes.iter() {
     if *b == 10u8 && !after_cr {
@@ -256,7 +256,7 @@ pub fn push_u64(dst : &mut Vec<u8>, v : u64) -> void {
     dst.push(48u8);
     return;
   }
-  let mut digits = Vec<u8>::new();
+  let mut digits = Vec<u8>::with_capacity(0);
   let mut n = v;
   while n > 0u64 {
     digits.push(48u8 + ((n % 10u64) as u8));
@@ -281,7 +281,7 @@ pub fn push_i64(dst : &mut Vec<u8>, v : i64) -> void {
 
 /// The decimal digits of `v`.
 pub fn u64_text(v : u64) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   push_u64(&mut out, v);
   return out;
 }

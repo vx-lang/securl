@@ -182,8 +182,8 @@ pub fn console_of(seed : ConsoleSeed) -> Console {
     noted_data : false,
     line_open : false,
     tls : TlsTrace::new(),
-    tls_anchors : Vec<Vec<u8>>::new(),
-    anchors_loaded : Vec<Vec<u8>>::new(),
+    tls_anchors : Vec<Vec<u8>>::with_capacity(0),
+    anchors_loaded : Vec<Vec<u8>>::with_capacity(0),
     trace_ids : seed.trace_ids,
     transfer_id : seed.transfer_id,
     conn_id : -1i64,
@@ -274,7 +274,7 @@ impl Console {
         self.to_stderr(text);
       }
     } else {
-      let mut out = Vec<u8>::new();
+      let mut out = Vec<u8>::with_capacity(0);
       let mut at = from;
       let mut starts = !self.line_open;
       while at < text.len() {
@@ -299,7 +299,7 @@ impl Console {
   /// curl's ids of `--trace-ids` for the line of `-v` now, as `[0-1] ` or `[0-x] `, or nothing
   /// without the option or before the first transfer.
   fn ids_text(self : &Console) -> Vec<u8> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if !self.trace_ids || self.transfer_id < 0i64 {
       return out;
     }
@@ -353,7 +353,7 @@ impl Console {
 
   /// curl's `HH:MM:SS.uuuuuu ` of `--trace-time` in the local time, or nothing without it.
   fn time_text(self : &Console) -> Vec<u8> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if !self.trace_time {
       return out;
     }
@@ -517,7 +517,7 @@ impl Console {
 
   /// `bytes` with `prefix` before each line, as lines of `-v`. The next data gets a note again.
   fn plain_lines(self : &mut Console, prefix : *const i8, bytes : &Vec<u8>) -> void {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     let mut start = 0;
     while start < bytes.len() {
       let mut end = find_byte(bytes, 10u8, start);
@@ -571,7 +571,7 @@ impl Console {
   /// Whether the TLS connections of the transfer that starts report their messages to `-v`.
   pub fn trace_tls(self : &mut Console, wanted : bool) -> void {
     self.tls.record(wanted);
-    self.anchors_loaded = Vec<Vec<u8>>::new();
+    self.anchors_loaded = Vec<Vec<u8>>::with_capacity(0);
   }
 
   /// The trace that a TLS connection that starts now reports its messages to.
@@ -582,7 +582,7 @@ impl Console {
   /// curl's lines about the trust anchors `key`, for the next handshake, unless the transfer
   /// loaded them before. An empty key is never loaded before.
   pub fn tls_anchors(self : &mut Console, key : Vec<u8>, lines : Vec<Vec<u8>>) -> void {
-    self.tls_anchors = Vec<Vec<u8>>::new();
+    self.tls_anchors = Vec<Vec<u8>>::with_capacity(0);
     if key.len() > 0 {
       for k in self.anchors_loaded.iter() {
         if same_bytes(k, &key) {
@@ -643,7 +643,7 @@ impl Console {
   }
 
   fn show_anchors(self : &mut Console) -> void {
-    let lines = replace(&mut self.tls_anchors, Vec<Vec<u8>>::new());
+    let lines = replace(&mut self.tls_anchors, Vec<Vec<u8>>::with_capacity(0));
     for l in lines.iter() {
       self.info_line(l);
     }
@@ -965,19 +965,19 @@ pub fn stdout_output() -> Output {
     to_stderr : false,
     file : Option<File>::None(),
     written : 0i64,
-    decoders : Vec<Decoder>::new(),
+    decoders : Vec<Decoder>::with_capacity(0),
     unknown_encoding : false,
     in_body : false,
     raw_in : 0i64,
     delivered : 0i64,
     limit : 0i64,
     pending : false,
-    held : Vec<u8>::new(),
+    held : Vec<u8>::with_capacity(0),
     terminal : false,
     styled : false,
     links : false,
     binary_ok : false,
-    binary_warning : Vec<u8>::new()
+    binary_warning : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1002,19 +1002,19 @@ pub fn file_output(file : File) -> Output {
     to_stderr : false,
     file : Option<File>::Some(file),
     written : 0i64,
-    decoders : Vec<Decoder>::new(),
+    decoders : Vec<Decoder>::with_capacity(0),
     unknown_encoding : false,
     in_body : false,
     raw_in : 0i64,
     delivered : 0i64,
     limit : 0i64,
     pending : false,
-    held : Vec<u8>::new(),
+    held : Vec<u8>::with_capacity(0),
     terminal : false,
     styled : false,
     links : false,
     binary_ok : false,
-    binary_warning : Vec<u8>::new()
+    binary_warning : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1025,25 +1025,25 @@ pub fn null_output() -> Output {
     to_stderr : false,
     file : Option<File>::None(),
     written : 0i64,
-    decoders : Vec<Decoder>::new(),
+    decoders : Vec<Decoder>::with_capacity(0),
     unknown_encoding : false,
     in_body : false,
     raw_in : 0i64,
     delivered : 0i64,
     limit : 0i64,
     pending : false,
-    held : Vec<u8>::new(),
+    held : Vec<u8>::with_capacity(0),
     terminal : false,
     styled : false,
     links : false,
     binary_ok : false,
-    binary_warning : Vec<u8>::new()
+    binary_warning : Vec<u8>::with_capacity(0)
   };
 }
 
 /// The names of a list of codings such as `deflate, gzip`, in order.
 fn coding_names(list : &Vec<u8>) -> Vec<Vec<u8>> {
-  let mut names = Vec<Vec<u8>>::new();
+  let mut names = Vec<Vec<u8>>::with_capacity(0);
   let mut start = 0;
   while start < list.len() {
     let mut end = find_byte(list, 44u8, start);
@@ -1073,7 +1073,7 @@ impl Output {
     self.in_body = true;
     self.raw_in = 0i64;
     self.delivered = 0i64;
-    let mut decoders = Vec<Decoder>::new();
+    let mut decoders = Vec<Decoder>::with_capacity(0);
     self.add_decoders(&mut decoders, &coding_names(transfer_codings));
     let names = coding_names(encodings);
     if names.len() > MAX_ENCODE_STACK {
@@ -1118,7 +1118,7 @@ impl Output {
         }
       }
     }
-    self.decoders = Vec<Decoder>::new();
+    self.decoders = Vec<Decoder>::with_capacity(0);
     self.unknown_encoding = false;
     return result;
   }
@@ -1135,7 +1135,7 @@ impl Output {
         }
       }
     }
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
 
   /// `bytes` through the decoders of the body.
@@ -1189,7 +1189,7 @@ impl Output {
   /// The file of a pending output, now open. The bytes that waited go to it first.
   pub fn attach(self : &mut Output, file : File) -> Result<i32, Failure> {
     let mut open = file;
-    let held = replace(&mut self.held, Vec<u8>::new());
+    let held = replace(&mut self.held, Vec<u8>::with_capacity(0));
     self.pending = false;
     let result = write_all_to_file(&mut open, &held);
     self.file = Option<File>::Some(open);
@@ -1344,7 +1344,7 @@ pub fn message_lines(prefix : *const i8, text : &Vec<u8>, columns : i32) -> Vec<
   if columns > pre.len() {
     width = columns - pre.len();
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut at = 0;
   while at < text.len() {
     append(&mut out, &pre);
@@ -1372,7 +1372,7 @@ pub fn message_lines(prefix : *const i8, text : &Vec<u8>, columns : i32) -> Vec<
 pub fn clobber_name(name : &Vec<u8>, n : i32) -> Vec<u8> {
   let base = rfind_byte(name, 47u8) + 1;
   let dot = rfind_byte(name, 46u8);
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if dot > base && dot + 1 < name.len() {
     out = range_of(name, 0, dot);
     out.push(45u8);
@@ -1388,7 +1388,7 @@ pub fn clobber_name(name : &Vec<u8>, n : i32) -> Vec<u8> {
 
 /// The digits of `v` in lower-case hexadecimal, with zeros before them up to `width` digits.
 fn push_hex(dst : &mut Vec<u8>, v : i64, width : i32) -> void {
-  let mut digits = Vec<u8>::new();
+  let mut digits = Vec<u8>::with_capacity(0);
   let mut n = v;
   while n > 0i64 || digits.len() < width {
     let d = (n % 16i64) as u8;

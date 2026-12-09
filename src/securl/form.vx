@@ -55,20 +55,20 @@ struct FormPart {
 fn empty_part() -> FormPart {
   return FormPart {
     has_name : false,
-    name : Vec<u8>::new(),
+    name : Vec<u8>::with_capacity(0),
     kind : FORM_TEXT,
-    data : Vec<u8>::new(),
+    data : Vec<u8>::with_capacity(0),
     has_type : false,
-    mime_type : Vec<u8>::new(),
+    mime_type : Vec<u8>::with_capacity(0),
     has_filename : false,
-    filename : Vec<u8>::new(),
+    filename : Vec<u8>::with_capacity(0),
     given_filename : false,
     has_encoder : false,
-    encoder : Vec<u8>::new(),
-    headers : Vec<Vec<u8>>::new(),
-    content : Vec<u8>::new(),
-    parts : Vec<FormPart>::new(),
-    boundary : Vec<u8>::new()
+    encoder : Vec<u8>::with_capacity(0),
+    headers : Vec<Vec<u8>>::with_capacity(0),
+    content : Vec<u8>::with_capacity(0),
+    parts : Vec<FormPart>::with_capacity(0),
+    boundary : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -87,7 +87,7 @@ fn is_end(b : u8, comma : bool) -> bool {
 /// ends at a `;`, or at a `,` when `comma`.
 fn param_word(s : &Vec<u8>, at : i32, comma : bool, warnings : &mut Vec<u8>) -> Word {
   if at < s.len() && s.get(at) == 34u8 {
-    let mut value = Vec<u8>::new();
+    let mut value = Vec<u8>::with_capacity(0);
     let mut i = at + 1;
     while i < s.len() {
       let b = s.get(i);
@@ -196,12 +196,12 @@ fn param_part(s : &Vec<u8>, at : i32, comma : bool, warnings : &mut Vec<u8>) -> 
   let mut p = PartParams {
     data : word_value(&w),
     has_type : false,
-    mime_type : Vec<u8>::new(),
+    mime_type : Vec<u8>::with_capacity(0),
     has_filename : false,
-    filename : Vec<u8>::new(),
+    filename : Vec<u8>::with_capacity(0),
     has_encoder : false,
-    encoder : Vec<u8>::new(),
-    headers : Vec<Vec<u8>>::new(),
+    encoder : Vec<u8>::with_capacity(0),
+    headers : Vec<Vec<u8>>::with_capacity(0),
     unsupported : false,
     sep : 0u8,
     next : 0
@@ -337,7 +337,7 @@ pub fn parse_form(input : &Vec<u8>, literal : bool, warnings : &mut Vec<u8>)
   }
   if first == 64u8 {
     // One file, or several with a `,` between them, each with its own parameters.
-    let mut group = Vec<FormPart>::new();
+    let mut group = Vec<FormPart>::with_capacity(0);
     let mut at = eq + 1;
     let mut more = true;
     while more {
@@ -446,8 +446,8 @@ pub fn reads_file(part : &FormPart) -> bool {
 /// The content type of a file name, from its extension (libcurl's `Curl_mime_contenttype`).
 fn type_of_name(name : &Vec<u8>) -> Option<Vec<u8>> {
   let n = to_lower(name);
-  let mut ext = Vec<Vec<u8>>::new();
-  let mut types = Vec<Vec<u8>>::new();
+  let mut ext = Vec<Vec<u8>>::with_capacity(0);
+  let mut types = Vec<Vec<u8>>::with_capacity(0);
   ext.push(lit(".gif"));
   types.push(lit("image/gif"));
   ext.push(lit(".jpg"));
@@ -552,7 +552,7 @@ fn part_type(part : &FormPart) -> Option<Vec<u8>> {
 /// A name or file name in Content-Disposition: `"`, CR and LF become `%22`, `%0D` and `%0A`. With
 /// `backslash` (`--form-escape`), `\` and `"` get a `\` instead.
 fn form_escape(s : &Vec<u8>, backslash : bool) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if backslash {
     for b in s.iter() {
       if *b == 92u8 || *b == 34u8 {
@@ -585,7 +585,7 @@ fn form_escape(s : &Vec<u8>, backslash : bool) -> Vec<u8> {
 /// "Content-Type: ..."`), a field is an `attachment`. `backslash` is for `--form-escape`.
 pub fn multipart_body(parts : &Vec<FormPart>, boundary : &Vec<u8>, form_data : bool,
 backslash : bool) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   for part in parts.iter() {
     push_lit(&mut out, "--");
     append(&mut out, boundary);
@@ -662,7 +662,7 @@ backslash : bool) -> Vec<u8> {
 
 /// The encoder of libcurl that `name` names, in any case, or empty for none it knows.
 pub fn encoder_name(name : &Vec<u8>) -> Vec<u8> {
-  let mut known = Vec<Vec<u8>>::new();
+  let mut known = Vec<Vec<u8>>::with_capacity(0);
   known.push(lit("binary"));
   known.push(lit("8bit"));
   known.push(lit("7bit"));
@@ -673,13 +673,13 @@ pub fn encoder_name(name : &Vec<u8>) -> Vec<u8> {
       return clone_bytes(k);
     }
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// The encoder of a field, or empty for none.
 fn encoder_of(part : &FormPart) -> Vec<u8> {
   if !part.has_encoder {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   return encoder_name(&part.encoder);
 }
@@ -732,7 +732,7 @@ pub fn has_unknown_size(parts : &Vec<FormPart>) -> bool {
 /// Base64 in lines of 76 characters, with CRLF between them (libcurl's `encoder_base64_read`).
 fn base64_lines(data : &Vec<u8>) -> Vec<u8> {
   let text = base64(data);
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < text.len() {
     if i > 0 && i % 76 == 0 {
@@ -760,12 +760,12 @@ fn qp_eol_at(data : &Vec<u8>, at : i32) -> bool {
 /// and `=`.
 fn quoted_printable(data : &Vec<u8>) -> Vec<u8> {
   let hex = lit("0123456789ABCDEF");
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut pos = 0;
   let mut i = 0;
   while i < data.len() {
     let c = data.get(i);
-    let mut piece = Vec<u8>::new();
+    let mut piece = Vec<u8>::with_capacity(0);
     let mut consumed = 1;
     let mut escape = false;
     if c == 32u8 || c == 9u8 {
@@ -812,7 +812,7 @@ fn quoted_printable(data : &Vec<u8>) -> Vec<u8> {
 /// gives at least 22 bytes.
 pub fn make_boundary(random : &Vec<u8>) -> Vec<u8> {
   let alnum = lit("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < 24 {
     out.push(45u8);

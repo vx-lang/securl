@@ -23,7 +23,7 @@ fn is_alpha(b : u8) -> bool {
 }
 
 fn lower3(s : &Vec<u8>, at : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < 3 {
     out.push(ascii_lower(s.get(at + i)));
@@ -81,7 +81,7 @@ fn check_month(s : &Vec<u8>, at : i32, len : i32) -> i64 {
 // The time zones that libcurl knows, as offsets in minutes west of GMT. DST is -60.
 fn zone_minutes(name : &Vec<u8>) -> i64 {
   let names = lit("ADT AST BST CAT CCT CDT CET CST EDT EET EST FST FWT GMT GST HDT HST JST MDT MET MST NZT PDT PST UTC WAT WET YDT YST AHSTCESTEADTEASTIDLEIDLWMESTMESZMEWTNZDTNZSTWADTWAST");
-  let mut offsets = Vec<i64>::new();
+  let mut offsets = Vec<i64>::with_capacity(0);
   // ADT AST BST CAT CCT CDT CET CST EDT EET
   offsets.push(180i64);
   offsets.push(240i64);
@@ -338,7 +338,7 @@ fn byte_before(s : &Vec<u8>, at : i32) -> u8 {
 
 /// Seconds since 1970 of the date in `w`, in GMT before the time zone.
 fn time_to_epoch(w : &When) -> i64 {
-  let mut days_before = Vec<i64>::new();
+  let mut days_before = Vec<i64>::with_capacity(0);
   days_before.push(0i64);
   days_before.push(31i64);
   days_before.push(59i64);
@@ -476,7 +476,7 @@ fn push_clock(out : &mut Vec<u8>, secs : i64) -> void {
 /// `YYYYMMDD hh:mm:ss`.
 pub fn compact_date(t : i64) -> Vec<u8> {
   let c = civil_of(t);
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   push_i64(&mut out, c.year);
   push_two(&mut out, c.month);
   push_two(&mut out, c.day);
@@ -491,7 +491,7 @@ pub fn http_date(t : i64) -> Vec<u8> {
   let c = civil_of(t);
   let days = lit("SunMonTueWedThuFriSat");
   let months = lit("JanFebMarAprMayJunJulAugSepOctNovDec");
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   append_range(&mut out, &days, (c.wday * 3i64) as i32, (c.wday * 3i64 + 3i64) as i32);
   push_lit(&mut out, ", ");
   push_two(&mut out, c.day);
@@ -500,7 +500,7 @@ pub fn http_date(t : i64) -> Vec<u8> {
     ((c.month - 1i64) * 3i64 + 3i64) as i32);
   out.push(32u8);
   // curl's `%4d`.
-  let mut year = Vec<u8>::new();
+  let mut year = Vec<u8>::with_capacity(0);
   push_i64(&mut year, c.year);
   let mut width = year.len();
   while width < 4 {

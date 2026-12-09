@@ -58,14 +58,14 @@ struct AwsRequest {
 pub fn no_aws_request() -> AwsRequest {
   return AwsRequest {
     present : false,
-    params : Vec<u8>::new(),
-    hostname : Vec<u8>::new(),
-    host : Vec<u8>::new(),
-    method : Vec<u8>::new(),
-    target : Vec<u8>::new(),
-    headers : Vec<Vec<u8>>::new(),
+    params : Vec<u8>::with_capacity(0),
+    hostname : Vec<u8>::with_capacity(0),
+    host : Vec<u8>::with_capacity(0),
+    method : Vec<u8>::with_capacity(0),
+    target : Vec<u8>::with_capacity(0),
+    headers : Vec<Vec<u8>>::with_capacity(0),
     has_postfields : false,
-    postfields : Vec<u8>::new(),
+    postfields : Vec<u8>::with_capacity(0),
     empty_method : true,
     post_payload : false,
     upload_size : -1i64,
@@ -127,7 +127,7 @@ pub fn hmac_sha256(key : &Vec<u8>, message : &Vec<u8>) -> Vec<u8> {
 
 /// `bytes` in lowercase hexadecimal.
 fn lower_hex_of(bytes : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   for b in bytes.iter() {
     out.push(ascii_lower(hex_digit(*b / 16u8)));
     out.push(ascii_lower(hex_digit(*b % 16u8)));
@@ -174,8 +174,8 @@ fn parse_params(text : &Vec<u8>, hostname : &Vec<u8>, notes : &mut Vec<Vec<u8>>)
   }
   let provider0 = range_of(&line, 0, e0);
   let mut provider1 = clone_bytes(&provider0);
-  let mut region = Vec<u8>::new();
-  let mut service = Vec<u8>::new();
+  let mut region = Vec<u8>::with_capacity(0);
+  let mut service = Vec<u8>::with_capacity(0);
   // An empty or a long part ends the value there.
   if byte_at(&line, e0, 58u8) {
     let e1 = word_end(&line, e0 + 1, 58u8);
@@ -328,7 +328,7 @@ canonical : &mut Vec<u8>, signed : &mut Vec<u8>, date_line : &mut Vec<u8>)
   }
   push_lit(&mut date_key, "-Date");
 
-  let mut head = Vec<Vec<u8>>::new();
+  let mut head = Vec<Vec<u8>>::with_capacity(0);
   if find_header(&r.headers, &lit("Host")) < 0 {
     head.push(lit_then("Host: ", &r.host));
   }
@@ -362,7 +362,7 @@ canonical : &mut Vec<u8>, signed : &mut Vec<u8>, date_line : &mut Vec<u8>)
       head.push(copy);
     }
   }
-  let mut trimmed = Vec<Vec<u8>>::new();
+  let mut trimmed = Vec<Vec<u8>>::with_capacity(0);
   for h in head.iter() {
     trimmed.push(trimmed_header(h));
   }
@@ -402,15 +402,15 @@ canonical : &mut Vec<u8>, signed : &mut Vec<u8>, date_line : &mut Vec<u8>)
     if end - start == 16 {
       stamp = range_of(&given, start, end);
     } else {
-      stamp = Vec<u8>::new();
+      stamp = Vec<u8>::with_capacity(0);
     }
   }
 
   // Sort by name, and keep the order of the headers of one name.
-  let mut sorted = Vec<Vec<u8>>::new();
+  let mut sorted = Vec<Vec<u8>>::with_capacity(0);
   for h in trimmed.iter() {
     let name = header_name(h);
-    let mut placed = Vec<Vec<u8>>::new();
+    let mut placed = Vec<Vec<u8>>::with_capacity(0);
     let mut done = false;
     for o in sorted.iter() {
       if !done && compare_bytes(&name, &header_name(o)) < 0 {
@@ -425,7 +425,7 @@ canonical : &mut Vec<u8>, signed : &mut Vec<u8>, date_line : &mut Vec<u8>)
     sorted = placed;
   }
   // Headers of one name become one, with their values in order, after commas.
-  let mut merged = Vec<Vec<u8>>::new();
+  let mut merged = Vec<Vec<u8>>::with_capacity(0);
   for h in sorted.iter() {
     let n = merged.len();
     if n > 0 && same_bytes(&header_name(merged.get_ref(n - 1)), &header_name(h)) {
@@ -468,7 +468,7 @@ fn push_escaped(out : &mut Vec<u8>, b : u8) -> void {
 /// The canonical path: `path` with each byte but `/` and the unreserved ones as `%XX`, a `%XX`
 /// too unless `double_encode` is false, and `/` when it is empty (libcurl's `canon_path`).
 pub fn canonical_path(path : &Vec<u8>, double_encode : bool) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < path.len() {
     let b = path.get(i);
@@ -494,7 +494,7 @@ pub fn canonical_path(path : &Vec<u8>, double_encode : bool) -> Vec<u8> {
 /// A key or a value of the query, decoded and encoded again, with `+` as a space and `%2B` as a
 /// plus (libcurl's `normalize_query`).
 fn normalize_query(s : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < s.len() {
     let mut b = s.get(i);
@@ -542,8 +542,8 @@ fn compare_query(ak : &Vec<u8>, av : &Vec<u8>, bk : &Vec<u8>, bv : &Vec<u8>) -> 
 /// The canonical query of `query` (the text after the `?`), or None when it has 128 parts or
 /// more (libcurl's `canon_query`).
 pub fn canonical_query(query : &Vec<u8>) -> Option<Vec<u8>> {
-  let mut keys = Vec<Vec<u8>>::new();
-  let mut values = Vec<Vec<u8>>::new();
+  let mut keys = Vec<Vec<u8>>::with_capacity(0);
+  let mut values = Vec<Vec<u8>>::with_capacity(0);
   let mut start = 0;
   while start <= query.len() {
     let mut end = find_byte(query, 38u8, start);
@@ -558,7 +558,7 @@ pub fn canonical_query(query : &Vec<u8>) -> Option<Vec<u8>> {
       let eq = find_byte(&part, 61u8, 0);
       if eq < 0 {
         keys.push(normalize_query(&part));
-        values.push(Vec<u8>::new());
+        values.push(Vec<u8>::with_capacity(0));
       } else {
         keys.push(normalize_query(&range_of(&part, 0, eq)));
         values.push(normalize_query(&rest_from(&part, eq + 1)));
@@ -567,10 +567,10 @@ pub fn canonical_query(query : &Vec<u8>) -> Option<Vec<u8>> {
     start = end + 1;
   }
   // Sort, and keep the order of parts that compare equal, as the merge sort of glibc's qsort.
-  let mut order = Vec<i32>::new();
+  let mut order = Vec<i32>::with_capacity(0);
   let mut k = 0;
   while k < keys.len() {
-    let mut placed = Vec<i32>::new();
+    let mut placed = Vec<i32>::with_capacity(0);
     let mut done = false;
     for o in order.iter() {
       if !done && compare_query(keys.get_ref(k), values.get_ref(k), keys.get_ref(*o),
@@ -586,7 +586,7 @@ pub fn canonical_query(query : &Vec<u8>) -> Option<Vec<u8>> {
     order = placed;
     k = k + 1;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut first = true;
   for o in order.iter() {
     if !first {
@@ -623,7 +623,7 @@ fn payload_hash(r : &AwsRequest, p : &AwsParams, content_sha : &mut Vec<u8>) -> 
     },
     Option<Vec<u8>>::None() => {}
   }
-  let mut body = Vec<u8>::new();
+  let mut body = Vec<u8>::with_capacity(0);
   if r.has_postfields {
     body = clone_bytes(&r.postfields);
   }
@@ -648,7 +648,7 @@ fn payload_hash(r : &AwsRequest, p : &AwsParams, content_sha : &mut Vec<u8>) -> 
 fn timestamp_of(t : i64) -> Vec<u8> {
   let c = compact_date(t);
   // `YYYYMMDD hh:mm:ss`.
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   for b in c.iter() {
     if *b == 32u8 {
       out.push(84u8);
@@ -664,22 +664,22 @@ fn timestamp_of(t : i64) -> Vec<u8> {
 /// The lines of `-v` go to `notes`, also when it fails.
 pub fn aws_plan(r : &AwsRequest, notes : &mut Vec<Vec<u8>>) -> Result<AwsPlan, Failure> {
   let p = parse_params(&r.params, &r.hostname, notes)?;
-  let mut content_sha = Vec<u8>::new();
+  let mut content_sha = Vec<u8>::with_capacity(0);
   let hash = payload_hash(r, &p, &mut content_sha);
-  let mut canonical_headers = Vec<u8>::new();
-  let mut signed = Vec<u8>::new();
-  let mut date_line = Vec<u8>::new();
+  let mut canonical_headers = Vec<u8>::with_capacity(0);
+  let mut signed = Vec<u8>::with_capacity(0);
+  let mut date_line = Vec<u8>::with_capacity(0);
   let stamp = make_headers(r, &p, &timestamp_of(r.now), &content_sha, &mut canonical_headers,
     &mut signed, &mut date_line)?;
   let q = find_byte(&r.target, 63u8, 0);
   let mut path = clone_bytes(&r.target);
-  let mut query = Vec<u8>::new();
+  let mut query = Vec<u8>::with_capacity(0);
   if q >= 0 {
     path = range_of(&r.target, 0, q);
     query = rest_from(&r.target, q + 1);
   }
   let canonical = canonical_query(&query);
-  let mut query_text = Vec<u8>::new();
+  let mut query_text = Vec<u8>::with_capacity(0);
   match canonical {
     Option<Vec<u8>>::Some(t) => {
       query_text = t;

@@ -82,7 +82,7 @@ fn socks_fail_lit(message : *const i8) -> Failure {
 
 /// Exactly `n` bytes from the proxy.
 fn read_exact(c : &mut Conn, n : i32) -> Result<Vec<u8>, Failure> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   while out.len() < n {
     let got = c.read_some((n - out.len()) as i64)?;
     if got.len() == 0 {
@@ -137,7 +137,7 @@ fn socks_target(host : &Vec<u8>, port : i32) -> Vec<u8> {
 
 /// The text of the IPv4 address of 4 bytes `a`.
 fn ipv4_text(a : &Vec<u8>) -> Vec<u8> {
-  let mut m = Vec<u8>::new();
+  let mut m = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < 4 {
     if i > 0 {
@@ -156,7 +156,7 @@ fn socks4_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
   }
   append(&mut start, &socks_target(&req.host, req.port));
   c.trc(TRC_SOCKS, &start);
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   out.push(4u8);
   out.push(1u8);
   push_port(&mut out, req.port);
@@ -252,7 +252,7 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
       "SOCKS5: the destination hostname is too long to be resolved remotely by the proxy."));
   }
   // The methods: no authentication, and the user name and password when there are some.
-  let mut hello = Vec<u8>::new();
+  let mut hello = Vec<u8>::with_capacity(0);
   hello.push(5u8);
   if may_send(&req.credential, &req.proxy) {
     hello.push(2u8);
@@ -283,7 +283,7 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
   if method == 2u8 {
     let _auth = socks5_login(c, req)?;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   out.push(5u8);
   out.push(1u8);
   out.push(0u8);
@@ -322,7 +322,7 @@ fn socks5_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
       return Result<i32, Failure>::Err(lookup_failure(req));
     }
     // libcurl takes an IPv6 address first.
-    let mut chosen_address = Vec<u8>::new();
+    let mut chosen_address = Vec<u8>::with_capacity(0);
     for a in req.addresses.iter() {
       if chosen_address.len() == 0 && a.len() == 16 {
         chosen_address = clone_bytes(a);

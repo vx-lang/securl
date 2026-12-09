@@ -49,7 +49,7 @@ pub fn no_bar() -> ProgressBar {
     tick : 150,
     pos : 0,
     step : 1,
-    sinus : Vec<i32>::new(),
+    sinus : Vec<i32>::with_capacity(0),
     dl_total : 0i64,
     dl_now : 0i64,
     ul_total : 0i64,
@@ -70,7 +70,7 @@ pub fn new_bar(columns : i32, initial : i64) -> ProgressBar {
 
 /// sin(i / 200 * 2 * 3.1415) * 500000 + 500000 for i from 1 to 200, as curl's table.
 fn sinus_table() -> Vec<i32> {
-  let mut t = Vec<u8>::new();
+  let mut t = Vec<u8>::with_capacity(0);
   push_lit(&mut t, "515704 531394 547052 562664 578214 593687 609068 624341 639491 654504 669364 684057 ");
   push_lit(&mut t, "698568 712883 726989 740870 754513 767906 781034 793885 806445 818704 830647 842265 ");
   push_lit(&mut t, "853545 864476 875047 885248 895069 904500 913532 922156 930363 938145 945495 952406 ");
@@ -87,7 +87,7 @@ fn sinus_table() -> Vec<i32> {
   push_lit(&mut t, "54462 61809 69589 77794 86415 95445 104873 114692 124891 135460 146389 157667 169282 ");
   push_lit(&mut t, "181224 193480 206039 218888 232015 245406 259048 272928 287032 301346 315856 330548 ");
   push_lit(&mut t, "345407 360419 375568 390841 406221 421693 437243 452854 468513 484202 499907 ");
-  let mut out = Vec<i32>::new();
+  let mut out = Vec<i32>::with_capacity(0);
   let mut n = 0;
   for b in t.iter() {
     if *b == 32u8 {
@@ -149,11 +149,11 @@ fn tenths_of(x : f64) -> i64 {
 
 /// The percent of `%5.1f`: one decimal, with spaces before it to 5 characters.
 fn percent_text(tenths : i64) -> Vec<u8> {
-  let mut digits = Vec<u8>::new();
+  let mut digits = Vec<u8>::with_capacity(0);
   push_i64(&mut digits, tenths / 10i64);
   digits.push(46u8);
   push_i64(&mut digits, tenths % 10i64);
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut pad = 5 - digits.len();
   while pad > 0 {
     out.push(32u8);
@@ -201,7 +201,7 @@ impl ProgressBar {
 
   /// What ends the bar after the transfer: a newline when it ever took the counts.
   pub fn finish(self : &mut ProgressBar) -> Vec<u8> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if self.shown && self.calls > 0 {
       out.push(10u8);
     }
@@ -212,7 +212,7 @@ impl ProgressBar {
   /// curl's `tool_progress_cb`: the bar for the counts now, at most 10 times a second except at
   /// 100%.
   fn update(self : &mut ProgressBar) -> Vec<u8> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if !self.shown {
       return out;
     }
@@ -280,7 +280,7 @@ impl ProgressBar {
 
   /// One picture of the flying `#`, as curl's `fly`, and the next place of the `-=O=-`.
   fn fly(self : &mut ProgressBar, moved : bool) -> Vec<u8> {
-    let mut buf = Vec<u8>::new();
+    let mut buf = Vec<u8>::with_capacity(0);
     buf.push(13u8);
     let mut i = 0;
     while i < self.width {
@@ -371,17 +371,17 @@ pub fn no_meter() -> ParallelMeter {
     ul_done : 0i64,
     dl_total_done : 0i64,
     ul_total_done : 0i64,
-    current : Vec<bool>::new(),
-    live : Vec<bool>::new(),
-    dl_now : Vec<i64>::new(),
-    dl_total : Vec<i64>::new(),
-    ul_now : Vec<i64>::new(),
-    ul_total : Vec<i64>::new(),
-    dl_retry : Vec<i64>::new(),
+    current : Vec<bool>::with_capacity(0),
+    live : Vec<bool>::with_capacity(0),
+    dl_now : Vec<i64>::with_capacity(0),
+    dl_total : Vec<i64>::with_capacity(0),
+    ul_now : Vec<i64>::with_capacity(0),
+    ul_total : Vec<i64>::with_capacity(0),
+    dl_retry : Vec<i64>::with_capacity(0),
     added : 0i64,
-    speed_dl : Vec<i64>::new(),
-    speed_ul : Vec<i64>::new(),
-    speed_ms : Vec<i64>::new(),
+    speed_dl : Vec<i64>::with_capacity(0),
+    speed_ul : Vec<i64>::with_capacity(0),
+    speed_ms : Vec<i64>::with_capacity(0),
     speed_index : 0,
     wrapped : false,
     waiting : Arc<AtomicI64>::new(AtomicI64::new(0))
@@ -433,13 +433,13 @@ fn max5(bytes : i64) -> Vec<u8> {
 
 /// `n` with spaces before it to `width` characters, as `%5d`.
 fn padded_number(n : i64, width : i32) -> Vec<u8> {
-  let mut digits = Vec<u8>::new();
+  let mut digits = Vec<u8>::with_capacity(0);
   push_i64(&mut digits, n);
   return padded_left(&digits, width);
 }
 
 fn padded_left(text : &Vec<u8>, width : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut pad = width - text.len();
   while pad > 0 {
     out.push(32u8);
@@ -459,7 +459,7 @@ fn padded_right(text : &Vec<u8>, width : i32) -> Vec<u8> {
 
 /// `n`, from 0 to 99, in two digits.
 fn two_digits(n : i64) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if n < 10i64 {
     out.push(48u8);
   }
@@ -470,7 +470,7 @@ fn two_digits(n : i64) -> Vec<u8> {
 /// A time of 8 characters, as curl's `timebuf`: `HH:MM:SS`, or days, months or years for a long
 /// time, and spaces for none.
 fn time_text(seconds : i64) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if seconds <= 0i64 {
     return padded_left(&out, 8);
   }
@@ -582,7 +582,7 @@ impl ParallelMeter {
   pub fn counts(self : &mut ParallelMeter, slot : i32, dl_total : i64, dl_now : i64,
   ul_total : i64, ul_now : i64) -> Vec<u8> {
     if slot >= self.live.len() || !self.live.get(slot) {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
     let retry = self.dl_retry.get(slot);
     let mut total = 0i64;
@@ -603,7 +603,7 @@ impl ParallelMeter {
   /// The line with the same counts, which curl draws each second while no bytes move.
   pub fn tick(self : &mut ParallelMeter) -> Vec<u8> {
     if self.live_count() + self.waiting_count() == 0i64 {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
     return self.line(false);
   }
@@ -656,7 +656,7 @@ impl ParallelMeter {
   /// curl's `progress_meter`: the head line the first time, and a line when `last` or when half
   /// a second went since the last one.
   fn line(self : &mut ParallelMeter, last : bool) -> Vec<u8> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if !self.shown {
       return out;
     }
@@ -806,8 +806,8 @@ struct SpeedRecords {
 pub fn new_speed_records() -> SpeedRecords {
   let mut r = SpeedRecords {
     count : 0,
-    bytes : Vec<i64>::new(),
-    us : Vec<i64>::new(),
+    bytes : Vec<i64>::with_capacity(0),
+    us : Vec<i64>::with_capacity(0),
     current : 0i64
   };
   let mut i = 0;
@@ -935,7 +935,7 @@ pub fn meter_size(bytes : i64) -> Vec<u8> {
     n = b / 1024i64;
   }
   let rest = b % 1024i64;
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if n <= 99i64 {
     out = padded_number(n, 2);
     out.push(46u8);
@@ -952,7 +952,7 @@ pub fn meter_size(bytes : i64) -> Vec<u8> {
 /// A time of 7 characters, as libcurl's `time2str`: `  MM:SS`, `H:MM:SS`, hours, days, months
 /// or years for a long time, and spaces for none.
 pub fn meter_time(seconds : i64) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if seconds <= 0i64 {
     return padded_left(&out, 7);
   }
@@ -1058,7 +1058,7 @@ impl ProgressMeter {
   /// The connection of the request is up: the first line, and the head before it once.
   pub fn connect_done(self : &mut ProgressMeter) -> Vec<u8> {
     if !self.shown {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
     self.connected = true;
     return self.update(false);
@@ -1097,9 +1097,9 @@ impl ProgressMeter {
   /// again follows it. A request that did not connect draws nothing.
   pub fn request_done(self : &mut ProgressMeter, complete : bool, follows : bool) -> Vec<u8> {
     if !self.shown || !self.connected {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if complete {
       // libcurl draws a line when the response is complete, and one more at the end of that
       // step unless it goes on to the next request.
@@ -1118,7 +1118,7 @@ impl ProgressMeter {
   /// libcurl's `progress_calc`, and the line when it is time for one.
   fn update(self : &mut ProgressMeter, done : bool) -> Vec<u8> {
     if !self.shown || !self.connected || !self.time_to_show(done) {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
     return self.line();
   }
@@ -1148,7 +1148,7 @@ impl ProgressMeter {
 
   /// libcurl's `progress_meter`: the head the first time, and the line of the counts now.
   fn line(self : &mut ProgressMeter) -> Vec<u8> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if !self.header {
       self.header = true;
       if self.resume_from != 0i64 {

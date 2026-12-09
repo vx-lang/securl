@@ -51,7 +51,7 @@ pub fn split_header(line : &Vec<u8>) -> CustomHeader {
   if semi >= 0 && semi == line.len() - 1 && (colon < 0 || colon > semi) {
     return CustomHeader {
       name : trim_blanks(&range_of(line, 0, semi)),
-      value : Vec<u8>::new(),
+      value : Vec<u8>::with_capacity(0),
       empty : true,
       remove : false,
       line : clone_bytes(line),
@@ -60,8 +60,8 @@ pub fn split_header(line : &Vec<u8>) -> CustomHeader {
   }
   if colon < 0 {
     return CustomHeader {
-      name : Vec<u8>::new(),
-      value : Vec<u8>::new(),
+      name : Vec<u8>::with_capacity(0),
+      value : Vec<u8>::with_capacity(0),
       empty : false,
       remove : false,
       line : clone_bytes(line),
@@ -422,7 +422,7 @@ pub fn build_request(u : &Url, info : &RequestInfo) -> Vec<u8> {
   if info.kind == REQ_POST || info.kind == REQ_PUT {
     if info.body_length >= 0i64 && !info.chunked
        && (info.probe || !has_custom(&info.headers, "Content-Length")) {
-      let mut n = Vec<u8>::new();
+      let mut n = Vec<u8>::with_capacity(0);
       push_i64(&mut n, info.body_length);
       add_line(&mut out, "Content-Length: ", &n);
     }
@@ -450,7 +450,7 @@ pub fn build_request(u : &Url, info : &RequestInfo) -> Vec<u8> {
 
   // The first custom Connection header with a value comes last, with the `TE` of curl after
   // its value, and the other custom Connection headers after it.
-  let mut connection = Vec<u8>::new();
+  let mut connection = Vec<u8>::with_capacity(0);
   let mut has_connection = false;
   for line in info.headers.iter() {
     let h = split_header(line);
@@ -587,28 +587,28 @@ struct ResponseHead {
 /// An empty response head, before the status line is read.
 pub fn empty_head() -> ResponseHead {
   return ResponseHead {
-    raw : Vec<u8>::new(),
+    raw : Vec<u8>::with_capacity(0),
     version : 11,
     status : 0,
     content_length : -1i64,
     has_transfer_encoding : false,
     chunked : false,
     has_location : false,
-    location : Vec<u8>::new(),
-    content_type : Vec<u8>::new(),
+    location : Vec<u8>::with_capacity(0),
+    content_type : Vec<u8>::with_capacity(0),
     close : false,
     proxy_keep_alive : false,
     proxy_close : false,
     length_overflow : false,
-    headers : Vec<Vec<u8>>::new(),
+    headers : Vec<Vec<u8>>::with_capacity(0),
     error_code : 0,
-    error : Vec<u8>::new(),
+    error : Vec<u8>::with_capacity(0),
     error_quiet : false,
-    error_notes : Vec<Vec<u8>>::new(),
-    field_note_at : Vec<i32>::new(),
-    field_notes : Vec<Vec<u8>>::new(),
+    error_notes : Vec<Vec<u8>>::with_capacity(0),
+    field_note_at : Vec<i32>::with_capacity(0),
+    field_notes : Vec<Vec<u8>>::with_capacity(0),
     tr_encoding : false,
-    transfer_codings : Vec<u8>::new(),
+    transfer_codings : Vec<u8>::with_capacity(0),
     transfer_count : 0,
     http09 : false
   };

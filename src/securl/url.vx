@@ -122,7 +122,7 @@ pub fn guess_scheme(host_start : &Vec<u8>) -> Vec<u8> {
 /// `text` with each `%XX` replaced by the byte it stands for. A `%` that two hexadecimal digits
 /// do not follow stays as it is.
 pub fn percent_decode(text : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < text.len() {
     let b = text.get(i);
@@ -158,7 +158,7 @@ fn dot_at(path : &Vec<u8>, i : i32, end : i32) -> i32 {
 /// a dot may also be written `%2e`.
 pub fn remove_dot_segments(path : &Vec<u8>) -> Vec<u8> {
   let n = path.len();
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   // A leading `./` or `../` goes, and a path of only `.` or `..` is empty.
   let lead = dot_at(path, 0, n);
@@ -243,7 +243,7 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   }
   let scheme_len = scheme_length(text);
   let mut i = 0;
-  let mut scheme = Vec<u8>::new();
+  let mut scheme = Vec<u8>::with_capacity(0);
   if scheme_len > 0 {
     scheme = to_lower(&range_of(text, 0, scheme_len));
     i = host_start(text, scheme_len);
@@ -278,9 +278,9 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   }
 
   let mut has_user = false;
-  let mut user = Vec<u8>::new();
+  let mut user = Vec<u8>::with_capacity(0);
   let mut has_password = false;
-  let mut password = Vec<u8>::new();
+  let mut password = Vec<u8>::with_capacity(0);
   let mut host_port = clone_bytes(&authority);
   // As libcurl's `parse_hostname_login`: the user and the password end at the first `@`.
   let at = find_byte(&authority, 64u8, 0);
@@ -306,10 +306,10 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     user = percent_decode(&raw_user);
   }
 
-  let mut host = Vec<u8>::new();
+  let mut host = Vec<u8>::with_capacity(0);
   let mut ipv6 = false;
-  let mut zone = Vec<u8>::new();
-  let mut port_text = Vec<u8>::new();
+  let mut zone = Vec<u8>::with_capacity(0);
+  let mut port_text = Vec<u8>::with_capacity(0);
   let mut has_port = false;
   if host_port.len() > 0 && host_port.get(0) == 91u8 {
     let close = find_byte(&host_port, 93u8, 0);
@@ -444,7 +444,7 @@ fn ipv4_normalize(host : &Vec<u8>) -> Option<Vec<u8>> {
   if host.len() == 0 || !is_digit(host.get(0)) {
     return Option<Vec<u8>>::None();
   }
-  let mut parts = Vec<u64>::new();
+  let mut parts = Vec<u64>::with_capacity(0);
   let mut at = 0;
   loop {
     let mut base = 10u64;
@@ -489,7 +489,7 @@ fn ipv4_normalize(host : &Vec<u8>) -> Option<Vec<u8>> {
       break;
     }
   }
-  let mut bytes = Vec<u64>::new();
+  let mut bytes = Vec<u64>::with_capacity(0);
   let n = parts.len();
   let last = parts.get(n - 1);
   // The last part fills the bytes that the others leave.
@@ -511,7 +511,7 @@ fn ipv4_normalize(host : &Vec<u8>) -> Option<Vec<u8>> {
       shift = shift - 8u64;
     }
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut k = 0;
   while k < 4 {
     if k > 0 {
@@ -580,7 +580,7 @@ fn bracket_host(inside : &Vec<u8>) -> Option<BracketHost> {
     || inside.get(len) == 46u8) {
     len = len + 1;
   }
-  let mut zone = Vec<u8>::new();
+  let mut zone = Vec<u8>::with_capacity(0);
   if len < inside.len() {
     if inside.get(len) != 37u8 {
       return Option<BracketHost>::None();
@@ -618,7 +618,7 @@ pub fn request_path(target : &Vec<u8>) -> Vec<u8> {
   if end < 0 {
     end = target.len();
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < end {
     let b = target.get(i);
@@ -829,7 +829,7 @@ pub fn remote_file_name(u : &Url) -> Vec<u8> {
 pub fn fragment_of(text : &Vec<u8>) -> Vec<u8> {
   let hash = find_byte(text, 35u8, 0);
   if hash < 0 {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   return rest_from(text, hash);
 }
@@ -859,7 +859,7 @@ pub fn url_part(text : &Vec<u8>, part : &Vec<u8>) -> Option<Vec<u8>> {
         if u.port == 0 && !u.port_given {
           return Option<Vec<u8>>::None();
         }
-        let mut p = Vec<u8>::new();
+        let mut p = Vec<u8>::with_capacity(0);
         push_i64(&mut p, u.port as i64);
         return Option<Vec<u8>>::Some(p);
       }

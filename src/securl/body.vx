@@ -51,7 +51,7 @@ fn part_bytes(part : &DataPart, content : &Vec<u8>, reads_file : bool) -> Vec<u8
         value = rest_from(t, name_end + 1);
       }
     }
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if name_end > 0 {
       append_range(&mut out, t, 0, name_end);
       out.push(61u8);
@@ -64,7 +64,7 @@ fn part_bytes(part : &DataPart, content : &Vec<u8>, reads_file : bool) -> Vec<u8
   }
   if part.kind == DATA_ASCII {
     // `-d @file` drops the CR, LF and NUL bytes of the file.
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     for b in content.iter() {
       if *b != 13u8 && *b != 10u8 && *b != 0u8 {
         out.push(*b);
@@ -78,7 +78,7 @@ fn part_bytes(part : &DataPart, content : &Vec<u8>, reads_file : bool) -> Vec<u8
 /// The whole body. `contents` has one entry for each part: the bytes of the file that the part
 /// names, or an empty list.
 pub fn build_body(parts : &Vec<DataPart>, contents : &Vec<Vec<u8>>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < parts.len() {
     let part = parts.get_ref(i);

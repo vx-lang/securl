@@ -89,9 +89,9 @@ struct Inflate {
 
 fn empty_huffman() -> Huffman {
   return Huffman {
-    counts : Vec<i32>::new(),
-    symbols : Vec<i32>::new(),
-    fast : Vec<i32>::new()
+    counts : Vec<i32>::with_capacity(0),
+    symbols : Vec<i32>::with_capacity(0),
+    fast : Vec<i32>::with_capacity(0)
   };
 }
 
@@ -131,7 +131,7 @@ pub fn new_inflate(wrap : i32) -> Inflate {
   }
   return Inflate {
     wrap : wrap,
-    input : Vec<u8>::new(),
+    input : Vec<u8>::with_capacity(0),
     pos : 0,
     bit : 0,
     wstate : wstate,
@@ -140,7 +140,7 @@ pub fn new_inflate(wrap : i32) -> Inflate {
     lencode : empty_huffman(),
     distcode : empty_huffman(),
     stored_left : 0,
-    window : Vec<u8>::new(),
+    window : Vec<u8>::with_capacity(0),
     total : 0i64,
     crc : 4294967295u64,
     adler_a : 1u64,
@@ -149,7 +149,7 @@ pub fn new_inflate(wrap : i32) -> Inflate {
     can_fall_back : wrap == WRAP_ZLIB,
     trailer_left : 0,
     started : false,
-    error : Vec<u8>::new(),
+    error : Vec<u8>::with_capacity(0),
     error_code : 0
   };
 }
@@ -158,7 +158,7 @@ pub fn new_inflate(wrap : i32) -> Inflate {
 pub fn idle_inflate() -> Inflate {
   return Inflate {
     wrap : WRAP_RAW,
-    input : Vec<u8>::new(),
+    input : Vec<u8>::with_capacity(0),
     pos : 0,
     bit : 0,
     wstate : W_DATA,
@@ -167,16 +167,16 @@ pub fn idle_inflate() -> Inflate {
     lencode : empty_huffman(),
     distcode : empty_huffman(),
     stored_left : 0,
-    window : Vec<u8>::new(),
+    window : Vec<u8>::with_capacity(0),
     total : 0i64,
     crc : 0u64,
     adler_a : 1u64,
     adler_b : 0u64,
-    crc_table : Vec<u64>::new(),
+    crc_table : Vec<u64>::with_capacity(0),
     can_fall_back : false,
     trailer_left : 0,
     started : false,
-    error : Vec<u8>::new(),
+    error : Vec<u8>::with_capacity(0),
     error_code : 0
   };
 }
@@ -245,7 +245,7 @@ fn code_length_order(i : i32) -> i32 {
 /// unused: 0 for a complete code, more for an incomplete one, and less for one with too many
 /// codes.
 fn build_huffman(lengths : &Vec<i32>, out : &mut Huffman) -> i32 {
-  let mut counts = Vec<i32>::new();
+  let mut counts = Vec<i32>::with_capacity(0);
   let mut i = 0;
   while i < 16 {
     counts.push(0);
@@ -254,7 +254,7 @@ fn build_huffman(lengths : &Vec<i32>, out : &mut Huffman) -> i32 {
   for l in lengths.iter() {
     counts.set(*l, counts.get(*l) + 1);
   }
-  let mut symbols = Vec<i32>::new();
+  let mut symbols = Vec<i32>::with_capacity(0);
   for _l in lengths.iter() {
     symbols.push(0);
   }
@@ -276,7 +276,7 @@ fn build_huffman(lengths : &Vec<i32>, out : &mut Huffman) -> i32 {
     len = len + 1;
   }
   // The first symbol of each length in `symbols`.
-  let mut offsets = Vec<i32>::new();
+  let mut offsets = Vec<i32>::with_capacity(0);
   offsets.push(0);
   offsets.push(0);
   len = 1;
@@ -301,7 +301,7 @@ fn build_huffman(lengths : &Vec<i32>, out : &mut Huffman) -> i32 {
 
 /// The fixed Huffman codes of block type 1.
 fn fixed_codes(lencode : &mut Huffman, distcode : &mut Huffman) -> void {
-  let mut lengths = Vec<i32>::new();
+  let mut lengths = Vec<i32>::with_capacity(0);
   let mut symbol = 0;
   while symbol < 288 {
     if symbol < 144 {
@@ -320,7 +320,7 @@ fn fixed_codes(lencode : &mut Huffman, distcode : &mut Huffman) -> void {
     symbol = symbol + 1;
   }
   let _l = build_huffman(&lengths, lencode);
-  let mut dist = Vec<i32>::new();
+  let mut dist = Vec<i32>::with_capacity(0);
   symbol = 0;
   while symbol < 30 {
     dist.push(5);
@@ -525,7 +525,7 @@ impl Inflate {
     if nlen > 286 || ndist > 30 {
       return self.fail("too many length or distance symbols");
     }
-    let mut code_lengths = Vec<i32>::new();
+    let mut code_lengths = Vec<i32>::with_capacity(0);
     let mut i = 0;
     while i < 19 {
       code_lengths.push(0);
@@ -546,7 +546,7 @@ impl Inflate {
     }
     self.lencode = lencode;
     // The code lengths of the literal/length and distance codes, which the code above codes.
-    let mut lengths = Vec<i32>::new();
+    let mut lengths = Vec<i32>::with_capacity(0);
     while lengths.len() < nlen + ndist {
       let symbol = self.decode(0);
       if symbol == NEED_MORE {
@@ -597,13 +597,13 @@ impl Inflate {
     if lengths.get(256) == 0 {
       return self.fail("invalid code -- missing end-of-block");
     }
-    let mut lit_lengths = Vec<i32>::new();
+    let mut lit_lengths = Vec<i32>::with_capacity(0);
     i = 0;
     while i < nlen {
       lit_lengths.push(lengths.get(i));
       i = i + 1;
     }
-    let mut dist_lengths = Vec<i32>::new();
+    let mut dist_lengths = Vec<i32>::with_capacity(0);
     while i < nlen + ndist {
       dist_lengths.push(lengths.get(i));
       i = i + 1;
@@ -965,7 +965,7 @@ impl Inflate {
   /// Decode `piece`, the next bytes of the body. Gives the decoded bytes, or FAILED with the
   /// text in `error` and the exit code in `error_code`.
   pub fn feed(self : &mut Inflate, piece : &Vec<u8>) -> Result<Vec<u8>, i32> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if piece.len() == 0 {
       return Result<Vec<u8>, i32>::Ok(out);
     }
@@ -989,7 +989,7 @@ impl Inflate {
           // four bytes after it.
           self.wrap = WRAP_RAW;
           self.trailer_left = 4;
-          self.error = Vec<u8>::new();
+          self.error = Vec<u8>::with_capacity(0);
           self.error_code = 0;
           self.wstate = W_DATA;
           continue;

@@ -76,7 +76,7 @@ pub fn push_varint(out : &mut Vec<u8>, v : i64) -> void {
     prefix = 64;
   }
   // The bytes from the low end, then in network order with the prefix in the first.
-  let mut low = Vec<i32>::new();
+  let mut low = Vec<i32>::with_capacity(0);
   let mut rest = v;
   let mut i = 0;
   while i < size {
@@ -151,21 +151,21 @@ pub fn read_h3_frame(s : &Vec<u8>, pos : i32) -> H3Frame {
   if kind.next < 0 || len.next < 0 {
     return H3Frame {
       kind : 0i64,
-      payload : Vec<u8>::new(),
+      payload : Vec<u8>::with_capacity(0),
       next : -1
     };
   }
   if len.value > H3_MAX_FRAME {
     return H3Frame {
       kind : kind.value,
-      payload : Vec<u8>::new(),
+      payload : Vec<u8>::with_capacity(0),
       next : -2
     };
   }
   if ((s.len() - len.next) as i64) < len.value {
     return H3Frame {
       kind : kind.value,
-      payload : Vec<u8>::new(),
+      payload : Vec<u8>::with_capacity(0),
       next : -1
     };
   }
@@ -179,7 +179,7 @@ pub fn read_h3_frame(s : &Vec<u8>, pos : i32) -> H3Frame {
 
 /// The frame of type `kind` with `payload`.
 pub fn h3_frame(kind : i64, payload : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   push_varint(&mut out, kind);
   push_varint(&mut out, payload.len() as i64);
   append(&mut out, payload);
@@ -189,12 +189,12 @@ pub fn h3_frame(kind : i64, payload : &Vec<u8>) -> Vec<u8> {
 /// The first bytes of the control stream of the client: its type and its SETTINGS, with no
 /// dynamic table for QPACK and no blocked streams.
 pub fn h3_control_start() -> Vec<u8> {
-  let mut settings = Vec<u8>::new();
+  let mut settings = Vec<u8>::with_capacity(0);
   push_varint(&mut settings, H3_QPACK_MAX_TABLE_CAPACITY);
   push_varint(&mut settings, 0i64);
   push_varint(&mut settings, H3_QPACK_BLOCKED_STREAMS);
   push_varint(&mut settings, 0i64);
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   push_varint(&mut out, H3_CONTROL_STREAM);
   append(&mut out, &h3_frame(H3_SETTINGS, &settings));
   return out;
@@ -204,7 +204,7 @@ pub fn h3_control_start() -> Vec<u8> {
 /// for a payload that ends inside a setting, a setting twice, or a setting of HTTP/2, which
 /// HTTP/3 reserves (RFC 9114, 7.2.4.1).
 pub fn read_h3_settings(payload : &Vec<u8>) -> Result<Vec<i64>, i64> {
-  let mut out = Vec<i64>::new();
+  let mut out = Vec<i64>::with_capacity(0);
   let mut pos = 0;
   while pos < payload.len() {
     let id = read_varint(payload, pos);
@@ -278,7 +278,7 @@ pub fn h3_error_name(code : i64) -> Vec<u8> {
 /// `n` in lower-case hex, with no leading zeros.
 fn lower_hex(n : i64) -> Vec<u8> {
   let digits = lit("0123456789abcdef");
-  let mut rev = Vec<u8>::new();
+  let mut rev = Vec<u8>::with_capacity(0);
   let mut v = n;
   if v == 0i64 {
     rev.push(48u8);
@@ -287,7 +287,7 @@ fn lower_hex(n : i64) -> Vec<u8> {
     rev.push(digits.get((v % 16i64) as i32));
     v = v / 16i64;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut i = rev.len() - 1;
   while i >= 0 {
     out.push(rev.get(i));
@@ -376,15 +376,15 @@ fn h3_with(qpack : Qpack) -> H3 {
     request : -1,
     stream_id : 0i64,
     next_stream_id : 0i64,
-    control_in : Vec<u8>::new(),
-    request_in : Vec<u8>::new(),
+    control_in : Vec<u8>::with_capacity(0),
+    request_in : Vec<u8>::with_capacity(0),
     request_at : 0,
     data_left : 0i64,
-    new_streams : Vec<i32>::new(),
-    new_types : Vec<i64>::new(),
-    new_left : Vec<i32>::new(),
-    dropped : Vec<i32>::new(),
-    critical : Vec<bool>::new(),
+    new_streams : Vec<i32>::with_capacity(0),
+    new_types : Vec<i64>::with_capacity(0),
+    new_left : Vec<i32>::with_capacity(0),
+    dropped : Vec<i32>::with_capacity(0),
+    critical : Vec<bool>::with_capacity(0),
     settings_seen : false,
     goaway : false,
     dead : false,
@@ -394,7 +394,7 @@ fn h3_with(qpack : Qpack) -> H3 {
     sent_end : false,
     head_done : false,
     body_bytes : 0i64,
-    trailers : Vec<u8>::new(),
+    trailers : Vec<u8>::with_capacity(0),
     body_sent : 0i64
   };
 }
@@ -673,7 +673,7 @@ fn h3_event(kind : i32, bytes : Vec<u8>) -> Result<H3Event, Failure> {
 /// The next event of the request stream from what came, with no wait.
 fn request_event(h : &mut H3, c : &mut Conn) -> Result<H3Event, Failure> {
   if h.reset {
-    return h3_event(H3_EV_RESET, Vec<u8>::new());
+    return h3_event(H3_EV_RESET, Vec<u8>::with_capacity(0));
   }
   loop {
     let avail = h.request_in.len() - h.request_at;
@@ -730,12 +730,12 @@ fn request_event(h : &mut H3, c : &mut Conn) -> Result<H3Event, Failure> {
       // The stream ended inside a frame.
       return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_FRAME_ERROR));
     }
-    return h3_event(H3_EV_END, Vec<u8>::new());
+    return h3_event(H3_EV_END, Vec<u8>::with_capacity(0));
   }
   if h.request_in.len() - h.request_at >= H3_REQUEST_BUFFER {
     return Result<H3Event, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
   }
-  return h3_event(H3_EV_NONE, Vec<u8>::new());
+  return h3_event(H3_EV_NONE, Vec<u8>::with_capacity(0));
 }
 
 /// Mark the next `n` bytes of `request_in` as parsed. The buffer drops the parsed bytes when it
@@ -813,7 +813,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   h.request = s;
   h.stream_id = c.stream.quic_stream_id(s);
   h.next_stream_id = h.stream_id + 4i64;
-  h.request_in = Vec<u8>::new();
+  h.request_in = Vec<u8>::with_capacity(0);
   h.request_at = 0;
   h.data_left = 0i64;
   h.end_stream = false;
@@ -822,7 +822,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   h.sent_end = false;
   h.head_done = false;
   h.body_bytes = 0i64;
-  h.trailers = Vec<u8>::new();
+  h.trailers = Vec<u8>::with_capacity(0);
   h.body_sent = 0i64;
   let headers = h3_headers_frame(&h.qpack, &fields);
   let sends_data = has_body && body.len() > 0i64;
@@ -1027,7 +1027,7 @@ pub fn h3_next_data(h : &mut H3, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     }
     if ev.kind == H3_EV_END {
       h3_stream_done(h, c);
-      return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+      return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
     }
     let _w = pump_or_wait(h, c, -1)?;
   }

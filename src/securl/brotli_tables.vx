@@ -115,7 +115,7 @@ pub fn transform_suffix(i : i32) -> i32 {
 
 /// The prefix or suffix number `i`.
 pub fn transform_text(i : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if i == 1 {
     push_brotli_hex(&mut out, "0a");
   }

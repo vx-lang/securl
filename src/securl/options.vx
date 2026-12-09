@@ -440,13 +440,13 @@ const TIMECOND_LASTMOD : i32 = 3;
 /// A `Config` with curl's defaults.
 pub fn default_config() -> Config {
   return Config {
-    nodes : Vec<UrlNode>::new(),
+    nodes : Vec<UrlNode>::with_capacity(0),
     remote_name_all : false,
     globoff : false,
     has_method : false,
-    method : Vec<u8>::new(),
-    headers : Vec<Vec<u8>>::new(),
-    data : Vec<DataPart>::new(),
+    method : Vec<u8>::with_capacity(0),
+    headers : Vec<Vec<u8>>::with_capacity(0),
+    data : Vec<DataPart>::with_capacity(0),
     get_data : false,
     head : false,
     include : false,
@@ -459,30 +459,30 @@ pub fn default_config() -> Config {
     fail : false,
     fail_with_body : false,
     has_user : false,
-    user : Vec<u8>::new(),
+    user : Vec<u8>::with_capacity(0),
     has_user_agent : false,
-    user_agent : Vec<u8>::new(),
+    user_agent : Vec<u8>::with_capacity(0),
     has_referer : false,
-    referer : Vec<u8>::new(),
+    referer : Vec<u8>::with_capacity(0),
     auto_referer : false,
     has_cookie : false,
-    cookie : Vec<u8>::new(),
+    cookie : Vec<u8>::with_capacity(0),
     has_write_out : false,
-    write_out : Vec<u8>::new(),
+    write_out : Vec<u8>::with_capacity(0),
     has_dump_header : false,
-    dump_header : Vec<u8>::new(),
+    dump_header : Vec<u8>::with_capacity(0),
     http10 : false,
     has_upload : false,
     has_range : false,
-    range : Vec<u8>::new(),
-    resolve : Vec<Vec<u8>>::new(),
-    connect_to : Vec<Vec<u8>>::new(),
+    range : Vec<u8>::with_capacity(0),
+    resolve : Vec<Vec<u8>>::with_capacity(0),
+    connect_to : Vec<Vec<u8>>::with_capacity(0),
     has_unix_socket : false,
-    unix_socket : Vec<u8>::new(),
+    unix_socket : Vec<u8>::with_capacity(0),
     max_time_ms : 0i64,
     connect_timeout_ms : 0i64,
     has_trace : false,
-    trace : Vec<u8>::new(),
+    trace : Vec<u8>::with_capacity(0),
     trace_type : 0,
     path_as_is : false,
     raw : false,
@@ -490,25 +490,25 @@ pub fn default_config() -> Config {
     show_version : false,
     show_manual : false,
     has_proxy : false,
-    proxy : Vec<u8>::new(),
+    proxy : Vec<u8>::with_capacity(0),
     has_proxy_user : false,
-    proxy_user : Vec<u8>::new(),
-    noproxy : Vec<u8>::new(),
+    proxy_user : Vec<u8>::with_capacity(0),
+    noproxy : Vec<u8>::with_capacity(0),
     has_output_dir : false,
-    output_dir : Vec<u8>::new(),
+    output_dir : Vec<u8>::with_capacity(0),
     insecure : false,
-    cacert : Vec<u8>::new(),
-    capath : Vec<u8>::new(),
+    cacert : Vec<u8>::with_capacity(0),
+    capath : Vec<u8>::with_capacity(0),
     proxy_insecure : false,
-    proxy_cacert : Vec<u8>::new(),
-    proxy_capath : Vec<u8>::new(),
+    proxy_cacert : Vec<u8>::with_capacity(0),
+    proxy_capath : Vec<u8>::with_capacity(0),
     auth_type : 0,
     proxy_auth_type : 0,
-    forms : Vec<FormArg>::new(),
+    forms : Vec<FormArg>::with_capacity(0),
     form_escape : false,
-    cookie_files : Vec<Vec<u8>>::new(),
+    cookie_files : Vec<Vec<u8>>::with_capacity(0),
     has_cookie_jar : false,
-    cookie_jar : Vec<u8>::new(),
+    cookie_jar : Vec<u8>::with_capacity(0),
     junk_session_cookies : false,
     no_h2 : false,
     h2_prior_knowledge : false,
@@ -526,10 +526,10 @@ pub fn default_config() -> Config {
     trace_ids : false,
     trace_time : false,
     trace_parts : 0i64,
-    ciphers : Vec<u8>::new(),
-    tls13_ciphers : Vec<u8>::new(),
-    curves : Vec<u8>::new(),
-    sigalgs : Vec<u8>::new(),
+    ciphers : Vec<u8>::with_capacity(0),
+    tls13_ciphers : Vec<u8>::with_capacity(0),
+    curves : Vec<u8>::with_capacity(0),
+    sigalgs : Vec<u8>::with_capacity(0),
     no_alpn : false,
     no_sessionid : false,
     compressed : false,
@@ -538,12 +538,12 @@ pub fn default_config() -> Config {
     proxy_set : false,
     proxy_kind : PROXY_HTTP,
     has_noproxy : false,
-    cert : Vec<u8>::new(),
-    cert_type : Vec<u8>::new(),
-    key : Vec<u8>::new(),
-    key_type : Vec<u8>::new(),
+    cert : Vec<u8>::with_capacity(0),
+    cert_type : Vec<u8>::with_capacity(0),
+    key : Vec<u8>::with_capacity(0),
+    key_type : Vec<u8>::with_capacity(0),
     has_pass : false,
-    pass : Vec<u8>::new(),
+    pass : Vec<u8>::with_capacity(0),
     has_hsts : false,
     suppress_connect_headers : false,
     remove_on_error : false,
@@ -559,37 +559,37 @@ pub fn default_config() -> Config {
     resume_from : 0i64,
     resume_current : false,
     remote_header_name : false,
-    hsts : Vec<u8>::new(),
-    proxy_env : Vec<EnvVar>::new(),
+    hsts : Vec<u8>::with_capacity(0),
+    proxy_env : Vec<EnvVar>::with_capacity(0),
     timecond : TIMECOND_NONE,
     condtime : 0i64,
     has_time_cond_file : false,
-    time_cond_file : Vec<u8>::new(),
+    time_cond_file : Vec<u8>::with_capacity(0),
     has_etag_save : false,
-    etag_save : Vec<u8>::new(),
+    etag_save : Vec<u8>::with_capacity(0),
     has_etag_compare : false,
-    etag_compare : Vec<u8>::new(),
+    etag_compare : Vec<u8>::with_capacity(0),
     num_urls : 0,
     use_netrc : false,
     netrc_optional : false,
     has_netrc_file : false,
-    netrc_file : Vec<u8>::new(),
+    netrc_file : Vec<u8>::with_capacity(0),
     netrc : no_netrc(),
     follow_obeycode : false,
     post301 : false,
     post302 : false,
     post303 : false,
     has_request_target : false,
-    request_target : Vec<u8>::new(),
-    queries : Vec<DataPart>::new(),
+    request_target : Vec<u8>::with_capacity(0),
+    queries : Vec<DataPart>::with_capacity(0),
     fail_early : false,
     rate_ms : 0i64,
     disallow_username : false,
     has_bearer : false,
-    bearer : Vec<u8>::new(),
+    bearer : Vec<u8>::with_capacity(0),
     has_aws_sigv4 : false,
-    aws_sigv4 : Vec<u8>::new(),
-    proxy_headers : Vec<Vec<u8>>::new(),
+    aws_sigv4 : Vec<u8>::with_capacity(0),
+    proxy_headers : Vec<Vec<u8>>::with_capacity(0),
     proxy10 : false,
     http09 : false,
     ip_version : 0,
@@ -602,7 +602,7 @@ pub fn default_config() -> Config {
     has_proto_redir : false,
     redir_protocols : PROTO_ALL,
     has_proto_default : false,
-    proto_default : Vec<u8>::new(),
+    proto_default : Vec<u8>::with_capacity(0),
     http_version : 0,
     expect100_given : false,
     no_progress_meter : false,
@@ -614,46 +614,46 @@ pub fn default_config() -> Config {
     parallel_host : 0,
     parallel_immediate : false,
     has_libcurl : false,
-    libcurl : Vec<u8>::new(),
+    libcurl : Vec<u8>::with_capacity(0),
     tls_min : 0,
     tls_max : 0,
     proxy_tlsv1 : false,
     has_preproxy : false,
-    preproxy : Vec<u8>::new(),
+    preproxy : Vec<u8>::with_capacity(0),
     has_bind_interface : false,
-    bind_interface : Vec<u8>::new(),
+    bind_interface : Vec<u8>::with_capacity(0),
     local_port : 0,
     local_port_range : 1,
     haproxy_protocol : false,
     has_haproxy_clientip : false,
-    haproxy_clientip : Vec<u8>::new(),
+    haproxy_clientip : Vec<u8>::with_capacity(0),
     has_proxy_service_name : false,
-    proxy_service_name : Vec<u8>::new(),
+    proxy_service_name : Vec<u8>::with_capacity(0),
     has_service_name : false,
-    service_name : Vec<u8>::new(),
+    service_name : Vec<u8>::with_capacity(0),
     remote_time : false,
     create_dirs : false,
     has_crlfile : false,
-    crlfile : Vec<u8>::new(),
+    crlfile : Vec<u8>::with_capacity(0),
     has_proxy_crlfile : false,
-    proxy_crlfile : Vec<u8>::new(),
-    pinnedpubkey : Vec<u8>::new(),
-    proxy_pinnedpubkey : Vec<u8>::new(),
+    proxy_crlfile : Vec<u8>::with_capacity(0),
+    pinnedpubkey : Vec<u8>::with_capacity(0),
+    proxy_pinnedpubkey : Vec<u8>::with_capacity(0),
     cert_status : false,
-    doh_url : Vec<u8>::new(),
+    doh_url : Vec<u8>::with_capacity(0),
     doh_insecure : false,
     doh_cert_status : false,
     has_alt_svc : false,
-    alt_svc : Vec<u8>::new(),
-    proxy_cert : Vec<u8>::new(),
-    proxy_cert_type : Vec<u8>::new(),
+    alt_svc : Vec<u8>::with_capacity(0),
+    proxy_cert : Vec<u8>::with_capacity(0),
+    proxy_cert_type : Vec<u8>::with_capacity(0),
     has_proxy_key : false,
-    proxy_key : Vec<u8>::new(),
-    proxy_key_type : Vec<u8>::new(),
+    proxy_key : Vec<u8>::with_capacity(0),
+    proxy_key_type : Vec<u8>::with_capacity(0),
     has_proxy_pass : false,
-    proxy_pass : Vec<u8>::new(),
-    proxy_ciphers : Vec<u8>::new(),
-    proxy_tls13_ciphers : Vec<u8>::new()
+    proxy_pass : Vec<u8>::with_capacity(0),
+    proxy_ciphers : Vec<u8>::with_capacity(0),
+    proxy_tls13_ciphers : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1200,7 +1200,7 @@ fn hidden_option_name(id : i32) -> Vec<u8> {
   if id == OPT_PROXY_PASS {
     return lit("proxy-pass");
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// Whether the value of the option names a file, as curl's `ARG_FILE` options.
@@ -1231,7 +1231,7 @@ fn checked_file_name(id : i32) -> Vec<u8> {
   if id == OPT_PROXY_CRLFILE {
     return lit("proxy-crlfile");
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// Whether `--no-` may come before the option: curl's `ARG_BOOL` options. Those with a value,
@@ -1259,7 +1259,7 @@ pub fn protocol_bit(name : &Vec<u8>) -> i32 {
 /// The protocols of `bits`, as libcurl's `CURLOPT_PROTOCOLS_STR` names them: in alphabetic
 /// order, with commas.
 pub fn protocols_text(bits : i32) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if (bits & PROTO_HTTP) != 0 {
     push_lit(&mut out, "http");
   }
@@ -1312,7 +1312,7 @@ fn parse_protocols(value : &Vec<u8>, shown : &Vec<u8>, quiet : bool) -> Result<i
       let bit = protocol_bit(&word);
       if bit == 0 {
         // curl copies the word into a buffer of 32 bytes for its message.
-        let mut m = Vec<u8>::new();
+        let mut m = Vec<u8>::with_capacity(0);
         if !quiet {
           m = lit("unrecognized protocol '");
           if word.len() > 31 {
@@ -1352,7 +1352,7 @@ fn parse_protocols(value : &Vec<u8>, shown : &Vec<u8>, quiet : bool) -> Result<i
 pub fn seconds_to_ms(text : &Vec<u8>) -> Option<i64> {
   let dot = find_byte(text, 46u8, 0);
   let mut whole = clone_bytes(text);
-  let mut frac = Vec<u8>::new();
+  let mut frac = Vec<u8>::with_capacity(0);
   if dot >= 0 {
     whole = range_of(text, 0, dot);
     frac = rest_from(text, dot + 1);
@@ -1393,7 +1393,7 @@ fn done() -> Result<i32, Failure> {
 /// curl's error for an option that does not go with another one: its `errorf` line, which `-s`
 /// hides unless `-S` (`quiet`), and then "is badly used here".
 fn bad_use(quiet : bool, name : &Vec<u8>, why : *const i8) -> Failure {
-  let mut m = Vec<u8>::new();
+  let mut m = Vec<u8>::with_capacity(0);
   if !quiet {
     m = lit(why);
     push_lit(&mut m, "\ncurl: ");
@@ -1741,12 +1741,12 @@ struct CertParameter {
 /// backslash in the name, and a backslash before anything else stays. A value that starts with
 /// `pkcs11:` is a PKCS#11 URI and stays whole.
 pub fn split_cert_parameter(value : &Vec<u8>) -> CertParameter {
-  let mut name = Vec<u8>::new();
+  let mut name = Vec<u8>::with_capacity(0);
   if starts_lit_nocase(value, "pkcs11:") {
     return CertParameter {
       name : clone_bytes(value),
       has_password : false,
-      password : Vec<u8>::new()
+      password : Vec<u8>::with_capacity(0)
     };
   }
   let mut i = 0;
@@ -1781,7 +1781,7 @@ pub fn split_cert_parameter(value : &Vec<u8>) -> CertParameter {
   return CertParameter {
     name : name,
     has_password : false,
-    password : Vec<u8>::new()
+    password : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -2645,7 +2645,7 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
     if enable || cfg.remote_name_all {
       let at = out_slot(cfg);
       cfg.nodes[at].has_out = true;
-      cfg.nodes[at].out = Vec<u8>::new();
+      cfg.nodes[at].out = Vec<u8>::with_capacity(0);
       cfg.nodes[at].remote = enable;
       cfg.nodes[at].out_null = false;
     }
@@ -2753,13 +2753,13 @@ fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &
 fn new_node(remote : bool) -> UrlNode {
   return UrlNode {
     has_url : false,
-    url : Vec<u8>::new(),
+    url : Vec<u8>::with_capacity(0),
     has_out : false,
-    out : Vec<u8>::new(),
+    out : Vec<u8>::with_capacity(0),
     remote : remote,
     out_null : false,
     has_upload : false,
-    upload : Vec<u8>::new(),
+    upload : Vec<u8>::with_capacity(0),
     noglob : false,
     num : 0
   };
@@ -2822,7 +2822,7 @@ fn set_time_cond(cfg : &mut Config, value : &Vec<u8>) -> void {
     }
   }
   cfg.has_time_cond_file = false;
-  cfg.time_cond_file = Vec<u8>::new();
+  cfg.time_cond_file = Vec<u8>::with_capacity(0);
   match parse_date(&text) {
     Option<i64>::Some(t) => {
       cfg.condtime = t;
@@ -2958,13 +2958,13 @@ struct ArgParser {
 /// A parser with one group of the defaults of curl.
 pub fn new_arg_parser() -> ArgParser {
   return ArgParser {
-    groups : Vec<Config>::new(),
+    groups : Vec<Config>::with_capacity(0),
     current : default_config(),
     globals : Globals {
       silent : false,
       show_error : false,
       trace_type : 0,
-      trace : Vec<u8>::new(),
+      trace : Vec<u8>::with_capacity(0),
       verbosity : 0,
       fail_early : false,
       rate_ms : 0i64,
@@ -2976,7 +2976,7 @@ pub fn new_arg_parser() -> ArgParser {
       parallel_host : 0,
       parallel_immediate : false,
       has_libcurl : false,
-      libcurl : Vec<u8>::new(),
+      libcurl : Vec<u8>::with_capacity(0),
       trace_ids : false,
       trace_time : false,
       trace_set : false,
@@ -2986,8 +2986,8 @@ pub fn new_arg_parser() -> ArgParser {
     show_help : false,
     show_version : false,
     show_manual : false,
-    warnings : Vec<Vec<u8>>::new(),
-    variables : Vec<Variable>::new(),
+    warnings : Vec<Vec<u8>>::with_capacity(0),
+    variables : Vec<Variable>::with_capacity(0),
     opts_in_word : 0
   };
 }
@@ -3024,17 +3024,17 @@ fn no_step() -> Step {
     used_next : false,
     next_group : false,
     has_config : false,
-    config_file : Vec<u8>::new(),
+    config_file : Vec<u8>::with_capacity(0),
     has_stderr : false,
-    stderr_file : Vec<u8>::new(),
+    stderr_file : Vec<u8>::with_capacity(0),
     has_line_file : false,
-    line_file : Vec<u8>::new(),
+    line_file : Vec<u8>::with_capacity(0),
     line_kind : LINES_URLS,
     has_variable : false,
-    variable : Vec<u8>::new(),
+    variable : Vec<u8>::with_capacity(0),
     has_file_check : false,
-    check_file : Vec<u8>::new(),
-    check_name : Vec<u8>::new(),
+    check_file : Vec<u8>::with_capacity(0),
+    check_name : Vec<u8>::with_capacity(0),
     stop : false
   };
 }
@@ -3126,7 +3126,7 @@ impl ArgParser {
 
   /// The warnings so far, which the caller prints. It leaves none.
   pub fn take_warnings(self : &mut ArgParser) -> Vec<Vec<u8>> {
-    return replace(&mut self.warnings, Vec<Vec<u8>>::new());
+    return replace(&mut self.warnings, Vec<Vec<u8>>::with_capacity(0));
   }
 
   /// curl's warning for a value that starts with a Unicode character such as a curly quote,
@@ -3136,7 +3136,7 @@ impl ArgParser {
        || value.get(2) < 128u8 {
       return;
     }
-    let mut m = Vec<u8>::new();
+    let mut m = Vec<u8>::with_capacity(0);
     // curl's `ARG_CLEAR` options, whose value it does not show.
     let hidden = hidden_option_name(id);
     if hidden.len() > 0 {
@@ -3361,7 +3361,7 @@ impl ArgParser {
         name = rest_from(flag, 2);
       }
       let mut inline_value = false;
-      let mut given = Vec<u8>::new();
+      let mut given = Vec<u8>::with_capacity(0);
       let eq = find_byte(&name, 61u8, 0);
       if eq >= 0 {
         inline_value = true;
@@ -3393,7 +3393,7 @@ impl ArgParser {
       if expand && !takes_value(id) {
         return Result<Step, Failure>::Err(option_error(shown, "variable expansion failure"));
       }
-      let mut value = Vec<u8>::new();
+      let mut value = Vec<u8>::with_capacity(0);
       if takes_value(id) && inline_value {
         value = given;
       } else if takes_value(id) {
@@ -3404,7 +3404,7 @@ impl ArgParser {
         step.used_next = true;
       }
       if expand {
-        let mut expand_warnings = Vec<Vec<u8>>::new();
+        let mut expand_warnings = Vec<Vec<u8>>::with_capacity(0);
         let expanded = expand_variables(&value, &self.variables, &mut expand_warnings);
         for w in expand_warnings.iter() {
           self.warn(clone_bytes(w));
@@ -3420,7 +3420,7 @@ impl ArgParser {
           },
           Result<Option<Vec<u8>>, Vec<u8>>::Err(why) => {
             // curl's `errorf` line, which `-s` hides unless `-S` comes too.
-            let mut m = Vec<u8>::new();
+            let mut m = Vec<u8>::with_capacity(0);
             if self.errors_shown() {
               append(&mut m, &why);
               push_lit(&mut m, "\ncurl: ");
@@ -3449,7 +3449,7 @@ impl ArgParser {
         return Result<Step, Failure>::Err(option_error(&letter_shown, "is unknown"));
       }
       if takes_value(id) {
-        let mut value = Vec<u8>::new();
+        let mut value = Vec<u8>::with_capacity(0);
         if j + 1 < flag.len() {
           value = rest_from(flag, j + 1);
         } else {
@@ -3462,7 +3462,7 @@ impl ArgParser {
         let _applied = self.apply_option(id, &value, true, &letter_shown, &mut step)?;
         j = flag.len();
       } else {
-        let none = Vec<u8>::new();
+        let none = Vec<u8>::with_capacity(0);
         let _applied = self.apply_option(id, &none, true, &letter_shown, &mut step)?;
         j = j + 1;
       }
@@ -3526,7 +3526,7 @@ impl ArgParser {
           continue;
         }
         let has_next = i + 1 < args.len();
-        let mut next = Vec<u8>::new();
+        let mut next = Vec<u8>::with_capacity(0);
         if has_next {
           next = clone_bytes(args.get_ref(i + 1));
         }
@@ -3619,7 +3619,7 @@ impl ArgParser {
   pub fn finish(self : &mut ArgParser) -> Vec<Config> {
     let last = replace(&mut self.current, default_config());
     self.groups.push(last);
-    let mut groups = replace(&mut self.groups, Vec<Config>::new());
+    let mut groups = replace(&mut self.groups, Vec<Config>::with_capacity(0));
     // curl numbers the nodes in the order it makes them, across the groups.
     let mut num = 0;
     for g in groups.iter_mut() {
@@ -3659,18 +3659,18 @@ fn words_stop(at : i32, finished : bool) -> WordsStop {
   return WordsStop {
     at : at,
     has_config : false,
-    config_file : Vec<u8>::new(),
-    config_option : Vec<u8>::new(),
+    config_file : Vec<u8>::with_capacity(0),
+    config_option : Vec<u8>::with_capacity(0),
     has_stderr : false,
-    stderr_file : Vec<u8>::new(),
+    stderr_file : Vec<u8>::with_capacity(0),
     has_line_file : false,
-    line_file : Vec<u8>::new(),
+    line_file : Vec<u8>::with_capacity(0),
     line_kind : LINES_URLS,
     has_variable : false,
-    variable : Vec<u8>::new(),
+    variable : Vec<u8>::with_capacity(0),
     has_file_check : false,
-    check_file : Vec<u8>::new(),
-    check_name : Vec<u8>::new(),
+    check_file : Vec<u8>::with_capacity(0),
+    check_name : Vec<u8>::with_capacity(0),
     finished : finished
   };
 }
@@ -3727,7 +3727,7 @@ fn is_space(b : u8) -> bool {
 /// reads them: one option on a line, a `#` line is a comment, a name without a dash may have
 /// `=` or `:` before its value, and a value in double quotes takes backslash escapes.
 pub fn config_lines(text : &Vec<u8>, file : &Vec<u8>) -> Vec<ConfigLine> {
-  let mut out = Vec<ConfigLine>::new();
+  let mut out = Vec<ConfigLine>::with_capacity(0);
   let mut start = 0;
   let mut lineno = 0;
   while start < text.len() {
@@ -3759,9 +3759,9 @@ pub fn config_lines(text : &Vec<u8>, file : &Vec<u8>) -> Vec<ConfigLine> {
           || (!dashed && (line.get(i) == 61u8 || line.get(i) == 58u8))) {
       i = i + 1;
     }
-    let mut param = Vec<u8>::new();
+    let mut param = Vec<u8>::with_capacity(0);
     let mut has_param = false;
-    let mut warning = Vec<u8>::new();
+    let mut warning = Vec<u8>::with_capacity(0);
     if i < line.len() && line.get(i) == 34u8 {
       // A quoted value, up to the next quote that no backslash escapes.
       has_param = true;

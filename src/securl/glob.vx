@@ -102,8 +102,8 @@ fn new_pattern(kind : i32, index : i32) -> Pattern {
     kind : kind,
     index : index,
     has_name : false,
-    name : Vec<u8>::new(),
-    elements : Vec<Vec<u8>>::new(),
+    name : Vec<u8>::with_capacity(0),
+    elements : Vec<Vec<u8>>::with_capacity(0),
     min : 0i64,
     max : 0i64,
     step : 1i64,
@@ -157,8 +157,8 @@ struct NumberAt {
 pub fn no_glob() -> Glob {
   return Glob {
     literal : true,
-    patterns : Vec<Pattern>::new(),
-    current : Vec<i64>::new(),
+    patterns : Vec<Pattern>::with_capacity(0),
+    current : Vec<i64>::with_capacity(0),
     count : 1i64,
     started : false
   };
@@ -168,8 +168,8 @@ pub fn no_glob() -> Glob {
 pub fn parse_glob(text : &Vec<u8>) -> Result<Glob, GlobError> {
   let mut g = Glob {
     literal : false,
-    patterns : Vec<Pattern>::new(),
-    current : Vec<i64>::new(),
+    patterns : Vec<Pattern>::with_capacity(0),
+    current : Vec<i64>::with_capacity(0),
     count : 1i64,
     started : false
   };
@@ -182,7 +182,7 @@ pub fn parse_glob(text : &Vec<u8>) -> Result<Glob, GlobError> {
   // The column for messages, from 1, as curl counts it.
   let mut pos = 1;
   let mut globs = 0;
-  let mut buf = Vec<u8>::new();
+  let mut buf = Vec<u8>::with_capacity(0);
   while at < text.len() {
     // Text, up to the next set or range.
     let mut more = true;
@@ -222,7 +222,7 @@ pub fn parse_glob(text : &Vec<u8>) -> Result<Glob, GlobError> {
     }
     if buf.len() > 0 {
       let mut p = new_pattern(GLOB_FIXED, -1);
-      p.elements.push(replace(&mut buf, Vec<u8>::new()));
+      p.elements.push(replace(&mut buf, Vec<u8>::with_capacity(0)));
       let _added = add_pattern(&mut g, p, pos)?;
     } else {
       if at >= text.len() {
@@ -234,7 +234,7 @@ pub fn parse_glob(text : &Vec<u8>) -> Result<Glob, GlobError> {
       let start = at;
       // `<name>` right after the brace names the glob.
       let mut has_name = false;
-      let mut name = Vec<u8>::new();
+      let mut name = Vec<u8>::with_capacity(0);
       if at < text.len() && text.get(at) == 60u8 {
         let close = find_byte(text, 62u8, at + 1);
         if close > at + 1 && close - at - 1 <= MAX_GLOB_NAME {
@@ -319,7 +319,7 @@ fn glob_set(text : &Vec<u8>, from : i32, pos : &mut i32, p : &mut Pattern, count
 -> Result<i32, GlobError> {
   p.kind = GLOB_SET;
   let mut at = from;
-  let mut buf = Vec<u8>::new();
+  let mut buf = Vec<u8>::with_capacity(0);
   loop {
     if at >= text.len() {
       return Result<i32, GlobError>::Err(glob_error(URL_MALFORMAT, "unmatched brace", *pos));
@@ -351,7 +351,7 @@ fn glob_set(text : &Vec<u8>, from : i32, pos : &mut i32, p : &mut Pattern, count
       if p.elements.len() >= MAX_GLOB_SET {
         return Result<i32, GlobError>::Err(glob_error(URL_MALFORMAT, "range overflow", 0));
       }
-      p.elements.push(replace(&mut buf, Vec<u8>::new()));
+      p.elements.push(replace(&mut buf, Vec<u8>::with_capacity(0)));
       at = at + 1;
       if done {
         return Result<i32, GlobError>::Ok(at);
@@ -551,7 +551,7 @@ impl Glob {
         return Option<Vec<u8>>::None();
       }
     }
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     let mut i = 0;
     while i < self.patterns.len() {
       append(&mut out, &self.value_of(i));
@@ -570,12 +570,12 @@ impl Glob {
     if p.kind == GLOB_SET {
       return clone_bytes(p.elements.get_ref(now as i32));
     }
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if p.kind == GLOB_ASCII {
       out.push(now as u8);
       return out;
     }
-    let mut digits = Vec<u8>::new();
+    let mut digits = Vec<u8>::with_capacity(0);
     push_i64(&mut digits, now);
     let mut n = digits.len();
     while n < p.pad {
@@ -605,7 +605,7 @@ impl Glob {
 /// glob is an error.
 pub fn glob_output(name : &Vec<u8>, url : &Glob, has_upload : bool, upload : &Glob)
 -> Result<Vec<u8>, GlobError> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut at = 0;
   while at < name.len() {
     let c = name.get(at);

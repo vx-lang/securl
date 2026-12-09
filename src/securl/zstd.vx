@@ -166,10 +166,10 @@ struct Zstd {
 fn empty_fse() -> FseTable {
   return FseTable {
     log : 0,
-    symbols : Vec<i32>::new(),
-    bits : Vec<i32>::new(),
-    base : Vec<i32>::new(),
-    seq : Vec<u64>::new(),
+    symbols : Vec<i32>::with_capacity(0),
+    bits : Vec<i32>::with_capacity(0),
+    base : Vec<i32>::with_capacity(0),
+    seq : Vec<u64>::with_capacity(0),
     ready : false
   };
 }
@@ -196,7 +196,7 @@ fn copy_fse(t : &FseTable) -> FseTable {
 fn empty_huf() -> HufTable {
   return HufTable {
     max_bits : 0,
-    dec : Vec<i32>::new(),
+    dec : Vec<i32>::with_capacity(0),
     ready : false
   };
 }
@@ -207,7 +207,7 @@ fn new_xxh() -> Xxh64 {
     v2 : P2,
     v3 : 0u64,
     v4 : 0u64 - P1,
-    buf : Vec<u8>::new(),
+    buf : Vec<u8>::with_capacity(0),
     total : 0u64
   };
 }
@@ -216,7 +216,7 @@ fn new_xxh() -> Xxh64 {
 /// decodes.
 pub fn idle_zstd() -> Zstd {
   return Zstd {
-    input : Vec<u8>::new(),
+    input : Vec<u8>::with_capacity(0),
     pos : 0,
     state : Z_MAGIC,
     skip_left : 0i64,
@@ -228,7 +228,7 @@ pub fn idle_zstd() -> Zstd {
     block_type : 0,
     block_size : 0,
     frame_out : 0i64,
-    hist : Vec<u8>::new(),
+    hist : Vec<u8>::with_capacity(0),
     rep0 : 1i64,
     rep1 : 4i64,
     rep2 : 8i64,
@@ -239,11 +239,11 @@ pub fn idle_zstd() -> Zstd {
     ll_default : empty_fse(),
     of_default : empty_fse(),
     ml_default : empty_fse(),
-    seqs : Vec<u64>::new(),
-    seq_tab : Vec<u64>::new(),
+    seqs : Vec<u64>::with_capacity(0),
+    seq_tab : Vec<u64>::with_capacity(0),
     hash : new_xxh(),
     started : false,
-    error : Vec<u8>::new(),
+    error : Vec<u8>::with_capacity(0),
     spare : Vec<u8>::with_capacity(0)
   };
 }
@@ -258,21 +258,21 @@ pub fn new_zstd() -> Zstd {
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1];
   let of = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1,
     -1, -1];
-  let mut freqs = Vec<i32>::new();
+  let mut freqs = Vec<i32>::with_capacity(0);
   let mut i = 0;
   while i < 36 {
     freqs.push(ll[i]);
     i = i + 1;
   }
   let _l = build_fse(&freqs, 6, &mut z.ll_default);
-  freqs = Vec<i32>::new();
+  freqs = Vec<i32>::with_capacity(0);
   i = 0;
   while i < 53 {
     freqs.push(ml[i]);
     i = i + 1;
   }
   let _m = build_fse(&freqs, 6, &mut z.ml_default);
-  freqs = Vec<i32>::new();
+  freqs = Vec<i32>::with_capacity(0);
   i = 0;
   while i < 29 {
     freqs.push(of[i]);
@@ -399,7 +399,7 @@ fn spread_fse(freqs : &Vec<i32>, log : i32, next : &mut Vec<i32>) -> Vec<i32> {
     if f == -1 {
       high = high - 1;
       if high < 0 {
-        return Vec<i32>::new();
+        return Vec<i32>::with_capacity(0);
       }
       symbols.set(high, s);
       next.push(1);
@@ -426,7 +426,7 @@ fn spread_fse(freqs : &Vec<i32>, log : i32, next : &mut Vec<i32>) -> Vec<i32> {
     s = s + 1;
   }
   if pos != 0 {
-    return Vec<i32>::new();
+    return Vec<i32>::with_capacity(0);
   }
   return symbols;
 }
@@ -463,11 +463,11 @@ fn build_fse(freqs : &Vec<i32>, log : i32, t : &mut FseTable) -> bool {
 /// The FSE table of one symbol, for the RLE mode.
 fn rle_fse(symbol : i32, t : &mut FseTable) -> void {
   t.log = 0;
-  t.symbols = Vec<i32>::new();
+  t.symbols = Vec<i32>::with_capacity(0);
   t.symbols.push(symbol);
-  t.bits = Vec<i32>::new();
+  t.bits = Vec<i32>::with_capacity(0);
   t.bits.push(0);
-  t.base = Vec<i32>::new();
+  t.base = Vec<i32>::with_capacity(0);
   t.base.push(0);
   t.ready = true;
 }
@@ -476,7 +476,7 @@ fn rle_fse(symbol : i32, t : &mut FseTable) -> void {
 /// `max_log` and at most `max_symbols` symbols. Gives its size in bytes, or -1 when it is bad.
 fn read_fse(src : &Vec<u8>, start : i32, end : i32, max_log : i32, max_symbols : i32,
 t : &mut FseTable) -> i32 {
-  let mut freqs = Vec<i32>::new();
+  let mut freqs = Vec<i32>::with_capacity(0);
   let mut log = 0;
   let used = read_fse_freqs(src, start, end, max_log, max_symbols, &mut freqs, &mut log);
   if used < 0 || !build_fse(&freqs, log, t) {
@@ -571,7 +571,7 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
     return false;
   }
   let last_weight = high_bit(left) + 1;
-  let mut lengths = Vec<i32>::new();
+  let mut lengths = Vec<i32>::with_capacity(0);
   for w in weights.iter() {
     if *w > 0 {
       lengths.push(max_bits + 1 - *w);
@@ -581,7 +581,7 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
   }
   lengths.push(max_bits + 1 - last_weight);
   // Each length has a range of the table: the longest codes first.
-  let mut rank_count = Vec<i32>::new();
+  let mut rank_count = Vec<i32>::with_capacity(0);
   let mut i = 0;
   while i <= max_bits + 1 {
     rank_count.push(0);
@@ -597,7 +597,7 @@ fn build_huf(weights : &Vec<i32>, h : &mut HufTable) -> bool {
     dec.push(0);
     i = i + 1;
   }
-  let mut rank_idx = Vec<i32>::new();
+  let mut rank_idx = Vec<i32>::with_capacity(0);
   i = 0;
   while i <= max_bits {
     rank_idx.push(0);
@@ -636,7 +636,7 @@ fn read_huf(src : &Vec<u8>, start : i32, end : i32, h : &mut HufTable) -> i32 {
     return -1;
   }
   let header = src.get(start) as i32;
-  let mut weights = Vec<i32>::new();
+  let mut weights = Vec<i32>::with_capacity(0);
   if header >= 128 {
     // The weights as they are, 4 bits each.
     let n = header - 127;
@@ -768,9 +768,9 @@ h : &mut HufTable, part : i32, last : i32, out : &mut Vec<u8>) -> bool {
     }
   }
   *out = zeroed_bytes(3 * part + last);
-  let mut dec = Vec<i32>::new();
+  let mut dec = Vec<i32>::with_capacity(0);
   swap(&mut dec, &mut h.dec);
-  let mut o = Vec<u8>::new();
+  let mut o = Vec<u8>::with_capacity(0);
   swap(&mut o, out);
   // The literals at `p` of each part. A round reads 4 literals of each stream, at most 4 * 11
   // bits, from the 8 bytes that end with its next bit, whose top `u` bits (below 8) were read
@@ -832,9 +832,9 @@ pos : i32, stop : i32) -> bool {
   // the output are in local variables, whose places and lengths the compiler then keeps in
   // registers, and the test of the size of `dec` lets it drop the check of each index.
   let mut bits = left;
-  let mut dec = Vec<i32>::new();
+  let mut dec = Vec<i32>::with_capacity(0);
   swap(&mut dec, &mut h.dec);
-  let mut o = Vec<u8>::new();
+  let mut o = Vec<u8>::with_capacity(0);
   swap(&mut o, out);
   if dec.len() >= HUF_TABLE {
     let mb = h.max_bits as i64;
@@ -936,7 +936,7 @@ max_log : i32, t : &mut FseTable, default : &FseTable) -> i32 {
     return 1;
   }
   if mode == MODE_FSE {
-    let mut freqs = Vec<i32>::new();
+    let mut freqs = Vec<i32>::with_capacity(0);
     let mut log = 0;
     let size = read_fse_freqs(src, at, end, max_log, max_code + 1, &mut freqs, &mut log);
     if size < 0 || !build_seq_fse(&freqs, log, kind, t) {
@@ -1133,7 +1133,7 @@ impl Xxh64 {
       }
       let full = clone_bytes(&self.buf);
       self.stripe(&full, 0);
-      self.buf = Vec<u8>::new();
+      self.buf = Vec<u8>::with_capacity(0);
     }
     // The four lanes stay in local variables for the stripes, which the compiler keeps in
     // registers.
@@ -1225,7 +1225,7 @@ impl Zstd {
   /// Start a frame: no output yet, and the repeat offsets and tables of RFC 8878.
   fn start_frame(self : &mut Zstd) -> void {
     self.frame_out = 0i64;
-    self.hist = Vec<u8>::new();
+    self.hist = Vec<u8>::with_capacity(0);
     self.rep0 = 1i64;
     self.rep1 = 4i64;
     self.rep2 = 8i64;
@@ -1335,7 +1335,7 @@ impl Zstd {
     let b0 = block.get(from) as i32;
     let lit_type = b0 & 3;
     let size_format = (b0 >> 2) & 3;
-    let mut lits = Vec<u8>::new();
+    let mut lits = Vec<u8>::with_capacity(0);
     let mut p = 0;
     if lit_type == 0 || lit_type == 1 {
       let mut regen = 0;
@@ -1561,7 +1561,7 @@ impl Zstd {
   fn decode_seqs(self : &mut Zstd, block : &mut Vec<u8>, p : i32, end : i32, nb_seq : i32)
   -> bool {
     // The block too, so that its length and its bytes stay in registers.
-    let mut b = Vec<u8>::new();
+    let mut b = Vec<u8>::with_capacity(0);
     swap(&mut b, block);
     // The three tables in one, so that the loop keeps one address for them: the literal
     // lengths at 0, the match lengths at TABLE_SIZE and the offsets at 2 * TABLE_SIZE. The

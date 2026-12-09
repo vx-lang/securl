@@ -168,20 +168,20 @@ fn no_tls() -> TlsKey {
     verify : false,
     version_min : 0,
     version_max : 0,
-    ca_file : Vec<u8>::new(),
-    ca_dir : Vec<u8>::new(),
-    cert : Vec<u8>::new(),
-    cert_type : Vec<u8>::new(),
-    key : Vec<u8>::new(),
-    key_type : Vec<u8>::new(),
+    ca_file : Vec<u8>::with_capacity(0),
+    ca_dir : Vec<u8>::with_capacity(0),
+    cert : Vec<u8>::with_capacity(0),
+    cert_type : Vec<u8>::with_capacity(0),
+    key : Vec<u8>::with_capacity(0),
+    key_type : Vec<u8>::with_capacity(0),
     has_pass : false,
-    pass : Vec<u8>::new(),
-    ciphers : Vec<u8>::new(),
-    tls13_ciphers : Vec<u8>::new(),
-    curves : Vec<u8>::new(),
-    sigalgs : Vec<u8>::new(),
-    crl_file : Vec<u8>::new(),
-    pinned_key : Vec<u8>::new(),
+    pass : Vec<u8>::with_capacity(0),
+    ciphers : Vec<u8>::with_capacity(0),
+    tls13_ciphers : Vec<u8>::with_capacity(0),
+    curves : Vec<u8>::with_capacity(0),
+    sigalgs : Vec<u8>::with_capacity(0),
+    crl_file : Vec<u8>::with_capacity(0),
+    pinned_key : Vec<u8>::with_capacity(0),
     verify_status : false
   };
 }
@@ -190,13 +190,13 @@ fn no_tls() -> TlsKey {
 /// certificate with its key are only for the first origin of a transfer (`first_origin`), not
 /// for another one that a redirect goes to.
 fn server_tls_key(cfg : &Config, first_origin : bool) -> TlsKey {
-  let mut pinned = Vec<u8>::new();
-  let mut cert = Vec<u8>::new();
-  let mut cert_type = Vec<u8>::new();
-  let mut key = Vec<u8>::new();
-  let mut key_type = Vec<u8>::new();
+  let mut pinned = Vec<u8>::with_capacity(0);
+  let mut cert = Vec<u8>::with_capacity(0);
+  let mut cert_type = Vec<u8>::with_capacity(0);
+  let mut key = Vec<u8>::with_capacity(0);
+  let mut key_type = Vec<u8>::with_capacity(0);
   let mut has_pass = false;
-  let mut pass = Vec<u8>::new();
+  let mut pass = Vec<u8>::with_capacity(0);
   if first_origin {
     pinned = clone_bytes(&cfg.pinnedpubkey);
     cert = clone_bytes(&cfg.cert);
@@ -254,8 +254,8 @@ fn proxy_tls_key(cfg : &Config) -> TlsKey {
     pass : clone_bytes(&cfg.proxy_pass),
     ciphers : clone_bytes(&cfg.proxy_ciphers),
     tls13_ciphers : clone_bytes(&cfg.proxy_tls13_ciphers),
-    curves : Vec<u8>::new(),
-    sigalgs : Vec<u8>::new(),
+    curves : Vec<u8>::with_capacity(0),
+    sigalgs : Vec<u8>::with_capacity(0),
     crl_file : proxy_crl_file(cfg),
     pinned_key : clone_bytes(&cfg.proxy_pinnedpubkey),
     verify_status : false
@@ -345,13 +345,13 @@ struct SessionCache {
 
 fn new_session_cache() -> SessionCache {
   return SessionCache {
-    cached : Vec<CachedSession>::new()
+    cached : Vec<CachedSession>::with_capacity(0)
   };
 }
 
 /// Each of `all` for which `keep` holds, in the same order.
 fn kept_sessions(all : Vec<CachedSession>, keep : |&CachedSession| -> bool) -> Vec<CachedSession> {
-  let mut reversed = Vec<CachedSession>::new();
+  let mut reversed = Vec<CachedSession>::with_capacity(0);
   let mut rest = all;
   loop {
     match rest.pop() {
@@ -365,7 +365,7 @@ fn kept_sessions(all : Vec<CachedSession>, keep : |&CachedSession| -> bool) -> V
       }
     }
   }
-  let mut out = Vec<CachedSession>::new();
+  let mut out = Vec<CachedSession>::with_capacity(0);
   loop {
     match reversed.pop() {
       Option<CachedSession>::Some(c) => {
@@ -394,7 +394,7 @@ impl SessionCache {
       return Option<TlsSession>::None();
     }
     let mut taken = Option<TlsSession>::None();
-    let mut reversed = Vec<CachedSession>::new();
+    let mut reversed = Vec<CachedSession>::with_capacity(0);
     let mut k = self.cached.len() - 1;
     loop {
       match self.cached.pop() {
@@ -437,7 +437,7 @@ impl SessionCache {
       }
     }
     let tls13 = session.tls13;
-    let all = replace(&mut self.cached, Vec<CachedSession>::new());
+    let all = replace(&mut self.cached, Vec<CachedSession>::with_capacity(0));
     self.cached = kept_sessions(all, |c : &CachedSession| -> bool {
       return !same_peer(&c.peer, peer) || (tls13 && c.session.tls13);
     });
@@ -471,13 +471,13 @@ pub fn conn_key(cfg : &Config, u : &Url, proxy : &Proxy, tunnel : bool, via : &O
 first_origin : bool) -> ConnKey {
   let secure = eq_lit_nocase(&u.scheme, "https");
   let forwards = proxy.used && is_http_proxy(proxy.kind) && !tunnel;
-  let mut host = Vec<u8>::new();
+  let mut host = Vec<u8>::with_capacity(0);
   let mut port = 0;
   if !forwards {
     host = to_lower(&u.host);
     port = u.port;
   }
-  let mut via_text = Vec<u8>::new();
+  let mut via_text = Vec<u8>::with_capacity(0);
   match via {
     Option<Target>::Some(t) => {
       via_text = to_lower(&t.host);
@@ -494,11 +494,11 @@ first_origin : bool) -> ConnKey {
   if proxy.used && proxy.kind == PROXY_HTTPS {
     proxy_tls = proxy_tls_key(cfg);
   }
-  let mut unix_socket = Vec<u8>::new();
+  let mut unix_socket = Vec<u8>::with_capacity(0);
   if cfg.has_unix_socket {
     unix_socket = clone_bytes(&cfg.unix_socket);
   }
-  let mut proxy_host = Vec<u8>::new();
+  let mut proxy_host = Vec<u8>::with_capacity(0);
   let mut proxy_port = 0;
   let mut proxy_credential = no_credential(u);
   if proxy.used {
@@ -506,7 +506,7 @@ first_origin : bool) -> ConnKey {
     proxy_port = proxy.url.port;
     proxy_credential = clone_credential(&proxy.credential);
   }
-  let mut zones = Vec<u8>::new();
+  let mut zones = Vec<u8>::with_capacity(0);
   if !forwards {
     zones = zone_key(&u.zone);
   }
@@ -514,7 +514,7 @@ first_origin : bool) -> ConnKey {
     push_lit(&mut zones, " ");
     append(&mut zones, &zone_key(&proxy.url.zone));
   }
-  let mut pre = Vec<u8>::new();
+  let mut pre = Vec<u8>::with_capacity(0);
   let mut pre_credential = no_credential(u);
   if proxy.used && proxy.has_pre {
     push_u64(&mut pre, proxy.pre_kind as u64);
@@ -780,19 +780,19 @@ struct PoolState {
 
 fn new_pool_state() -> PoolState {
   return PoolState {
-    keys : Vec<ConnKey>::new(),
-    links : Vec<Link>::new(),
-    ages : Vec<i64>::new(),
+    keys : Vec<ConnKey>::with_capacity(0),
+    links : Vec<Link>::with_capacity(0),
+    ages : Vec<i64>::with_capacity(0),
     next_age : 0i64,
     next_id : 0,
     pruned : false,
     last_prune : Instant::now(),
     max_idle : MAX_IDLE,
     hub : Option<Sender<MuxCmd>>::None(),
-    shared : Vec<SharedConn>::new(),
-    opening : Vec<Opening>::new(),
-    no_share : Vec<ConnKey>::new(),
-    adopting : Vec<MuxConn>::new(),
+    shared : Vec<SharedConn>::with_capacity(0),
+    opening : Vec<Opening>::with_capacity(0),
+    no_share : Vec<ConnKey>::with_capacity(0),
+    adopting : Vec<MuxConn>::with_capacity(0),
     tickets : Arc<AtomicI64>::new(AtomicI64::new(0i64))
   };
 }
@@ -934,7 +934,7 @@ impl PoolState {
     }
     self.opening.push(Opening {
       key : clone_key(key),
-      waiters : Vec<Sender<Option<SharedSlot>>>::new()
+      waiters : Vec<Sender<Option<SharedSlot>>>::with_capacity(0)
     });
     let mut out = found(FOUND_NONE, shares);
     out.opens = true;
@@ -978,8 +978,8 @@ impl PoolState {
   /// The transfers that wait for the connection that a transfer opens for `key`, which no
   /// longer opens.
   fn opened_for(self : &mut PoolState, key : &ConnKey) -> Vec<Sender<Option<SharedSlot>>> {
-    let mut waiters = Vec<Sender<Option<SharedSlot>>>::new();
-    let mut kept = Vec<Opening>::new();
+    let mut waiters = Vec<Sender<Option<SharedSlot>>>::with_capacity(0);
+    let mut kept = Vec<Opening>::with_capacity(0);
     loop {
       match self.opening.pop() {
         Option<Opening>::Some(o) => {
@@ -1255,10 +1255,10 @@ impl Pool {
     let ends = hub.is_none();
     s.hub = hub;
     if ends {
-      s.shared = Vec<SharedConn>::new();
-      s.opening = Vec<Opening>::new();
-      s.no_share = Vec<ConnKey>::new();
-      s.adopting = Vec<MuxConn>::new();
+      s.shared = Vec<SharedConn>::with_capacity(0);
+      s.opening = Vec<Opening>::with_capacity(0);
+      s.no_share = Vec<ConnKey>::with_capacity(0);
+      s.adopting = Vec<MuxConn>::with_capacity(0);
     }
   }
 
@@ -1281,7 +1281,7 @@ impl Pool {
   /// it from now on. The transfers that wait for it get a stream on it. Gives the stream of
   /// the transfer on it, or none when the run shares no connections.
   pub fn adopt(self : &mut Pool, key : &ConnKey, c : Conn) -> Option<SharedSlot> {
-    let mut waiters = Vec<Sender<Option<SharedSlot>>>::new();
+    let mut waiters = Vec<Sender<Option<SharedSlot>>>::with_capacity(0);
     let slot = self.adopt_locked(key, c, &mut waiters);
     self.remember(key, &slot);
     match &slot {
@@ -1351,7 +1351,7 @@ impl Pool {
   /// The connections that wait for the task, which takes them.
   pub fn take_adopted(self : &mut Pool) -> Vec<MuxConn> {
     let mut g = self.shared.get().lock();
-    return replace(&mut g.get().adopting, Vec<MuxConn>::new());
+    return replace(&mut g.get().adopting, Vec<MuxConn>::with_capacity(0));
   }
 
   /// `n` streams of the shared connection `id` ended. (The task tells the count of a

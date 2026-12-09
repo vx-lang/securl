@@ -51,7 +51,7 @@ pub fn no_netrc() -> Netrc {
   return Netrc {
     mode : NETRC_IGNORED,
     status : NETRC_FILE_MISSING,
-    text : Vec<u8>::new(),
+    text : Vec<u8>::with_capacity(0),
     name : lit(".netrc")
   };
 }
@@ -60,7 +60,7 @@ pub fn no_netrc() -> Netrc {
 /// its end and without the blanks before it, and no line whose first byte after them is `#`.
 /// A line or a file longer than libcurl takes is NETRC_SYNTAX_ERROR.
 pub fn netrc_text(bytes : &Vec<u8>) -> Result<Vec<u8>, i32> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut start = 0;
   loop {
     let mut end = find_byte(bytes, 10u8, start);
@@ -195,7 +195,7 @@ fn netrc_next(lx : &mut NetrcLexer, want_literal : bool) -> i32 {
     lx.pushed = false;
     return NETRC_OK;
   }
-  lx.literal = Vec<u8>::new();
+  lx.literal = Vec<u8>::with_capacity(0);
   netrc_skip_blanks(lx);
   let c = netrc_byte(lx, lx.pos);
   if c == 0u8 {
@@ -263,9 +263,9 @@ fn netrc_new_entry() -> NetrcEntry {
   return NetrcEntry {
     matches_host : false,
     has_login : false,
-    login : Vec<u8>::new(),
+    login : Vec<u8>::with_capacity(0),
     has_password : false,
-    password : Vec<u8>::new()
+    password : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -329,9 +329,9 @@ fn netrc_end_entry(e : &NetrcEntry, user : &Vec<u8>, found : &mut NetrcMatch) ->
 pub fn netrc_find(text : &Vec<u8>, host : &Vec<u8>, user : &Vec<u8>) -> Result<NetrcMatch, i32> {
   let mut found = NetrcMatch {
     has_user : false,
-    user : Vec<u8>::new(),
+    user : Vec<u8>::with_capacity(0),
     has_password : false,
-    password : Vec<u8>::new()
+    password : Vec<u8>::with_capacity(0)
   };
   if text.len() == 0 {
     return Result<NetrcMatch, i32>::Err(NETRC_NO_MATCH);
@@ -340,7 +340,7 @@ pub fn netrc_find(text : &Vec<u8>, host : &Vec<u8>, user : &Vec<u8>) -> Result<N
     text : clone_bytes(text),
     pos : 0,
     token : NETRC_TOK_EOF,
-    literal : Vec<u8>::new(),
+    literal : Vec<u8>::with_capacity(0),
     pushed : false
   };
   let mut e = netrc_new_entry();
@@ -376,7 +376,7 @@ pub fn netrc_find(text : &Vec<u8>, host : &Vec<u8>, user : &Vec<u8>) -> Result<N
       e.matches_host = true;
     } else if t == NETRC_TOK_ACCOUNT {
       let mut has = false;
-      let mut ignored = Vec<u8>::new();
+      let mut ignored = Vec<u8>::with_capacity(0);
       rc2 = netrc_value(&mut lx, &e, &mut has, &mut ignored);
     } else if t == NETRC_TOK_LOGIN {
       let mut has = e.has_login;
@@ -411,5 +411,5 @@ pub fn netrc_error_text(code : i32) -> Vec<u8> {
   if code == NETRC_SYNTAX_ERROR {
     return lit("syntax error");
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }

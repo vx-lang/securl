@@ -11,7 +11,7 @@ import securl::bytes;
 /// numbers from 0 to 255 split by dots, with no leading zero: `127.0.0.1`, but not `127.1`,
 /// `127.0.0.01` or `999.1.1.1`.
 pub fn parse_ipv4(text : &Vec<u8>) -> Option<Vec<u8>> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut value = 0;
   let mut digits = 0;
   for b in text.iter() {
@@ -46,7 +46,7 @@ pub fn parse_ipv4(text : &Vec<u8>) -> Option<Vec<u8>> {
 pub fn parse_ipv6(text : &Vec<u8>) -> Option<Vec<u8>> {
   let n = text.len();
   // The bytes of the groups so far, two for each group.
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   // Where the `::` is, as an offset into `out`, or -1.
   let mut gap = -1;
   let mut i = 0;
@@ -138,7 +138,7 @@ pub fn parse_ipv6(text : &Vec<u8>) -> Option<Vec<u8>> {
 /// with no leading zeros, and the longest run of two or more groups of zeros as `::`. When
 /// the address holds an IPv4 address (`::ffff:10.0.0.1`, or `::10.0.0.1`), it ends in that.
 pub fn ipv6_text(a : &Vec<u8>) -> Vec<u8> {
-  let mut words = Vec<i32>::new();
+  let mut words = Vec<i32>::with_capacity(0);
   let mut k = 0;
   while k < 8 {
     words.push((a.get(2 * k) as i32) * 256 + (a.get(2 * k + 1) as i32));
@@ -171,7 +171,7 @@ pub fn ipv6_text(a : &Vec<u8>) -> Vec<u8> {
   if best_len < 2 {
     best_base = -1;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   k = 0;
   while k < 8 {
     if best_base >= 0 && k >= best_base && k < best_base + best_len {
@@ -248,8 +248,8 @@ pub fn is_localhost_name(host : &Vec<u8>) -> bool {
 
 /// The addresses that curl gives a `localhost` name: ::1 first, then 127.0.0.1.
 pub fn localhost_addresses() -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
-  let mut v6 = Vec<u8>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
+  let mut v6 = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < 15 {
     v6.push(0u8);
@@ -257,7 +257,7 @@ pub fn localhost_addresses() -> Vec<Vec<u8>> {
   }
   v6.push(1u8);
   out.push(v6);
-  let mut v4 = Vec<u8>::new();
+  let mut v4 = Vec<u8>::with_capacity(0);
   v4.push(127u8);
   v4.push(0u8);
   v4.push(0u8);
@@ -270,7 +270,7 @@ pub fn localhost_addresses() -> Vec<Vec<u8>> {
 pub fn address_ip(address : &Vec<u8>) -> Vec<u8> {
   let colon = rfind_byte(address, 58u8);
   if colon <= 0 {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut ip = range_of(address, 0, colon);
   if ip.len() > 1 && ip.get(0) == 91u8 {
@@ -293,7 +293,7 @@ pub fn address_text(a : &Vec<u8>) -> Vec<u8> {
   if a.len() == 16 {
     return ipv6_text(a);
   }
-  let mut text = Vec<u8>::new();
+  let mut text = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < a.len() {
     if i > 0 {
@@ -307,7 +307,7 @@ pub fn address_text(a : &Vec<u8>) -> Vec<u8> {
 
 /// `ip:port` for the address `a` (4 or 16 bytes), with brackets around an IPv6 address.
 pub fn address_with_port(a : &Vec<u8>, port : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   if a.len() == 16 {
     push_lit(&mut out, "[");
     append(&mut out, &address_text(a));
@@ -325,8 +325,8 @@ pub fn address_with_port(a : &Vec<u8>, port : &Vec<u8>) -> Vec<u8> {
 /// `ip_version` 4 or 6 (`-4` or `-6`), only that family.
 pub fn eyeballs_order(found : &Vec<Vec<u8>>, port : &Vec<u8>, ip_version : i32)
 -> Vec<Vec<u8>> {
-  let mut v6 = Vec<Vec<u8>>::new();
-  let mut v4 = Vec<Vec<u8>>::new();
+  let mut v6 = Vec<Vec<u8>>::with_capacity(0);
+  let mut v4 = Vec<Vec<u8>>::with_capacity(0);
   for a in found.iter() {
     if a.len() == 16 && ip_version != 4 {
       v6.push(address_with_port(a, port));
@@ -334,7 +334,7 @@ pub fn eyeballs_order(found : &Vec<Vec<u8>>, port : &Vec<u8>, ip_version : i32)
       v4.push(address_with_port(a, port));
     }
   }
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   let mut i6 = 0;
   let mut i4 = 0;
   let mut last_v4 = true;

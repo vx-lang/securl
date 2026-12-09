@@ -168,10 +168,10 @@ struct Brotli {
 
 fn empty_prefix_code() -> PrefixCode {
   return PrefixCode {
-    counts : Vec<i32>::new(),
-    symbols : Vec<i32>::new(),
+    counts : Vec<i32>::with_capacity(0),
+    symbols : Vec<i32>::with_capacity(0),
     single : -1,
-    fast : Vec<i32>::new()
+    fast : Vec<i32>::with_capacity(0)
   };
 }
 
@@ -189,13 +189,13 @@ fn one_type() -> Blocks {
 /// A decoder that holds nothing, for a coding that is not br. `new_brotli` makes one that
 /// decodes.
 pub fn idle_brotli() -> Brotli {
-  let mut rb = Vec<i64>::new();
+  let mut rb = Vec<i64>::with_capacity(0);
   rb.push(16i64);
   rb.push(15i64);
   rb.push(11i64);
   rb.push(4i64);
   return Brotli {
-    input : Vec<u8>::new(),
+    input : Vec<u8>::with_capacity(0),
     br : BitPos {
       pos : 0,
       bit : 0
@@ -212,21 +212,21 @@ pub fn idle_brotli() -> Brotli {
     dst : one_type(),
     npostfix : 0,
     ndirect : 0,
-    context_modes : Vec<i32>::new(),
-    lit_map : Vec<i32>::new(),
-    dist_map : Vec<i32>::new(),
+    context_modes : Vec<i32>::with_capacity(0),
+    lit_map : Vec<i32>::with_capacity(0),
+    dist_map : Vec<i32>::with_capacity(0),
     ntrees_lit : 1,
     ntrees_dist : 1,
-    lit_codes : Vec<PrefixCode>::new(),
-    cmd_codes : Vec<PrefixCode>::new(),
-    dist_codes : Vec<PrefixCode>::new(),
-    tabs : Vec<i32>::new(),
-    bases : Vec<u64>::new(),
+    lit_codes : Vec<PrefixCode>::with_capacity(0),
+    cmd_codes : Vec<PrefixCode>::with_capacity(0),
+    dist_codes : Vec<PrefixCode>::with_capacity(0),
+    tabs : Vec<i32>::with_capacity(0),
+    bases : Vec<u64>::with_capacity(0),
     dmap_at : 0,
     lit_at : 0,
     cmd_at : 0,
     dist_at : 0,
-    btab : Vec<i32>::new(),
+    btab : Vec<i32>::with_capacity(0),
     ctab_of : -1,
     dtab_of : -1,
     insert_left : 0i64,
@@ -234,13 +234,13 @@ pub fn idle_brotli() -> Brotli {
     implicit_distance : false,
     dist_rb : rb,
     dist_idx : 0,
-    hist : Vec<u8>::new(),
+    hist : Vec<u8>::with_capacity(0),
     total : 0i64,
     p1 : 0,
     p2 : 0,
-    lookup : Vec<u8>::new(),
-    commands : Vec<u64>::new(),
-    dictionary : Vec<u8>::new(),
+    lookup : Vec<u8>::with_capacity(0),
+    commands : Vec<u64>::with_capacity(0),
+    dictionary : Vec<u8>::with_capacity(0),
     started : false,
     error_code : 0,
     spare : Vec<u8>::with_capacity(0)
@@ -419,7 +419,7 @@ fn read_varlen8(input : &Vec<u8>, b : &mut BitPos) -> i32 {
 
 /// Build the canonical code of the code lengths `lengths`, one for each symbol.
 fn build_code(lengths : &Vec<i32>, h : &mut PrefixCode) -> void {
-  let mut counts = Vec<i32>::new();
+  let mut counts = Vec<i32>::with_capacity(0);
   let mut i = 0;
   while i < 16 {
     counts.push(0);
@@ -437,7 +437,7 @@ fn build_code(lengths : &Vec<i32>, h : &mut PrefixCode) -> void {
     }
     s = s + 1;
   }
-  let mut offsets = Vec<i32>::new();
+  let mut offsets = Vec<i32>::with_capacity(0);
   offsets.push(0);
   offsets.push(0);
   let mut len = 1;
@@ -445,7 +445,7 @@ fn build_code(lengths : &Vec<i32>, h : &mut PrefixCode) -> void {
     offsets.push(offsets.get(len) + counts.get(len));
     len = len + 1;
   }
-  let mut symbols = Vec<i32>::new();
+  let mut symbols = Vec<i32>::with_capacity(0);
   i = 0;
   while i < nonzero {
     symbols.push(0);
@@ -460,7 +460,7 @@ fn build_code(lengths : &Vec<i32>, h : &mut PrefixCode) -> void {
     }
     s = s + 1;
   }
-  h.fast = Vec<i32>::new();
+  h.fast = Vec<i32>::with_capacity(0);
   if nonzero > 1 {
     h.fast = fast_table(&counts, &symbols);
   }
@@ -488,7 +488,7 @@ fn read_code(input : &Vec<u8>, b : &mut BitPos, size : i32, h : &mut PrefixCode)
   if hskip < 0 {
     return BR_NEED_MORE;
   }
-  let mut lengths = Vec<i32>::new();
+  let mut lengths = Vec<i32>::with_capacity(0);
   let mut i = 0;
   while i < size {
     lengths.push(0);
@@ -502,7 +502,7 @@ fn read_code(input : &Vec<u8>, b : &mut BitPos, size : i32, h : &mut PrefixCode)
     }
     let nsym = nsym_bits + 1;
     let bits = alphabet_bits(size);
-    let mut syms = Vec<i32>::new();
+    let mut syms = Vec<i32>::with_capacity(0);
     i = 0;
     while i < nsym {
       let s = read_bits(input, b, bits);
@@ -527,9 +527,9 @@ fn read_code(input : &Vec<u8>, b : &mut BitPos, size : i32, h : &mut PrefixCode)
       i = i + 1;
     }
     if nsym == 1 {
-      h.counts = Vec<i32>::new();
-      h.symbols = Vec<i32>::new();
-      h.fast = Vec<i32>::new();
+      h.counts = Vec<i32>::with_capacity(0);
+      h.symbols = Vec<i32>::with_capacity(0);
+      h.fast = Vec<i32>::with_capacity(0);
       h.single = syms.get(0);
       return 0;
     }
@@ -566,7 +566,7 @@ fn read_code(input : &Vec<u8>, b : &mut BitPos, size : i32, h : &mut PrefixCode)
   // A complex prefix code: first the code lengths of the code of the code lengths, in the
   // order of RFC 7932, each in a fixed variable-length code.
   let order = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-  let mut cl = Vec<i32>::new();
+  let mut cl = Vec<i32>::with_capacity(0);
   i = 0;
   while i < 18 {
     cl.push(0);
@@ -810,7 +810,7 @@ map : &mut Vec<i32>) -> i32 {
   }
   if imtf == 1 {
     // The inverse move-to-front transform.
-    let mut mtf = Vec<i32>::new();
+    let mut mtf = Vec<i32>::with_capacity(0);
     let mut i = 0;
     while i < 256 {
       mtf.push(i);
@@ -1039,7 +1039,7 @@ impl Brotli {
       if d < 0 {
         return BR_NEED_MORE;
       }
-      let mut modes = Vec<i32>::new();
+      let mut modes = Vec<i32>::with_capacity(0);
       let mut i = 0;
       while i < self.lit.types {
         let m = read_bits(&self.input, &mut self.br, 2);
@@ -1116,9 +1116,9 @@ impl Brotli {
     if self.step < T_CODES {
       self.step = self.step + 1;
       if self.step == T_CODES {
-        self.lit_codes = Vec<PrefixCode>::new();
-        self.cmd_codes = Vec<PrefixCode>::new();
-        self.dist_codes = Vec<PrefixCode>::new();
+        self.lit_codes = Vec<PrefixCode>::with_capacity(0);
+        self.cmd_codes = Vec<PrefixCode>::with_capacity(0);
+        self.dist_codes = Vec<PrefixCode>::with_capacity(0);
         self.code_index = 0;
       }
       return;
@@ -1477,17 +1477,17 @@ impl Brotli {
   /// to go on, and gives 0, or BR_BAD or BR_BAD_23.
   fn fast_run(self : &mut Brotli) -> i32 {
     let ok = self.block_tables();
-    let mut input = Vec<u8>::new();
+    let mut input = Vec<u8>::with_capacity(0);
     swap(&mut input, &mut self.input);
-    let mut hist = Vec<u8>::new();
+    let mut hist = Vec<u8>::with_capacity(0);
     swap(&mut hist, &mut self.hist);
-    let mut tabs = Vec<i32>::new();
+    let mut tabs = Vec<i32>::with_capacity(0);
     swap(&mut tabs, &mut self.tabs);
-    let mut bases = Vec<u64>::new();
+    let mut bases = Vec<u64>::with_capacity(0);
     swap(&mut bases, &mut self.bases);
-    let mut rb = Vec<i64>::new();
+    let mut rb = Vec<i64>::with_capacity(0);
     swap(&mut rb, &mut self.dist_rb);
-    let mut btab = Vec<i32>::new();
+    let mut btab = Vec<i32>::with_capacity(0);
     swap(&mut btab, &mut self.btab);
     let mut r = 0;
     // The lookup is the first LOOKUP_SIZE entries of `tabs`, the last distances 4, `bases` has
@@ -1833,7 +1833,7 @@ impl Brotli {
     self.lit_at = self.dmap_at + self.dist_map.len();
     self.cmd_at = self.lit_at + FAST_SIZE * self.lit_codes.len();
     self.dist_at = self.cmd_at + FAST_SIZE * self.cmd_codes.len();
-    let mut t = Vec<i32>::new();
+    let mut t = Vec<i32>::with_capacity(0);
     swap(&mut t, &mut self.tabs);
     if t.len() < LOOKUP_SIZE {
       t = Vec<i32>::with_capacity(self.dist_at + FAST_SIZE * self.dist_codes.len());
@@ -1858,7 +1858,7 @@ impl Brotli {
     flat_tables(&mut t, &self.cmd_codes);
     flat_tables(&mut t, &self.dist_codes);
     swap(&mut t, &mut self.tabs);
-    let mut b = Vec<u64>::new();
+    let mut b = Vec<u64>::with_capacity(0);
     swap(&mut b, &mut self.bases);
     if b.len() < CMD_TABLE {
       b = Vec<u64>::with_capacity(CMD_TABLE + DIST_TABLE);

@@ -57,7 +57,7 @@ pub fn read_file(files : &Files, stdin : &mut Stdin, name : &Vec<u8>) -> Result<
 
 /// All of standard input, until its end. A read error ends it too, as for curl.
 pub fn read_stdin(stdin : &mut Stdin) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut chunk = Vec<u8>::with_capacity(16384);
   while chunk.len() < 16384 {
     chunk.push(0u8);
@@ -92,7 +92,7 @@ pub fn read_path(files : &Files, name : &Vec<u8>) -> Result<Vec<u8>, Failure> {
           let mut file = f;
           // A file whose size is known goes into a list of that size in one read, with no
           // growth and no copy of it; a pipe or a file that grew goes on in pieces.
-          let mut out = Vec<u8>::new();
+          let mut out = Vec<u8>::with_capacity(0);
           let size = size_of_open(&mut file);
           if size < 0i64 {
             return Result<Vec<u8>, Failure>::Err(failure);
@@ -182,7 +182,7 @@ pub fn open_error_text(files : &Files, name : &Vec<u8>) -> Vec<u8> {
     Option<String>::Some(path) => {
       match File::open(files, &path, OpenMode::Read()) {
         Result<File, FileError>::Ok(_f) => {
-          return Vec<u8>::new();
+          return Vec<u8>::with_capacity(0);
         },
         Result<File, FileError>::Err(e) => {
           return file_error_text(e);
@@ -267,7 +267,7 @@ pub fn set_file_time(files : &Files, name : &Vec<u8>, seconds : i64) -> Vec<u8> 
     Option<String>::Some(path) => {
       match set_modified_time(files, &path, seconds) {
         Result<i32, FileError>::Ok(_n) => {
-          return Vec<u8>::new();
+          return Vec<u8>::with_capacity(0);
         },
         Result<i32, FileError>::Err(e) => {
           reason = file_error_text(e);
@@ -290,7 +290,7 @@ pub fn set_file_time(files : &Files, name : &Vec<u8>, seconds : i64) -> Vec<u8> 
 /// the program may not make, is no error, so that a path can go through it. Else the message
 /// of curl's `show_dir_errno`.
 pub fn create_dirs_for(files : &Files, name : &Vec<u8>) -> Result<i32, Vec<u8>> {
-  let mut dir = Vec<u8>::new();
+  let mut dir = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < name.len() {
     let start = i;
@@ -331,7 +331,7 @@ pub fn create_dirs_for(files : &Files, name : &Vec<u8>) -> Result<i32, Vec<u8>> 
       }
     }
     if failed {
-      let mut m = Vec<u8>::new();
+      let mut m = Vec<u8>::with_capacity(0);
       if code == 36 {
         m = lit_then("The directory name ", &dir);
         push_lit(&mut m, " is too long");

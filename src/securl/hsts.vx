@@ -41,7 +41,7 @@ struct Hsts {
 /// An empty cache.
 pub fn new_hsts() -> Hsts {
   return Hsts {
-    entries : Vec<HstsEntry>::new()
+    entries : Vec<HstsEntry>::with_capacity(0)
   };
 }
 
@@ -290,7 +290,7 @@ fn add_line(h : &mut Hsts, line : &Vec<u8>) -> void {
   if host_end < 0 || host_end >= line.len() || line.get(host_end) != 32u8 {
     return;
   }
-  let mut date = Vec<u8>::new();
+  let mut date = Vec<u8>::with_capacity(0);
   let date_end = quoted_end(line, host_end + 1, MAX_DATELEN, &mut date);
   if date_end < 0 || date_end >= line.len() || !is_newline(line.get(date_end)) {
     return;
@@ -305,7 +305,7 @@ pub fn load_hsts_text(h : &mut Hsts, text : &Vec<u8>) -> bool {
   let mut start = 0;
   while start < text.len() {
     let mut end = find_byte(text, 10u8, start);
-    let mut line = Vec<u8>::new();
+    let mut line = Vec<u8>::with_capacity(0);
     if end < 0 {
       // libcurl adds a newline to the last line.
       line = rest_from(text, start);
@@ -402,7 +402,7 @@ pub fn hsts_header(h : &mut Hsts, hostname : &Vec<u8>, value : &Vec<u8>) -> bool
     let word = range_of(value, word_start, p);
     p = skip_blanks(value, p);
     let mut assign = false;
-    let mut val = Vec<u8>::new();
+    let mut val = Vec<u8>::with_capacity(0);
     if p < value.len() && value.get(p) == 61u8 {
       assign = true;
       p = skip_blanks(value, p + 1);

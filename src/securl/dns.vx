@@ -41,7 +41,7 @@ pub fn dns_query(name : &Vec<u8>, qtype : i32, query : &mut Vec<u8>) -> i32 {
   if expected > DNS_MAX_QUERY {
     return DNS_NAME_TOO_LONG;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   // The id, the flags with RD, and the counts: one question.
   let mut i = 0;
   while i < 12 {

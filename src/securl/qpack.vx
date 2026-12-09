@@ -24,15 +24,15 @@ struct Qpack {
 /// A QPACK state with no tables, for an `H3` that never codes a field section.
 pub fn no_qpack() -> Qpack {
   return Qpack {
-    names : Vec<Vec<u8>>::new(),
-    values : Vec<Vec<u8>>::new(),
+    names : Vec<Vec<u8>>::with_capacity(0),
+    values : Vec<Vec<u8>>::with_capacity(0),
     huffman : no_hpack()
   };
 }
 
 pub fn new_qpack() -> Qpack {
-  let mut names = Vec<Vec<u8>>::new();
-  let mut values = Vec<Vec<u8>>::new();
+  let mut names = Vec<Vec<u8>>::with_capacity(0);
+  let mut values = Vec<Vec<u8>>::with_capacity(0);
   let table = qpack_table_text();
   let mut start = 0;
   while start < table.len() {
@@ -98,7 +98,7 @@ fn qpack_string(q : &Qpack, s : &Vec<u8>, pos : i32, n : i32) -> DecodedString {
 /// Decode an encoded field section (RFC 9204, 4.5). An error is a QPACK_DECOMPRESSION_FAILED of
 /// the connection.
 pub fn qpack_decode(q : &Qpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Failure> {
-  let mut fields = Vec<HeaderField>::new();
+  let mut fields = Vec<HeaderField>::with_capacity(0);
   if s.len() < 2 {
     return Result<Vec<HeaderField>, Failure>::Err(qpack_error("field section too short"));
   }
@@ -119,8 +119,8 @@ pub fn qpack_decode(q : &Qpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Failur
   let mut total = 0;
   while pos < s.len() {
     let b = s.get(pos) as i32;
-    let mut name = Vec<u8>::new();
-    let mut value = Vec<u8>::new();
+    let mut name = Vec<u8>::with_capacity(0);
+    let mut value = Vec<u8>::with_capacity(0);
     if (b & 128) != 0 {
       // An indexed field line: 1 T index(6). T is 1 for the static table.
       let index = decode_int(s, pos, 6);
@@ -176,7 +176,7 @@ pub fn qpack_decode(q : &Qpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Failur
 /// Names must be in lower case. Each field is an index of the static table when one matches,
 /// else a literal with a name of the static table when the name is there, else a literal name.
 pub fn qpack_encode(q : &Qpack, fields : &Vec<HeaderField>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   // The Required Insert Count and the Base: 0 and 0.
   out.push(0u8);
   out.push(0u8);
@@ -214,7 +214,7 @@ pub fn qpack_encode(q : &Qpack, fields : &Vec<HeaderField>) -> Vec<u8> {
 // The static table of RFC 9204, Appendix A: `name value` lines, one for each index from 0 to
 // 98.
 fn qpack_table_text() -> Vec<u8> {
-  let mut t = Vec<u8>::new();
+  let mut t = Vec<u8>::with_capacity(0);
   push_lit(&mut t, ":authority \n");
   push_lit(&mut t, ":path /\n");
   push_lit(&mut t, "age 0\n");

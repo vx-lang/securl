@@ -30,7 +30,7 @@ fn version_name(v : i32) -> Vec<u8> {
 
 /// The digits of `v` in lower-case hexadecimal, as C's `%x`.
 fn push_hex(dst : &mut Vec<u8>, v : i32) -> void {
-  let mut digits = Vec<u8>::new();
+  let mut digits = Vec<u8>::with_capacity(0);
   let mut n = v;
   loop {
     let d = (n % 16) as u8;
@@ -234,7 +234,7 @@ fn alert_name(value : i32) -> *const i8 {
 /// content type of a record of TLS 1.3, and a message of no known version.
 pub fn tls_message_line(m : &TlsMessage) -> Vec<u8> {
   if m.version == 0 || m.content_type == 256 || m.content_type == 257 {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let major = m.version / 256;
   let mut record = "";
@@ -289,7 +289,7 @@ pub fn alpn_offer_line(offer : i32) -> Vec<u8> {
 /// curl's lines about the certificate authorities of `config`, which it writes after the client
 /// hello of each handshake, and about the file of `--crlfile` when it loaded.
 pub fn trust_anchor_lines(config : &TlsConfig) -> Vec<Vec<u8>> {
-  let mut lines = Vec<Vec<u8>>::new();
+  let mut lines = Vec<Vec<u8>>::with_capacity(0);
   if !config.verifies() {
     lines.push(lit("SSL Trust: peer verification disabled"));
     return lines;
@@ -323,7 +323,7 @@ pub fn trust_anchor_lines(config : &TlsConfig) -> Vec<Vec<u8>> {
 /// transfer: empty for `-k` and with `--crlfile`, which curl does not cache.
 pub fn anchor_key(config : &TlsConfig) -> Vec<u8> {
   if !config.verifies() || config.crl_file().len() > 0 || config.crl_failed() {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut key = lit("CAfile ");
   append(&mut key, &config.ca_file());
@@ -382,7 +382,7 @@ pub fn name_mismatch_lines(report : &TlsReport, proxy : bool, host : &Vec<u8>, k
 /// The lines of `handshake_lines` up to the check of the name: the parameters of the
 /// connection, and the certificate with its chain.
 fn certificate_lines(report : &TlsReport, proxy : bool) -> Vec<Vec<u8>> {
-  let mut lines = Vec<Vec<u8>>::new();
+  let mut lines = Vec<Vec<u8>>::with_capacity(0);
   let mut l = lit("SSL connection using ");
   append(&mut l, &report.version);
   push_lit(&mut l, " / ");

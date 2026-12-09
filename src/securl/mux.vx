@@ -106,7 +106,7 @@ fn serve_commands(cmds : &Receiver<MuxCmd>, pool : Pool) -> void {
     };
     serve_turns(cmds, pool, &ringer);
     // An empty turn stops the ringer.
-    let _stop = ringer.send(Vec<Sender<i32>>::new());
+    let _stop = ringer.send(Vec<Sender<i32>>::with_capacity(0));
   };
 }
 
@@ -148,7 +148,7 @@ fn ring_turns(turns : &Receiver<Vec<Sender<i32>>>) -> void {
 fn serve_turns(cmds : &Receiver<MuxCmd>, pool : Pool, ringer : &Sender<Vec<Sender<i32>>>)
 -> void {
   let mut p = pool;
-  let mut conns = Vec<MuxConn>::new();
+  let mut conns = Vec<MuxConn>::with_capacity(0);
   loop {
     loop {
       match cmds.try_recv() {
@@ -170,7 +170,7 @@ fn serve_turns(cmds : &Receiver<MuxCmd>, pool : Pool, ringer : &Sender<Vec<Sende
     settle_all(&mut conns, &mut p, ringer);
     if !more {
       let mut socks = Sockets {
-        fds : Vec<i32>::new()
+        fds : Vec<i32>::with_capacity(0)
       };
       for m in conns.iter() {
         socks.fds.push(m.conn.fd());
@@ -311,7 +311,7 @@ fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool, ringer : &Sender<Vec<
 -> void {
   // The ringer frees the bells of a turn: a turn with none takes no memory.
   let mut bells = Vec<Sender<i32>>::with_capacity(0);
-  let mut all = replace(conns, Vec<MuxConn>::new());
+  let mut all = replace(conns, Vec<MuxConn>::with_capacity(0));
   loop {
     match all.pop() {
       Option<MuxConn>::Some(taken) => {
@@ -350,7 +350,7 @@ fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool, ringer : &Sender<Vec<
 /// commands get their turn. True when frames still wait.
 fn serve(conns : &mut Vec<MuxConn>) -> bool {
   let mut more = false;
-  let mut all = replace(conns, Vec<MuxConn>::new());
+  let mut all = replace(conns, Vec<MuxConn>::with_capacity(0));
   loop {
     match all.pop() {
       Option<MuxConn>::Some(taken) => {

@@ -225,13 +225,13 @@ pub fn no_bind() -> LocalBind {
   return LocalBind {
     used : false,
     interface : false,
-    name : Vec<u8>::new(),
-    device : Vec<u8>::new(),
+    name : Vec<u8>::with_capacity(0),
+    device : Vec<u8>::with_capacity(0),
     host_given : false,
     device_only : false,
-    devices : Vec<IfAddress>::new(),
-    for_v4 : Vec<u8>::new(),
-    for_v6 : Vec<u8>::new(),
+    devices : Vec<IfAddress>::with_capacity(0),
+    for_v4 : Vec<u8>::with_capacity(0),
+    for_v6 : Vec<u8>::with_capacity(0),
     port : 0,
     range : 1
   };
@@ -319,7 +319,7 @@ fn device_note(device : &Vec<u8>) -> Vec<u8> {
 
 /// `ip:port`, with the IPv6 address `ip` in brackets.
 fn local_text(ip : &Vec<u8>, port : i32) -> Option<String> {
-  let mut text = Vec<u8>::new();
+  let mut text = Vec<u8>::with_capacity(0);
   if find_byte(ip, 58u8, 0) >= 0 {
     push_lit(&mut text, "[");
     append(&mut text, ip);
@@ -394,7 +394,7 @@ zone_scope_id : u32) -> DeviceAddress {
             && (zone_scope_id == 0u32 || d.scope_id == zone_scope_id);
         }
         if fits {
-          let mut text = Vec<u8>::new();
+          let mut text = Vec<u8>::with_capacity(0);
           if v6 {
             text = ipv6_text(&d.ip);
             if d.scope_id != 0u32 {
@@ -419,7 +419,7 @@ zone_scope_id : u32) -> DeviceAddress {
   }
   return DeviceAddress {
     found : found,
-    ip : Vec<u8>::new()
+    ip : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -435,7 +435,7 @@ pub fn has_device(devices : &Vec<IfAddress>, device : &Vec<u8>) -> bool {
 
 /// The text of the IPv4 address of 4 bytes `a`.
 fn v4_text(a : &Vec<u8>) -> Vec<u8> {
-  let mut text = Vec<u8>::new();
+  let mut text = Vec<u8>::with_capacity(0);
   let mut k = 0;
   while k < a.len() {
     if k > 0 {
@@ -834,7 +834,7 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
 /// address with port 0. None when a bind failed, which has lines of its own, and when the time
 /// limit stopped the connect.
 fn connect_notes(target : &String, failed : &ConnectFailure) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   match failed.error {
     NetError::Cancelled() => {
       return out;
@@ -889,7 +889,7 @@ fn text_or_empty(got : Result<String, NetError>) -> Vec<u8> {
       return s.to_bytes();
     },
     Result<String, NetError>::Err(_e) => {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
   }
 }
@@ -981,7 +981,7 @@ impl Eyeballs {
       next : 0,
       delay_ms : delay_ms,
       last_start : Instant::now(),
-      live : Vec<bool>::new(),
+      live : Vec<bool>::with_capacity(0),
       running : 0
     };
   }
@@ -1062,7 +1062,7 @@ zone_scope : u32, notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure
 /// of the connect. Then the send gives up too, and the drop of a stream closes it.
 pub fn dial_task(network : &Network, index : i32, texts : DialTexts, deadline : Instant,
 bind : &LocalBind, zone_scope : u32, done : Sender<DialDone>) -> void {
-  let mut notes = Vec<Vec<u8>>::new();
+  let mut notes = Vec<Vec<u8>>::with_capacity(0);
   let stream = connect_bound(network, &texts.target, &texts.dial, deadline, bind, zone_scope,
     &mut notes);
   let result = DialDone {
@@ -1188,7 +1188,7 @@ pub fn quic_warning(news : &Sender<QuicNews>, line : Vec<u8>) -> void {
 
 pub fn quic_end(news : &Sender<QuicNews>, link : Result<QuicLink, Failure>) -> void {
   let _sent = news.send(QuicNews {
-    line : Vec<u8>::new(),
+    line : Vec<u8>::with_capacity(0),
     warning : false,
     anchors : false,
     done : true,
@@ -1250,7 +1250,7 @@ fn address_bytes(address : &Vec<u8>) -> Vec<u8> {
     },
     Option<Vec<u8>>::None() => {}
   }
-  return Vec<u8>::new();
+  return Vec<u8>::with_capacity(0);
 }
 
 /// The port of the text `address`, or 0.
@@ -1281,10 +1281,10 @@ priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
   let mut result = Result<NetStream, i32>::Err(COULDNT_CONNECT);
   let mut anchors = index == 0;
   if ip.len() > 0 {
-    match udp_connect(network, &ip, port_number(&address), scope, &Vec<u8>::new(), 0, tos,
-      priority) {
+    match udp_connect(network, &ip, port_number(&address), scope, &Vec<u8>::with_capacity(0), 0,
+      tos, priority) {
       Result<UdpConn, UdpError>::Ok(udp) => {
-        let mut warnings = Vec<Vec<u8>>::new();
+        let mut warnings = Vec<Vec<u8>>::with_capacity(0);
         push_tos_warning(&mut warnings, tos, udp.tos_errno());
         push_priority_warning(&mut warnings, priority, udp.priority_errno());
         for w in warnings.iter() {
@@ -1292,7 +1292,7 @@ priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
         }
         if anchors {
           anchors = false;
-          quic_news(&news, Vec<u8>::new(), true);
+          quic_news(&news, Vec<u8>::with_capacity(0), true);
         }
         let mut s = NetStream::quic(udp);
         match s.start_quic(config, &host, host_is_ip, until) {
@@ -1308,7 +1308,7 @@ priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
     }
   }
   if anchors {
-    quic_news(&news, Vec<u8>::new(), true);
+    quic_news(&news, Vec<u8>::with_capacity(0), true);
   }
   let _sent = done.send(QuicDone {
     index : index,
@@ -1379,10 +1379,10 @@ started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<QuicLink, Failure> {
   match done.stream {
     Result<NetStream, i32>::Ok(stream) => {
       let local = stream.udp_local_end();
-      let mut local_text = Vec<u8>::new();
+      let mut local_text = Vec<u8>::with_capacity(0);
       if local.len() >= 6 {
         let ip = range_of(&local, 0, local.len() - 2);
-        let mut port = Vec<u8>::new();
+        let mut port = Vec<u8>::with_capacity(0);
         push_u64(&mut port, ((local.get(local.len() - 2) as u64) * 256u64)
           + (local.get(local.len() - 1) as u64));
         local_text = address_with_port(&ip, &port);
@@ -1439,7 +1439,7 @@ started : &Instant, notes : &mut Vec<Vec<u8>>) -> Result<QuicLink, Failure> {
 /// and then `message`, the failure.
 fn unix_connect_notes(shown : &Vec<u8>, e : NetError, message : &Vec<u8>) -> Vec<Vec<u8>> {
   let text = connect_error_text(e);
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   let mut first = lit_then("Immediate connect fail for ", shown);
   push_lit(&mut first, ": ");
   append(&mut first, &text);
@@ -1571,17 +1571,17 @@ fn conn_with(net : NetStream, deadline : Instant, buffer : Vec<u8>) -> Conn {
     send_limit : no_limit(),
     clock : Option<MeterClock>::None(),
     id : 0,
-    remote_address : Vec<u8>::new(),
-    local_address : Vec<u8>::new(),
+    remote_address : Vec<u8>::with_capacity(0),
+    local_address : Vec<u8>::with_capacity(0),
     unix : false,
     reused : false,
     version_seen : 0,
     tapping : false,
     tap_whole : false,
-    taps : Vec<Vec<u8>>::new(),
-    tapped : Vec<u8>::new(),
+    taps : Vec<Vec<u8>>::with_capacity(0),
+    tapped : Vec<u8>::with_capacity(0),
     corked : false,
-    held : Vec<u8>::new()
+    held : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1590,7 +1590,7 @@ fn conn_with(net : NetStream, deadline : Instant, buffer : Vec<u8>) -> Conn {
 /// and no socket.
 pub fn stand_in_conn(id : i32, remote : &Vec<u8>, local : &Vec<u8>, unix : bool, alpn_h2 : bool,
 deadline : Instant) -> Conn {
-  let mut c = conn_with(NetStream::detached(alpn_h2), deadline, Vec<u8>::new());
+  let mut c = conn_with(NetStream::detached(alpn_h2), deadline, Vec<u8>::with_capacity(0));
   c.id = id;
   c.remote_address = clone_bytes(remote);
   c.local_address = clone_bytes(local);
@@ -1600,7 +1600,7 @@ deadline : Instant) -> Conn {
 
 /// A read buffer of the full size.
 fn full_buffer() -> Vec<u8> {
-  let mut buffer = Vec<u8>::new();
+  let mut buffer = Vec<u8>::with_capacity(0);
   let mut i = 0;
   while i < READ_BUFFER_SIZE {
     buffer.push(0u8);
@@ -1865,7 +1865,7 @@ impl Conn {
       count : 0i64
     };
     if rate < (self.buffer.len() as i64) {
-      let mut smaller = Vec<u8>::new();
+      let mut smaller = Vec<u8>::with_capacity(0);
       let mut i = 0i64;
       while i < rate || i == 0i64 {
         smaller.push(0u8);
@@ -1927,7 +1927,7 @@ impl Conn {
     if self.held.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
-    let bytes = replace(&mut self.held, Vec<u8>::new());
+    let bytes = replace(&mut self.held, Vec<u8>::with_capacity(0));
     if self.send_limit.rate > 0i64 {
       self.corked = false;
       let sent = self.send(&bytes);
@@ -2035,7 +2035,7 @@ impl Conn {
           if self.tapping && self.tap_whole {
             self.taps.push(range_of(&self.buffer, 0, self.end));
           } else if self.tapping && self.tapped.len() > 0 {
-            self.taps.push(replace(&mut self.tapped, Vec<u8>::new()));
+            self.taps.push(replace(&mut self.tapped, Vec<u8>::with_capacity(0)));
           }
           pace(&mut self.recv_limit, n as i64, self.deadline, &self.clock);
           let _checked = self.speed_check()?;
@@ -2100,7 +2100,7 @@ impl Conn {
     if self.start == self.end {
       let more = self.fill()?;
       if !more {
-        return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+        return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
       }
     }
     return Result<Vec<u8>, Failure>::Ok(range_of(&self.buffer, self.start, self.end));
@@ -2109,7 +2109,7 @@ impl Conn {
   /// Give up to `max` bytes, the buffered ones first. An empty result means that the peer
   /// closed the connection.
   pub fn read_some(self : &mut Conn, max : i64) -> Result<Vec<u8>, Failure> {
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     let _n = self.read_some_into(max, &mut out)?;
     return Result<Vec<u8>, Failure>::Ok(out);
   }
@@ -2171,8 +2171,8 @@ impl Conn {
   pub fn tap(self : &mut Conn, wanted : bool, whole : bool) -> void {
     self.tapping = wanted;
     self.tap_whole = whole;
-    self.taps = Vec<Vec<u8>>::new();
-    self.tapped = Vec<u8>::new();
+    self.taps = Vec<Vec<u8>>::with_capacity(0);
+    self.tapped = Vec<u8>::with_capacity(0);
     if wanted && whole && self.start < self.end {
       self.taps.push(range_of(&self.buffer, self.start, self.end));
     }
@@ -2181,9 +2181,9 @@ impl Conn {
   /// The bytes that the reads gave out since the last time, one piece for each read from the
   /// peer. The piece of the read now comes once all of it is given out, or with `all`.
   pub fn taken(self : &mut Conn, all : bool) -> Vec<Vec<u8>> {
-    let mut out = replace(&mut self.taps, Vec<Vec<u8>>::new());
+    let mut out = replace(&mut self.taps, Vec<Vec<u8>>::with_capacity(0));
     if self.tapped.len() > 0 && (all || self.start == self.end) {
-      out.push(replace(&mut self.tapped, Vec<u8>::new()));
+      out.push(replace(&mut self.tapped, Vec<u8>::with_capacity(0)));
     }
     return out;
   }

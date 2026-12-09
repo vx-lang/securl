@@ -13,7 +13,7 @@ fn is_alpha(b : u8) -> bool {
 
 /// The escape byte, then `rest`.
 fn escape(rest : *const i8) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   out.push(27u8);
   push_lit(&mut out, rest);
   return out;
@@ -21,7 +21,7 @@ fn escape(rest : *const i8) -> Vec<u8> {
 
 /// ESC \, which ends an OSC sequence.
 fn string_end() -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   out.push(27u8);
   out.push(92u8);
   return out;

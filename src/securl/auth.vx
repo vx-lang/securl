@@ -130,9 +130,9 @@ pub fn no_credential(u : &Url) -> Credential {
   return Credential {
     present : false,
     scope : transfer_scope(u, false),
-    user : Vec<u8>::new(),
-    password : Vec<u8>::new(),
-    bearer : Vec<u8>::new()
+    user : Vec<u8>::with_capacity(0),
+    password : Vec<u8>::with_capacity(0),
+    bearer : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -145,8 +145,8 @@ fn login_of(scope : Scope, login : &Vec<u8>) -> Credential {
       present : true,
       scope : scope,
       user : clone_bytes(login),
-      password : Vec<u8>::new(),
-      bearer : Vec<u8>::new()
+      password : Vec<u8>::with_capacity(0),
+      bearer : Vec<u8>::with_capacity(0)
     };
   }
   return Credential {
@@ -154,7 +154,7 @@ fn login_of(scope : Scope, login : &Vec<u8>) -> Credential {
     scope : scope,
     user : range_of(login, 0, colon),
     password : rest_from(login, colon + 1),
-    bearer : Vec<u8>::new()
+    bearer : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -192,7 +192,7 @@ bearer : &Vec<u8>, u : &Url, netrc : &Netrc, note : &mut Vec<u8>) -> Result<Cred
     scope : transfer_scope(u, false),
     user : clone_bytes(&u.user),
     password : clone_bytes(&u.password),
-    bearer : Vec<u8>::new()
+    bearer : Vec<u8>::with_capacity(0)
   };
   if netrc.mode == NETRC_IGNORED {
     return Result<Credential, Failure>::Ok(from_url);
@@ -201,7 +201,7 @@ bearer : &Vec<u8>, u : &Url, netrc : &Netrc, note : &mut Vec<u8>) -> Result<Cred
   if netrc.mode == NETRC_OPTIONAL && u.has_user && u.user.len() > 0 && u.password.len() > 0 {
     return Result<Credential, Failure>::Ok(from_url);
   }
-  let mut want = Vec<u8>::new();
+  let mut want = Vec<u8>::with_capacity(0);
   if u.has_user {
     want = clone_bytes(&u.user);
   }
@@ -224,7 +224,7 @@ bearer : &Vec<u8>, u : &Url, netrc : &Netrc, note : &mut Vec<u8>) -> Result<Cred
           scope : transfer_scope(u, false),
           user : user,
           password : password,
-          bearer : Vec<u8>::new()
+          bearer : Vec<u8>::with_capacity(0)
         });
       },
       Result<NetrcMatch, i32>::Err(c) => {
@@ -256,7 +256,7 @@ pub fn proxy_credential(proxy : &Url, has_login : bool, login : &Vec<u8>) -> Cre
     scope : transfer_scope(proxy, false),
     user : clone_bytes(&proxy.user),
     password : clone_bytes(&proxy.password),
-    bearer : Vec<u8>::new()
+    bearer : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -328,14 +328,14 @@ fn no_header(to : &Url) -> AuthHeader {
   return AuthHeader {
     present : false,
     origin : origin_of(to),
-    value : Vec<u8>::new(),
-    extra : Vec<u8>::new(),
-    method : Vec<u8>::new(),
-    user : Vec<u8>::new(),
-    notes : Vec<Vec<u8>>::new(),
+    value : Vec<u8>::with_capacity(0),
+    extra : Vec<u8>::with_capacity(0),
+    method : Vec<u8>::with_capacity(0),
+    user : Vec<u8>::with_capacity(0),
+    notes : Vec<Vec<u8>>::with_capacity(0),
     failed : false,
     fail_code : 0,
-    fail_message : Vec<u8>::new()
+    fail_message : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -344,7 +344,7 @@ fn no_header(to : &Url) -> AuthHeader {
 /// a proxy. Empty when no method was used.
 pub fn auth_note(h : &AuthHeader, proxy : bool) -> Vec<u8> {
   if h.method.len() == 0 {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut m = lit("Server auth using ");
   if proxy {
@@ -365,7 +365,7 @@ pub fn header_fits(h : &AuthHeader, to : &Url) -> bool {
 /// The user ID of a SOCKS4 request to the proxy `proxy`: the user name, or else empty.
 pub fn socks4_user_id(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Failure> {
   if !may_send(c, proxy) {
-    return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+    return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
   }
   // The protocol has no limit, but libcurl has the limit of SOCKS5.
   if c.user.len() > 255 {
@@ -377,8 +377,8 @@ pub fn socks4_user_id(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Failure>
 /// The user name and password message of RFC 1929, for the SOCKS5 proxy `proxy`. With no
 /// credentials for it, both are empty.
 pub fn socks5_login_message(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Failure> {
-  let mut user = Vec<u8>::new();
-  let mut password = Vec<u8>::new();
+  let mut user = Vec<u8>::with_capacity(0);
+  let mut password = Vec<u8>::with_capacity(0);
   if may_send(c, proxy) {
     user = clone_bytes(&c.user);
     password = clone_bytes(&c.password);
@@ -391,7 +391,7 @@ pub fn socks5_login_message(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Fa
     return Result<Vec<u8>, Failure>::Err(fail_lit(PROXY_ERROR,
       "Excessive password length for proxy auth"));
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   out.push(1u8);
   out.push(user.len() as u8);
   append(&mut out, &user);
@@ -482,26 +482,26 @@ struct DigestState {
 pub fn new_digest_state() -> DigestState {
   return DigestState {
     has_nonce : false,
-    nonce : Vec<u8>::new(),
-    realm : Vec<u8>::new(),
+    nonce : Vec<u8>::with_capacity(0),
+    realm : Vec<u8>::with_capacity(0),
     has_opaque : false,
-    opaque : Vec<u8>::new(),
+    opaque : Vec<u8>::with_capacity(0),
     has_qop : false,
-    qop : Vec<u8>::new(),
+    qop : Vec<u8>::with_capacity(0),
     has_algorithm : false,
-    algorithm : Vec<u8>::new(),
+    algorithm : Vec<u8>::with_capacity(0),
     hash : HASH_MD5,
     sess : false,
     stale : false,
     userhash : false,
     nc : 0i64,
     has_cnonce : false,
-    cnonce : Vec<u8>::new(),
+    cnonce : Vec<u8>::with_capacity(0),
     has_origin : false,
-    origin : Vec<u8>::new(),
+    origin : Vec<u8>::with_capacity(0),
     has_creds : false,
-    creds_user : Vec<u8>::new(),
-    creds_password : Vec<u8>::new()
+    creds_user : Vec<u8>::with_capacity(0),
+    creds_password : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -545,8 +545,8 @@ struct Pair {
 fn no_pair() -> Pair {
   return Pair {
     ok : false,
-    key : Vec<u8>::new(),
-    value : Vec<u8>::new(),
+    key : Vec<u8>::with_capacity(0),
+    value : Vec<u8>::with_capacity(0),
     next : 0
   };
 }
@@ -569,7 +569,7 @@ fn digest_pair(s : &Vec<u8>, at : i32) -> Pair {
     quoted = true;
     i = i + 1;
   }
-  let mut value = Vec<u8>::new();
+  let mut value = Vec<u8>::with_capacity(0);
   let mut escape = false;
   let mut budget = DIGEST_MAX_VALUE_LENGTH;
   while i < s.len() && budget > 0 {
@@ -750,7 +750,7 @@ pub fn decode_challenge(s : &Vec<u8>, at : i32, d : &mut DigestState) -> i32 {
 
 /// `bytes` in lower-case hexadecimal.
 fn hex_lower(bytes : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   for b in bytes.iter() {
     out.push(ascii_lower(hex_digit(*b / 16u8)));
     out.push(ascii_lower(hex_digit(*b % 16u8)));
@@ -760,7 +760,7 @@ fn hex_lower(bytes : &Vec<u8>) -> Vec<u8> {
 
 /// `s` as the inside of a quoted string: `"` and `\` get a `\`, and control bytes become `%XX`.
 fn quoted(s : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   for b in s.iter() {
     if *b == 34u8 || *b == 92u8 {
       out.push(92u8);
@@ -793,7 +793,7 @@ fn joined(a : &Vec<u8>, b : &Vec<u8>) -> Vec<u8> {
 
 /// `n` as 8 lower-case hexadecimal digits.
 fn nc_text(n : i64) -> Vec<u8> {
-  let mut reversed = Vec<u8>::new();
+  let mut reversed = Vec<u8>::with_capacity(0);
   let mut v = n;
   let mut i = 0;
   while i < 8 {
@@ -801,7 +801,7 @@ fn nc_text(n : i64) -> Vec<u8> {
     v = v / 16i64;
     i = i + 1;
   }
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   i = 7;
   while i >= 0 {
     out.push(reversed.get(i));
@@ -833,11 +833,11 @@ method : &Vec<u8>, uri : &Vec<u8>) -> Vec<u8> {
   let mut a2 = joined(method, uri);
   if d.has_qop && eq_lit_nocase(&d.qop, "auth-int") {
     // libcurl hashes an empty body: it does not support auth-int for a POST or a PUT.
-    a2 = joined(&a2, &h(d, &Vec<u8>::new()));
+    a2 = joined(&a2, &h(d, &Vec<u8>::with_capacity(0)));
   }
   let ha2 = h(d, &a2);
   let nc = nc_text(d.nc);
-  let mut response = Vec<u8>::new();
+  let mut response = Vec<u8>::with_capacity(0);
   if d.has_qop {
     let mut text = joined(&joined(&ha1, &d.nonce), &nc);
     text = joined(&joined(&joined(&text, &d.cnonce), &d.qop), &ha2);
@@ -969,7 +969,7 @@ pub fn pick_one(a : &mut AuthState, has_credentials : bool) -> bool {
 /// `Curl_output_aws_sigv4`). The user name is the access key, and the password the secret key,
 /// which goes only into the signing key. An error goes into `header`.
 fn aws_header(c : &Credential, r : &AwsRequest, header : &mut AuthHeader) -> void {
-  let mut notes = Vec<Vec<u8>>::new();
+  let mut notes = Vec<Vec<u8>>::with_capacity(0);
   let planned = aws_plan(r, &mut notes);
   match planned {
     Result<AwsPlan, Failure>::Ok(plan) => {

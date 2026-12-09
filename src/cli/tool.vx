@@ -55,7 +55,7 @@ import disk::files;
 /// The words of the command line after the program name, as bytes, which securl parses as curl
 /// does.
 fn words_of(args : &Vec<String>) -> Vec<Vec<u8>> {
-  let mut out = Vec<Vec<u8>>::new();
+  let mut out = Vec<Vec<u8>>::with_capacity(0);
   let mut i = 1;
   while i < args.len() {
     out.push(args.get_ref(i).to_bytes());
@@ -75,12 +75,12 @@ fn env_var(env : &Environment, name : *const i8) -> Vec<u8> {
           return value.to_bytes();
         },
         Result<String, EnvError>::Err(_e) => {
-          return Vec<u8>::new();
+          return Vec<u8>::with_capacity(0);
         }
       }
     },
     Result<String, Utf8Error>::Err(_e) => {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
   }
 }
@@ -134,7 +134,7 @@ fn vte_links(env : &Environment) -> bool {
 /// lower-case `http_proxy`, as in libcurl: a CGI program gets `HTTP_PROXY` from the `Proxy:`
 /// header of a request, which anyone can send.
 fn proxy_env(env : &Environment) -> Vec<EnvVar> {
-  let mut out = Vec<EnvVar>::new();
+  let mut out = Vec<EnvVar>::with_capacity(0);
   add_env(&mut out, env, "http_proxy");
   add_env(&mut out, env, "https_proxy");
   add_env(&mut out, env, "HTTPS_PROXY");
@@ -173,8 +173,8 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     noted_data : false,
     line_open : false,
     tls : TlsTrace::new(),
-    tls_anchors : Vec<Vec<u8>>::new(),
-    anchors_loaded : Vec<Vec<u8>>::new(),
+    tls_anchors : Vec<Vec<u8>>::with_capacity(0),
+    anchors_loaded : Vec<Vec<u8>>::with_capacity(0),
     trace_ids : false,
     transfer_id : -1i64,
     conn_id : -1i64,
@@ -240,7 +240,7 @@ fn names_https(command_line : &Vec<String>) -> bool {
 /// Make a context of TLS, and let it go: OpenSSL keeps the algorithms that it loaded for it.
 fn preload_tls(files : &Files, gate : &Mutex<i32>) -> void {
   let _g = gate.lock();
-  match TlsConfig::new(files, true, &Vec<u8>::new(), &Vec<u8>::new()) {
+  match TlsConfig::new(files, true, &Vec<u8>::with_capacity(0), &Vec<u8>::with_capacity(0)) {
     Result<TlsConfig, TlsError>::Ok(c) => {
       c.warm();
     },
@@ -392,7 +392,7 @@ fn load_netrc(files : &Files, env : &Environment, cfg : &Config) -> Netrc {
 }
 
 fn clone_env(vars : &Vec<EnvVar>) -> Vec<EnvVar> {
-  let mut out = Vec<EnvVar>::new();
+  let mut out = Vec<EnvVar>::with_capacity(0);
   for v in vars.iter() {
     out.push(EnvVar {
       name : clone_bytes(&v.name),
@@ -436,7 +436,7 @@ stdin : &mut Stdin, console : &mut Console, columns : i32) -> Result<i32, Failur
       match set_variable(parser, files, env, stdin, console, &stop.variable, columns) {
         Result<i32, VariableError>::Ok(_n) => {},
         Result<i32, VariableError>::Err(e) => {
-          let mut m = Vec<u8>::new();
+          let mut m = Vec<u8>::with_capacity(0);
           if e.line.len() > 0 && parser.errors_shown() {
             append(&mut m, &e.line);
             push_lit(&mut m, "\ncurl: ");
@@ -554,7 +554,8 @@ console : &mut Console, input : &Vec<u8>, columns : i32) -> Result<i32, Variable
   let spec = match parse_variable(input) {
     Result<VariableSpec, i32>::Ok(v) => { v },
     Result<VariableSpec, i32>::Err(_e) => {
-      return variable_error(Vec<u8>::new(), "syntax error in --variable argument", FAILED_INIT);
+      return variable_error(Vec<u8>::with_capacity(0), "syntax error in --variable argument",
+        FAILED_INIT);
     }
   };
   if spec.bad_name {
@@ -565,7 +566,7 @@ console : &mut Console, input : &Vec<u8>, columns : i32) -> Result<i32, Variable
     print_warnings(console, parser, columns);
     return Result<i32, VariableError>::Ok(0);
   }
-  let mut content = Vec<u8>::new();
+  let mut content = Vec<u8>::with_capacity(0);
   let mut have = false;
   if spec.from_env {
     match env_lookup(env, &spec.name) {
@@ -589,7 +590,7 @@ console : &mut Console, input : &Vec<u8>, columns : i32) -> Result<i32, Variable
         },
         Result<Vec<u8>, Failure>::Err(_f) => {
           let reason = open_error_text(files, &spec.rest);
-          let mut line = Vec<u8>::new();
+          let mut line = Vec<u8>::with_capacity(0);
           if reason.len() > 0 {
             line = lit("Failed to open ");
             append(&mut line, &spec.rest);
@@ -656,7 +657,7 @@ console : &mut Console, columns : i32, levels : i32) -> Result<i32, ConfigError>
   if eq_lit(name, "-") {
     shown = lit("<stdin>");
   }
-  let mut text = Vec<u8>::new();
+  let mut text = Vec<u8>::with_capacity(0);
   match read_file(files, stdin, name) {
     Result<Vec<u8>, Failure>::Ok(bytes) => {
       text = bytes;
@@ -665,7 +666,7 @@ console : &mut Console, columns : i32, levels : i32) -> Result<i32, ConfigError>
       error_line(console, parser, &lit_then("cannot read config from '", &lit_then_lit(&shown, "'")),
         columns);
       return Result<i32, ConfigError>::Err(ConfigError {
-        text : Vec<u8>::new(),
+        text : Vec<u8>::with_capacity(0),
         reason : lit("error encountered when reading a file"),
         code : READ_ERROR
       });
@@ -716,7 +717,7 @@ console : &mut Console, columns : i32, levels : i32) -> Result<i32, ConfigError>
           if levels - 1 < 0 {
             error_line(console, parser, &lit("Max config file recursion level reached (5)"), columns);
             nested = Result<i32, ConfigError>::Err(ConfigError {
-              text : Vec<u8>::new(),
+              text : Vec<u8>::with_capacity(0),
               reason : lit("is badly used here"),
               code : FAILED_INIT
             });
@@ -787,7 +788,7 @@ fn print_version(console : &mut Console) -> void {
 }
 
 fn print_help(console : &mut Console) -> void {
-  let mut m = Vec<u8>::new();
+  let mut m = Vec<u8>::with_capacity(0);
   push_lit(&mut m, "Usage: curl [options...] <url>\n");
   push_lit(&mut m, "securl: the curl tool for HTTP/1.1 and HTTPS, written in Vx. Options:\n");
   push_lit(&mut m, " -d, --data <data>          HTTP POST data (--data-ascii, --data-raw, --data-binary)\n");
@@ -903,7 +904,7 @@ url_text : &Vec<u8>) -> Result<OutputPlan, Failure> {
 fn stdout_plan() -> OutputPlan {
   return OutputPlan {
     to_stdout : true,
-    path : Vec<u8>::new(),
+    path : Vec<u8>::with_capacity(0),
     remote : false,
     null : false,
     dash : false
@@ -948,7 +949,7 @@ struct OutputState {
 
 fn empty_output_state() -> OutputState {
   return OutputState {
-    path : Vec<u8>::new(),
+    path : Vec<u8>::with_capacity(0),
     created : false,
     written : false,
     bytes : 0i64,
@@ -957,9 +958,9 @@ fn empty_output_state() -> OutputState {
     later_in_group : false,
     resume : 0i64,
     resume_current : false,
-    warning : Vec<u8>::new(),
+    warning : Vec<u8>::with_capacity(0),
     asked : false,
-    made : Vec<u8>::new()
+    made : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1389,7 +1390,7 @@ fn close_form_group(open_parts : &mut Vec<FormPart>, open_fields : &mut Vec<Vec<
 parts : &mut Vec<FormPart>) -> void {
   match open_parts.pop() {
     Option<FormPart>::Some(open) => {
-      let mut fields = Vec<FormPart>::new();
+      let mut fields = Vec<FormPart>::with_capacity(0);
       match open_fields.pop() {
         Option<Vec<FormPart>>::Some(f) => {
           fields = f;
@@ -1405,7 +1406,7 @@ parts : &mut Vec<FormPart>) -> void {
 
 fn read_data_files(files : &Files, stdin : &mut Stdin, console : &mut Console, cfg : &Config,
 parts : &Vec<DataPart>) -> Vec<Vec<u8>> {
-  let mut contents = Vec<Vec<u8>>::new();
+  let mut contents = Vec<Vec<u8>>::with_capacity(0);
   for part in parts.iter() {
     match data_file_name(part) {
       Option<Vec<u8>>::Some(name) => {
@@ -1418,12 +1419,12 @@ parts : &Vec<DataPart>) -> Vec<Vec<u8>> {
             append(&mut m, &name);
             push_lit(&mut m, "\", this makes an empty POST.");
             console.to_stderr(&message_lines("Warning: ", &m, cfg.columns));
-            contents.push(Vec<u8>::new());
+            contents.push(Vec<u8>::with_capacity(0));
           }
         }
       },
       Option<Vec<u8>>::None() => {
-        contents.push(Vec<u8>::new());
+        contents.push(Vec<u8>::with_capacity(0));
       }
     }
   }
@@ -1468,10 +1469,10 @@ fn server_tls_config(files : &Files, cfg : &Config, with_cert : bool) -> Result<
 /// and the curves of the transfer. With no `--doh-url`, settings that load nothing.
 fn doh_tls_config(files : &Files, cfg : &Config) -> Result<TlsConfig, TlsError> {
   if cfg.doh_url.len() == 0 {
-    return TlsConfig::new(files, true, &Vec<u8>::new(), &Vec<u8>::new());
+    return TlsConfig::new(files, true, &Vec<u8>::with_capacity(0), &Vec<u8>::with_capacity(0));
   }
   let mut tls = TlsConfig::new(files, cfg.doh_insecure, &cfg.cacert, &cfg.capath)?;
-  tls.set_groups(&cfg.curves, &Vec<u8>::new());
+  tls.set_groups(&cfg.curves, &Vec<u8>::with_capacity(0));
   if cfg.has_crlfile {
     tls.use_crl_file(files, &cfg.crlfile);
   }
@@ -1497,14 +1498,14 @@ cfg : &Config, session : &mut Session, gate : &Mutex<i32>) -> i32 {
   let mut request_body = build_body(&cfg.data, &contents);
 
   // A form (`-F`): read the files of its fields, and make the multipart body.
-  let mut form_boundary = Vec<u8>::new();
-  let mut parts = Vec<FormPart>::new();
+  let mut form_boundary = Vec<u8>::with_capacity(0);
+  let mut parts = Vec<FormPart>::with_capacity(0);
   if cfg.forms.len() > 0 {
     // The multipart parts that `(` opened and no `)` closed yet, each with its fields so far.
-    let mut open_parts = Vec<FormPart>::new();
-    let mut open_fields = Vec<Vec<FormPart>>::new();
+    let mut open_parts = Vec<FormPart>::with_capacity(0);
+    let mut open_fields = Vec<Vec<FormPart>>::with_capacity(0);
     for arg in cfg.forms.iter() {
-      let mut warnings = Vec<u8>::new();
+      let mut warnings = Vec<u8>::with_capacity(0);
       let mut parsed_form = parse_form(&arg.text, arg.literal, &mut warnings);
       let mut bad_close = false;
       match &parsed_form {
@@ -1527,7 +1528,7 @@ cfg : &Config, session : &mut Session, gate : &Mutex<i32>) -> i32 {
           let mut part = parsed;
           if opens_group(&part) {
             open_parts.push(part);
-            open_fields.push(Vec<FormPart>::new());
+            open_fields.push(Vec<FormPart>::with_capacity(0));
           } else if closes_group(&part) {
             close_form_group(&mut open_parts, &mut open_fields, &mut parts);
           } else {
@@ -1597,7 +1598,7 @@ cfg : &Config, session : &mut Session, gate : &Mutex<i32>) -> i32 {
 
   // The cookie engine runs for this group when `-b` names a file or `-c` a jar. `main` reads
   // the files with its file right, and the transfers get the jar without that right.
-  let mut cookie_texts = Vec<Vec<u8>>::new();
+  let mut cookie_texts = Vec<Vec<u8>>::with_capacity(0);
   for name in cfg.cookie_files.iter() {
     match read_file(files, stdin, name) {
       Result<Vec<u8>, Failure>::Ok(text) => {
@@ -1958,7 +1959,7 @@ session : &mut Session, fail_first : bool) -> i32 {
     }
     let mut up_round = 0;
     loop {
-      let mut upload_name = Vec<u8>::new();
+      let mut upload_name = Vec<u8>::with_capacity(0);
       if up_glob.literal {
         if up_round > 0 {
           break;
@@ -1990,7 +1991,7 @@ session : &mut Session, fail_first : bool) -> i32 {
       }
       let mut url_round = 0;
       loop {
-        let mut url_text = Vec<u8>::new();
+        let mut url_text = Vec<u8>::with_capacity(0);
         if url_glob.literal {
           if url_round > 0 {
             break;
@@ -2007,7 +2008,7 @@ session : &mut Session, fail_first : bool) -> i32 {
           }
         }
         url_round = url_round + 1;
-        let mut stdin_body = Vec<u8>::new();
+        let mut stdin_body = Vec<u8>::with_capacity(0);
         if uploads && !cfg.head && is_stdin_upload(&upload_name) {
           stdin_body = read_stdin(stdin);
         }
@@ -2076,7 +2077,7 @@ fn host_key(text : &Vec<u8>, cfg : &Config) -> Vec<u8> {
       return key;
     },
     Result<Url, Failure>::Err(_f) => {
-      return Vec<u8>::new();
+      return Vec<u8>::with_capacity(0);
     }
   }
 }
@@ -2085,7 +2086,7 @@ fn host_key(text : &Vec<u8>, cfg : &Config) -> Vec<u8> {
 /// upload file of its `-T` glob, and for each of those, each URL of its URL glob. A glob that
 /// does not parse fails with curl's message.
 fn parallel_jobs(console : &mut Console, cfg : &Config) -> Result<Vec<ParallelJob>, i32> {
-  let mut jobs = Vec<ParallelJob>::new();
+  let mut jobs = Vec<ParallelJob>::with_capacity(0);
   let mut index = 0;
   for node in cfg.nodes.iter() {
     if !node.has_url {
@@ -2107,7 +2108,7 @@ fn parallel_jobs(console : &mut Console, cfg : &Config) -> Result<Vec<ParallelJo
     }
     let mut up_round = 0;
     loop {
-      let mut upload_name = Vec<u8>::new();
+      let mut upload_name = Vec<u8>::with_capacity(0);
       if up_glob.literal {
         if up_round > 0 {
           break;
@@ -2139,7 +2140,7 @@ fn parallel_jobs(console : &mut Console, cfg : &Config) -> Result<Vec<ParallelJo
       }
       let mut url_round = 0;
       loop {
-        let mut url_text = Vec<u8>::new();
+        let mut url_text = Vec<u8>::with_capacity(0);
         if url_glob.literal {
           if url_round > 0 {
             break;
@@ -2284,7 +2285,7 @@ forms : &Vec<FormPart>, input : ParallelInput, worker : i32, pool : &mut Option<
     }
   }
   let node = cfg.nodes.get_ref(x.job.node);
-  let no_stdin = Vec<u8>::new();
+  let no_stdin = Vec<u8>::with_capacity(0);
   let step = run_url(network, files, &no_stdin, &mut console, tls, cfg, headers,
     request_body, query, x.other_kind, form_boundary, forms, &mut session, x.first,
     x.index == 0, node, &x.job.url, x.job.uploads, &x.job.upload_name, &x.job.out_glob);
@@ -2322,7 +2323,7 @@ fn run_parallel(network : &Network, files : &Files, console : &mut Console, tls 
 cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>, query : &Vec<u8>,
 other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>, session : &mut Session,
 fail_first : bool) -> i32 {
-  let mut jobs = Vec<ParallelJob>::new();
+  let mut jobs = Vec<ParallelJob>::with_capacity(0);
   match parallel_jobs(console, cfg) {
     Result<Vec<ParallelJob>, i32>::Ok(j) => {
       jobs = j;
@@ -2351,8 +2352,8 @@ other_kind : i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>, session : &m
 fail_first : bool, jobs : &Vec<ParallelJob>, hub_tx : &Sender<MuxCmd>,
 hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Mutex<Option<Pool>>) -> i32 {
   let count = jobs.len();
-  let mut hosts = Vec<Vec<u8>>::new();
-  let mut running = Vec<bool>::new();
+  let mut hosts = Vec<Vec<u8>>::with_capacity(0);
+  let mut running = Vec<bool>::with_capacity(0);
   for job in jobs.iter() {
     hosts.push(clone_bytes(&job.host));
     running.push(false);
@@ -2367,9 +2368,9 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Mutex<Option<Pool>>) -
   let numbers = Mutex<Numbers>::new(Numbers {
     next : 0
   });
-  let mut mailboxes = Vec<Option<Sender<Option<ParallelInput>>>>::new();
-  let mut slots = Vec<Option<Receiver<Option<ParallelInput>>>>::new();
-  let mut idle = Vec<i32>::new();
+  let mut mailboxes = Vec<Option<Sender<Option<ParallelInput>>>>::with_capacity(0);
+  let mut slots = Vec<Option<Receiver<Option<ParallelInput>>>>::with_capacity(0);
+  let mut idle = Vec<i32>::with_capacity(0);
   let mut w = 0;
   while w < workers {
     let (mailbox, inbox) = channel<Option<ParallelInput>>(2i64);
@@ -2381,7 +2382,7 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Mutex<Option<Pool>>) -
   let inboxes = Mutex<Inboxes>::new(Inboxes {
     slots : slots
   });
-  let mut started = Vec<bool>::new();
+  let mut started = Vec<bool>::with_capacity(0);
   let mut k = 0;
   while k < count {
     started.push(false);
@@ -2517,7 +2518,7 @@ input : ParallelInput) -> void {
 
 /// A copy of the job `job`, for its task.
 fn copy_job(job : &ParallelJob) -> ParallelJob {
-  let mut out_glob = Result<Vec<u8>, GlobError>::Ok(Vec<u8>::new());
+  let mut out_glob = Result<Vec<u8>, GlobError>::Ok(Vec<u8>::with_capacity(0));
   match &job.out_glob {
     Result<Vec<u8>, GlobError>::Ok(name) => {
       out_glob = Result<Vec<u8>, GlobError>::Ok(clone_bytes(name));
@@ -2596,7 +2597,7 @@ fn method_notes(console : &mut Console, cfg : &Config, kind : i32) -> void {
 /// as curl's `file2string`, or `""` when the file is empty or does not open, after curl's
 /// warning.
 fn etag_compare_header(console : &mut Console, files : &Files, cfg : &Config) -> Vec<u8> {
-  let mut etag = Vec<u8>::new();
+  let mut etag = Vec<u8>::with_capacity(0);
   match read_path(files, &cfg.etag_compare) {
     Result<Vec<u8>, Failure>::Ok(bytes) => {
       for b in bytes.iter() {
@@ -2793,7 +2794,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
     append(&mut url_text, url);
   }
   let mut this_kind = other_kind;
-  let mut upload_body = Vec<u8>::new();
+  let mut upload_body = Vec<u8>::with_capacity(0);
   // A regular file goes as the transfer reads it, as curl reads it, so that it is never all in
   // memory. `--crlf` changes its bytes, so it is read first.
   let mut upload_file = Option<ReqBody>::None();
@@ -2810,7 +2811,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
     // The caller read standard input, before the transfer, when it is the upload.
     let mut read = Result<Vec<u8>, Failure>::Ok(clone_bytes(stdin_body));
     if upload_file.is_some() {
-      read = Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+      read = Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
     } else if !from_stdin {
       read = read_path(files, &source);
     }
@@ -2850,7 +2851,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
     upload_body = converted;
   }
   let crlf_post = cfg.crlf && this_kind == REQ_POST && request_body.len() > 0;
-  let mut crlf_body = Vec<u8>::new();
+  let mut crlf_body = Vec<u8>::with_capacity(0);
   if crlf_post {
     crlf_body = crlf_lines(request_body);
   }
@@ -2859,7 +2860,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
   rate_wait(console, cfg, session);
 
   // The body of each try, which a try reads from its start.
-  let mut req_body = memory_body(Vec<u8>::new());
+  let mut req_body = memory_body(Vec<u8>::with_capacity(0));
   if this_kind == REQ_PUT {
     match upload_file {
       Option<ReqBody>::Some(b) => {
@@ -2877,7 +2878,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
   let mut info = new_info();
   let mut state = empty_output_state();
   let mut code = 0;
-  let mut message = Vec<u8>::new();
+  let mut message = Vec<u8>::with_capacity(0);
   // `--retry`: the tries left, the wait that doubles, and when the first try started.
   let mut retry_left = cfg.retry;
   let mut retry_sleep = cfg.retry_delay_ms;
@@ -2885,7 +2886,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
   let mut retries = 0;
   let mut created = false;
   let mut keep = false;
-  let mut made = Vec<u8>::new();
+  let mut made = Vec<u8>::with_capacity(0);
   // The progress meter, or with `-#` curl's own progress bar, goes on over the tries. curl
   // draws neither when the output goes to a terminal.
   let first_resume = source_resume(files, cfg, &plan, uploads);
@@ -2913,7 +2914,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
     state.retrying = retries > 0;
     state.later_in_group = !group_first;
     code = 0;
-    message = Vec<u8>::new();
+    message = Vec<u8>::with_capacity(0);
     let mut refused = false;
     let mut result = Result<i32, Failure>::Ok(0);
     if session.writes_source {
@@ -3017,7 +3018,7 @@ uploads : bool, upload_name : &Vec<u8>, out_glob : &Result<Vec<u8>, GlobError>) 
       url : clone_bytes(&url_text),
       xfer_id : console.xfer_id()
     };
-    let mut warnings = Vec<u8>::new();
+    let mut warnings = Vec<u8>::with_capacity(0);
     let pieces = format_write_out(&cfg.write_out, &info, &ctx, &mut warnings);
     if warnings.len() > 0 {
       console.to_stderr(&warnings);
@@ -3128,7 +3129,7 @@ post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
   }
   let mut body_output = stdout_output();
   if plan.to_stdout && stdout_is_terminal() {
-    let mut warning = Vec<u8>::new();
+    let mut warning = Vec<u8>::with_capacity(0);
     if !cfg.silent {
       warning = message_lines("Warning: ", &lit("Binary output can mess up your terminal. Use \"--output -\" to tell curl to output it to your terminal anyway, or consider \"--output <FILE>\" to save to a file."), cfg.columns);
     }
@@ -3160,7 +3161,7 @@ post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
     save_etag : cfg.has_etag_save,
     etag_to_stdout : eq_lit(&cfg.etag_save, "-"),
     has_etag : false,
-    etag : Vec<u8>::new()
+    etag : Vec<u8>::with_capacity(0)
   };
   // The right to open this one output file, which is all of the file right that the transfer
   // gets.
@@ -3173,7 +3174,7 @@ post_size_unknown : bool, info : &mut TransferInfo, state : &mut OutputState)
   if sinks.body.is_pending() && sinks.body.has_held() && !state.asked {
     // Bytes went to the output, such as the head of `-i`, but the transfer ended before the
     // body: curl had made the file for them.
-    let empty = Vec<u8>::new();
+    let empty = Vec<u8>::with_capacity(0);
     match opener(&empty, false) {
       Result<File, Failure>::Ok(f) => {
         let _a = sinks.body.attach(f);

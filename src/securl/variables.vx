@@ -71,7 +71,7 @@ fn apply_functions(value : &Vec<u8>, funcs : &Vec<u8>) -> Result<Vec<u8>, Vec<u8
   while f < funcs.len() && funcs.get(f) != 125u8 {
     // A `:` before each function.
     f = f + 1;
-    let mut out = Vec<u8>::new();
+    let mut out = Vec<u8>::with_capacity(0);
     if function_at(funcs, f, "trim") {
       f = f + 4;
       let mut start = 0;
@@ -122,7 +122,7 @@ fn apply_functions(value : &Vec<u8>, funcs : &Vec<u8>) -> Result<Vec<u8>, Vec<u8
 /// backslash of each `\{{`. Warnings go to `warnings`; an error gives curl's error line.
 pub fn expand_variables(input : &Vec<u8>, vars : &Vec<Variable>, warnings : &mut Vec<Vec<u8>>)
 -> Result<Option<Vec<u8>>, Vec<u8>> {
-  let mut out = Vec<u8>::new();
+  let mut out = Vec<u8>::with_capacity(0);
   let mut added = false;
   let open = lit("{{");
   let close = lit("}}");
@@ -175,7 +175,7 @@ pub fn expand_variables(input : &Vec<u8>, vars : &Vec<Variable>, warnings : &mut
         warnings.push(lit_then("bad variable name: ", &name));
         append_range(&mut out, input, envp, clp + 2);
       } else {
-        let mut value = Vec<u8>::new();
+        let mut value = Vec<u8>::with_capacity(0);
         match variable_content(vars, &name) {
           Option<Vec<u8>>::Some(c) => {
             value = c;
@@ -249,13 +249,13 @@ fn number_at(t : &Vec<u8>, at : i32, end : &mut i32) -> Option<i64> {
 pub fn parse_variable(input : &Vec<u8>) -> Result<VariableSpec, i32> {
   let mut spec = VariableSpec {
     from_env : false,
-    name : Vec<u8>::new(),
+    name : Vec<u8>::with_capacity(0),
     bad_name : false,
     has_more : false,
     start : 0i64,
     end : 9223372036854775807i64,
     source : VARIABLE_NONE,
-    rest : Vec<u8>::new()
+    rest : Vec<u8>::with_capacity(0)
   };
   let mut i = 0;
   if input.len() > 0 && input.get(0) == 37u8 {
@@ -321,7 +321,7 @@ pub fn parse_variable(input : &Vec<u8>) -> Result<VariableSpec, i32> {
 pub fn variable_range(content : &Vec<u8>, start : i64, end : i64) -> Vec<u8> {
   let len = content.len() as i64;
   if start >= len {
-    return Vec<u8>::new();
+    return Vec<u8>::with_capacity(0);
   }
   let mut last = end;
   if last >= len {
