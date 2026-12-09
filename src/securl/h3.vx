@@ -761,23 +761,20 @@ fn send_all(h : &mut H3, c : &mut Conn, s : i32, bytes : &Vec<u8>, fin : bool)
 -> Result<bool, Failure> {
   let mut at = 0;
   loop {
-    let mut end = at + 65536;
-    if end > bytes.len() {
-      end = bytes.len();
-    }
-    let piece = range_of(bytes, at, end);
-    let last = end == bytes.len();
-    let n = match c.stream.quic_send(s, &piece, fin && last) {
+    // All that is left in one write, with no copy: OpenSSL takes what its buffer holds, and
+    // handles the events of QUIC after each write.
+    let left = bytes.len() - at;
+    let n = match c.stream.quic_send(s, bytes, at, bytes.len(), fin) {
       Result<i32, TlsError>::Ok(sent) => { sent },
       Result<i32, TlsError>::Err(e) => {
         return Result<bool, Failure>::Err(quic_failure(h, c, e));
       }
     };
     at = at + n;
-    if at == bytes.len() && (n == piece.len()) {
+    if at == bytes.len() {
       return Result<bool, Failure>::Ok(true);
     }
-    if n < piece.len() {
+    if n < left {
       let _p = pump_or_wait(h, c, s)?;
       if s == h.request && (h.end_stream || h.reset) {
         return Result<bool, Failure>::Ok(false);

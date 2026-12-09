@@ -3595,13 +3595,17 @@ impl NetStream {
     return unsafe { SSL_get_stream_id(self.streams.get(h)) } as i64;
   }
 
-  /// Send what QUIC's flow control takes now of `bytes` on the stream `h`, and give how many
-  /// bytes went. With `fin`, the stream ends after the last byte, once all of them went: a
-  /// call with no bytes and `fin` only ends it.
-  pub fn quic_send(self : &mut NetStream, h : i32, bytes : &Vec<u8>, fin : bool)
-  -> Result<i32, TlsError> {
+  /// Send what QUIC's flow control takes now of `bytes[start..end)` on the stream `h`, and give
+  /// how many bytes went. With `fin`, the stream ends after the last byte, once all of them
+  /// went: a call with no bytes and `fin` only ends it. Stops the program for a range outside
+  /// `bytes`.
+  pub fn quic_send(self : &mut NetStream, h : i32, bytes : &Vec<u8>, start : i32, end : i32,
+  fin : bool) -> Result<i32, TlsError> {
+    if start < 0 || end < start || end > bytes.len() {
+      panic("quic_send: a range outside the bytes");
+    }
     let s = self.streams.get(h);
-    if bytes.len() == 0 {
+    if end == start {
       if fin && unsafe { SSL_stream_conclude(s, 0u64) } != 1 {
         let error = take_openssl_error();
         return Result<i32, TlsError>::Err(write_failure(SSL_ERROR_SSL, &error));
@@ -3615,8 +3619,8 @@ impl NetStream {
     let mut written = Vec<u64>::new();
     written.push(0u64);
     let r = unsafe {
-      SSL_write_ex2(s, bytes.as_mut_ptr() as *const u8, bytes.len() as u64, flags,
-        written.as_mut_ptr())
+      SSL_write_ex2(s, add(bytes.as_mut_ptr() as *const u8, start as usize), (end - start) as u64,
+        flags, written.as_mut_ptr())
     };
     if r == 1 {
       return Result<i32, TlsError>::Ok(written.get(0) as i32);
