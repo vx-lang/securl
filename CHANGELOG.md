@@ -35,8 +35,9 @@
   (curl: 2,600).
 - **A read waits with `poll`,** where it waited through a thread of the runtime of Vx, two
   switches of thread each. 100 MB over HTTPS: 56 ms in the place of 62 (curl: 55).
-- **HTTP/2 uploads:** each DATA frame fills one TLS record, where a frame of 16 KB took two.
-  100 MB: 81 ms in the place of 99 (curl: 88).
+- **HTTP/2 uploads:** each DATA frame fills one TLS record, where a frame of 16 KB took two,
+  and a piece of the file is not copied after its read. 100 MB: 77 ms in the place of 99
+  (curl: 88).
 - **A request goes again up to 5 times,** as in libcurl, when its connection died in the pool
   or the server refused its stream, not once.
 - **`-Z` reuses its threads:** at most `--parallel-max` workers run the transfers, one after
@@ -47,12 +48,13 @@
   registers, decodes most sequences with no call, runs the sequences of a block in one step,
   and takes each Huffman literal from one entry of a table; brotli decodes each command in one
   straight path, with a 64-bit window and flat tables; gzip copies a match in one step. 100 MB
-  of text: zstd 120 ms in the place of 236, brotli 176 in the place of 319, gzip 216 in the
-  place of 296 (curl: 93, 154, 260).
+  of text: zstd 121 ms in the place of 236, brotli 180 in the place of 319, gzip 215 in the
+  place of 296 (curl: 93, 156, 257).
 - **HTTPS starts sooner:** as in curl, the client hello goes before the certificate
-  authorities load, `localhost` connects with no task of its own, and OpenSSL makes its
-  contexts while the first transfer connects. One request: 4.6 ms in the place of 5.3 (curl:
-  4.1).
+  authorities load, and `localhost` connects with no task of its own. OpenSSL loads its
+  algorithms while securl reads the command line, as curl's global init does, makes the
+  context of QUIC only for HTTP/3, and does not clean up at exit. The preface of HTTP/2 goes
+  with the first request in one record. One request: 4.4 ms in the place of 5.3 (curl: 4.1).
 - **`-Z` wakes fewer threads:** `run_jobs` makes the mailboxes of the workers, which were all
   in one bucket of the waits of Vx, so each job woke every worker, and a worker keeps its idle
   connection for its next transfer with no lock. 1000 requests, 50 at a time, HTTP/1.1: 37 ms
@@ -62,6 +64,12 @@
   With less work for each request (no copy of the TLS session of a reused connection, nor of
   the rest of the buffer of HTTP/3): 1000 requests over HTTP/3 take 87 ms in the place of 102
   (curl: 77).
+- **Fixed:** `-Z` over HTTP/2 opened up to 100 streams on a new connection before the
+  SETTINGS of the server came, and each stream that the server refused above its limit was a
+  try of the transfer, as was a request that waited for a stream when the server sent GOAWAY.
+  Against nginx with 8 streams and 50 requests on a connection, 12% to 38% of the runs of 300
+  transfers failed with "tried 5 times" (curl: none). Now a new connection opens one stream
+  until the SETTINGS, and a request that was not sent goes again with no try counted.
 - **Fixed:** a reused HTTP/2 connection waited 20 ms before each request (#29); `-Z` kept only
   5 connections for the next transfers, as an easy handle does, where libcurl's multi handle
   keeps twice as many as run (#30); an upload over HTTP/3 could stop for seconds, or for good
