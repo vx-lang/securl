@@ -2401,14 +2401,13 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Mutex<Option<Pool>>) -
     spawn {
       run_hub(hub_given, hub_pool)
     };
-    let mut spawned = 0;
-    while spawned < workers {
-      spawn {
-        parallel_worker(network, files, tls, cfg, headers, request_body, query, form_boundary,
-          forms, &inboxes, &numbers)
-      };
-      spawned = spawned + 1;
-    }
+    // The first worker starts first: its transfer opens the connection while the others start,
+    // and their jobs wait in their mailboxes. A thread takes some 40 µs to start.
+    spawn {
+      parallel_worker(network, files, tls, cfg, headers, request_body, query, form_boundary,
+        forms, &inboxes, &numbers)
+    };
+    let mut spawned = 1;
     while ended < count {
       while first < count && started.get(first) {
         first = first + 1;
@@ -2439,6 +2438,13 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Mutex<Option<Pool>>) -
           });
         }
         i = i + 1;
+      }
+      while spawned < workers {
+        spawn {
+          parallel_worker(network, files, tls, cfg, headers, request_body, query, form_boundary,
+            forms, &inboxes, &numbers)
+        };
+        spawned = spawned + 1;
       }
       let got = rx.recv();
       match got {
