@@ -53,6 +53,12 @@ const FLAG_PRIORITY : i32 = 32;
 const MAX_STREAM : i32 = 2147483647;
 // The largest frame that securl takes: the default of SETTINGS_MAX_FRAME_SIZE.
 const MAX_FRAME_IN : i32 = 16384;
+// The most bytes of a body in a DATA frame: with its 9 bytes of header, a frame fills one TLS
+// record of 16 KiB, as curl's frames go in whole records. A frame of 16 KiB took two records,
+// and two writes of the socket.
+const DATA_IN_RECORD : i64 = 16375i64;
+// The bytes of a body between two looks for a response that came first, as curl's 64 KiB.
+const SEND_BEFORE_LOOK : i64 = 65536i64;
 // The window that securl gives the server, on the stream and on the connection.
 const RECV_WINDOW : i64 = 1048576i64;
 // The window of a new stream and connection before SETTINGS say more.
@@ -898,6 +904,8 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
     return Result<i32, Failure>::Ok(0);
   }
   let mut sent = 0i64;
+  // The bytes sent since the last look for a response.
+  let mut unlooked = 0i64;
   while sent < body.len() {
     // Wait for room in both windows.
     while h.send_conn <= 0i64 || h.send_stream <= 0i64 {
@@ -912,14 +920,14 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
       }
       let _c = handle_control(h, c, &f)?;
     }
-    // At most 16 KiB, a TLS record, as curl's frames: a server may allow frames and windows of
-    // megabytes, and each frame is a piece of the body in memory.
+    // At most a TLS record: a server may allow frames and windows of megabytes, and each frame
+    // is a piece of the body in memory.
     let mut size = body.len() - sent;
     if size > (h.peer_max_frame as i64) {
       size = h.peer_max_frame as i64;
     }
-    if size > 16384i64 {
-      size = 16384i64;
+    if size > DATA_IN_RECORD {
+      size = DATA_IN_RECORD;
     }
     if size > h.send_conn {
       size = h.send_conn;
@@ -944,16 +952,20 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
     h.send_conn = h.send_conn - size;
     h.send_stream = h.send_stream - size;
     sent = end;
-    // libcurl reads while it sends: a response that came stops the body too.
-    if sent < body.len() && c.has_input() && c.wait_readable(0i64)? {
-      let r = read_frame(c, h.stream)?;
-      if (r.kind == FRAME_DATA || r.kind == FRAME_HEADERS) && r.stream == h.stream {
-        h.has_pending = true;
-        h.pending = r;
-        h.body_sent = sent;
-        return Result<i32, Failure>::Ok(0);
+    unlooked = unlooked + size;
+    // libcurl reads while it sends, the frames that came: a response stops the body too.
+    if sent < body.len() && unlooked >= SEND_BEFORE_LOOK {
+      unlooked = 0i64;
+      while c.has_input() && c.wait_readable(0i64)? {
+        let r = read_frame(c, h.stream)?;
+        if (r.kind == FRAME_DATA || r.kind == FRAME_HEADERS) && r.stream == h.stream {
+          h.has_pending = true;
+          h.pending = r;
+          h.body_sent = sent;
+          return Result<i32, Failure>::Ok(0);
+        }
+        let _c = handle_control(h, c, &r)?;
       }
-      let _c = handle_control(h, c, &r)?;
     }
   }
   h.sent_end = true;
@@ -2352,9 +2364,9 @@ fn pump(c : &mut Conn, h : &mut H2, s : &mut MuxStream, rings : &mut Vec<Sender<
     if size > (h.peer_max_frame as i64) {
       size = h.peer_max_frame as i64;
     }
-    // At most 16 KiB, a TLS record, as curl's frames.
-    if size > 16384i64 {
-      size = 16384i64;
+    // At most a TLS record.
+    if size > DATA_IN_RECORD {
+      size = DATA_IN_RECORD;
     }
     if size > h.send_conn {
       size = h.send_conn;
