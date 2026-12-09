@@ -89,7 +89,64 @@ fn take_pool(pool : &Mutex<Option<Pool>>) -> Option<Pool> {
   return g.get().take();
 }
 
+// The turns of bells that may wait for the task that rings them.
+const RING_TURNS : i64 = 4096i64;
+
+/// Serve the commands with a second task that rings the bells of the transfers: a wake of a
+/// thread that sleeps is a system call that costs more than the rest of the work of a small
+/// request, and this task's work is what all the transfers wait on.
 fn serve_commands(cmds : &Receiver<MuxCmd>, pool : Pool) -> void {
+  let (ringer, turns) = channel<Vec<Sender<i32>>>(RING_TURNS);
+  // In a `Mutex`, as a task may not borrow a receiver.
+  let given = Mutex<Option<Receiver<Vec<Sender<i32>>>>>::new(
+    Option<Receiver<Vec<Sender<i32>>>>::Some(turns));
+  tasks {
+    spawn {
+      ring_bells(&given)
+    };
+    serve_turns(cmds, pool, &ringer);
+    // An empty turn stops the ringer.
+    let _stop = ringer.send(Vec<Sender<i32>>::new());
+  };
+}
+
+/// Ring each bell of each turn that comes, until an empty turn.
+fn ring_bells(given : &Mutex<Option<Receiver<Vec<Sender<i32>>>>>) -> void {
+  let mut taken = take_turns(given);
+  match taken.take() {
+    Option<Receiver<Vec<Sender<i32>>>>::Some(turns) => {
+      ring_turns(&turns);
+    },
+    Option<Receiver<Vec<Sender<i32>>>>::None() => {}
+  }
+}
+
+fn take_turns(given : &Mutex<Option<Receiver<Vec<Sender<i32>>>>>)
+-> Option<Receiver<Vec<Sender<i32>>>> {
+  let mut g = given.lock();
+  return g.get().take();
+}
+
+fn ring_turns(turns : &Receiver<Vec<Sender<i32>>>) -> void {
+  loop {
+    match turns.recv() {
+      Result<Vec<Sender<i32>>, RecvError>::Ok(bells) => {
+        if bells.len() == 0 {
+          return;
+        }
+        for bell in bells.iter() {
+          let _rang = bell.send(1);
+        }
+      },
+      Result<Vec<Sender<i32>>, RecvError>::Err(_e) => {
+        return;
+      }
+    }
+  }
+}
+
+fn serve_turns(cmds : &Receiver<MuxCmd>, pool : Pool, ringer : &Sender<Vec<Sender<i32>>>)
+-> void {
   let mut p = pool;
   let mut conns = Vec<MuxConn>::new();
   loop {
@@ -110,7 +167,7 @@ fn serve_commands(cmds : &Receiver<MuxCmd>, pool : Pool) -> void {
       }
     }
     let more = serve(&mut conns);
-    settle_all(&mut conns, &mut p);
+    settle_all(&mut conns, &mut p, ringer);
     if !more {
       let mut socks = Sockets {
         fds : Vec<i32>::new()
@@ -248,9 +305,11 @@ fn take_conn(conns : &mut Vec<MuxConn>, at : i32) -> Option<MuxConn> {
 /// The end of a turn of the task: each connection writes its frames, the pool hears what
 /// changed (the streams that ended, the streams that the server allows, or that the connection
 /// takes no new stream), and then the transfers hear of their events, so that a transfer that
-/// goes again on a new connection does not find this one. A connection that takes no new
-/// stream and has none closes.
-fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool) -> void {
+/// goes again on a new connection does not find this one: the bells of the turn go to the
+/// ringer at the end. A connection that takes no new stream and has none closes.
+fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool, ringer : &Sender<Vec<Sender<i32>>>)
+-> void {
+  let mut bells = Vec<Sender<i32>>::new();
   let mut all = replace(conns, Vec<MuxConn>::new());
   loop {
     match all.pop() {
@@ -267,7 +326,7 @@ fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool) -> void {
           m.told_limit = m.limit();
           pool.shared_limit(m.id, m.told_limit as i32);
         }
-        m.ring();
+        m.take_rings(&mut bells);
         m.flush_refusals();
         if !m.gone() || m.busy() {
           conns.push(m);
@@ -277,6 +336,9 @@ fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool) -> void {
         break;
       }
     }
+  }
+  if bells.len() > 0 {
+    let _turn = ringer.send(bells);
   }
 }
 

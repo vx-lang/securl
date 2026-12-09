@@ -1942,12 +1942,12 @@ impl MuxConn {
     }
   }
 
-  /// Ring the bells of the streams that got events in the turn.
-  pub fn ring(self : &mut MuxConn) -> void {
+  /// The bells of the streams that got events in the turn, to `into`, to ring.
+  pub fn take_rings(self : &mut MuxConn, into : &mut Vec<Sender<i32>>) -> void {
     loop {
       match self.rings.pop() {
         Option<Sender<i32>>::Some(bell) => {
-          let _rang = bell.send(1);
+          into.push(bell);
         },
         Option<Sender<i32>>::None() => {
           break;
