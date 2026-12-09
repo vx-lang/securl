@@ -2,6 +2,8 @@
 // and the percent of the transfer, or, while the size is not known, four `#` that fly around a
 // `-=O=-`. The transfer gives it its byte counts as libcurl gives them to curl's progress
 // callback, and it gives back the text to write.
+import core::sync::atomic;
+import std::sync::arc;
 import std::time;
 import std::vec;
 import sys::text;
@@ -351,6 +353,10 @@ struct ParallelMeter {
   speed_ms : Vec<i64>,
   speed_index : i32,
   wrapped : bool,
+  // The tries that started and that the meter does not have yet: a transfer gives its start
+  // with its next counts, its retry or its end (`Console::meter_try`). They count as live, with
+  // their totals not known.
+  waiting : Arc<AtomicI64>,
 }
 
 /// No meter: no `--parallel`, or `-s`, or `--no-progress-meter`.
@@ -377,7 +383,8 @@ pub fn no_meter() -> ParallelMeter {
     speed_ul : Vec<i64>::new(),
     speed_ms : Vec<i64>::new(),
     speed_index : 0,
-    wrapped : false
+    wrapped : false,
+    waiting : Arc<AtomicI64>::new(AtomicI64::new(0))
   };
   let mut i = 0;
   while i < 10 {
@@ -536,6 +543,27 @@ impl ParallelMeter {
     }
   }
 
+  /// The count of the tries that started and that the meter does not have yet, which the
+  /// transfers share.
+  pub fn set_waiting(self : &mut ParallelMeter, waiting : Arc<AtomicI64>) -> void {
+    self.waiting = waiting;
+  }
+
+  /// How many tries started that the meter does not have yet.
+  fn waiting_count(self : &ParallelMeter) -> i64 {
+    let n = self.waiting.get().load(AtomicOrdering::Relaxed);
+    if n < 0i64 {
+      return 0i64;
+    }
+    return n;
+  }
+
+  /// `start_try` for a try that counted as waiting.
+  pub fn start_waiting_try(self : &mut ParallelMeter, slot : i32, kept : i64) -> void {
+    self.start_try(slot, kept);
+    let _n = self.waiting.get().fetch_sub(1i64, AtomicOrdering::Relaxed);
+  }
+
   /// A try of the transfer in `slot` starts, with `kept` bytes of its earlier tries in its file.
   pub fn start_try(self : &mut ParallelMeter, slot : i32, kept : i64) -> void {
     self.slot_room(slot);
@@ -574,7 +602,7 @@ impl ParallelMeter {
 
   /// The line with the same counts, which curl draws each second while no bytes move.
   pub fn tick(self : &mut ParallelMeter) -> Vec<u8> {
-    if self.live_count() == 0i64 {
+    if self.live_count() + self.waiting_count() == 0i64 {
       return Vec<u8>::new();
     }
     return self.line(false);
@@ -646,8 +674,9 @@ impl ParallelMeter {
     let mut all_ul_now = self.ul_done;
     let mut all_dl_total = self.dl_total_done;
     let mut all_ul_total = self.ul_total_done;
-    let mut dl_known = true;
-    let mut ul_known = true;
+    let waiting = self.waiting_count();
+    let mut dl_known = waiting == 0i64;
+    let mut ul_known = waiting == 0i64;
     let mut k = 0;
     while k < self.current.len() {
       if self.current.get(k) {
@@ -701,7 +730,7 @@ impl ParallelMeter {
     }
     let mut live = 0i64;
     if !last {
-      live = self.live_count();
+      live = self.live_count() + waiting;
     }
     out.push(13u8);
     append(&mut out, &padded_right(&meter_percent(dl_known, all_dl_now, all_dl_total), 3));
@@ -712,7 +741,7 @@ impl ParallelMeter {
     out.push(32u8);
     append(&mut out, &max5(all_ul_now));
     out.push(32u8);
-    append(&mut out, &padded_number(self.added, 5));
+    append(&mut out, &padded_number(self.added + waiting, 5));
     out.push(32u8);
     append(&mut out, &padded_number(live, 5));
     push_lit(&mut out, "  ");

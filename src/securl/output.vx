@@ -78,6 +78,9 @@ struct Console {
   // Whether a meter of the screen draws. When none does, as with `-s`, the counts of a transfer
   // go nowhere, and it takes no lock on the screen, which the transfers of `--parallel` share.
   meters : Arc<AtomicBool>,
+  // The tries that started and that the meter of `--parallel` does not have yet, which all
+  // transfers share with it.
+  starts : Arc<AtomicI64>,
   // The transfer started the progress meter, or the bar, of the screen. A transfer of
   // `--parallel` starts neither: it takes the lock of the screen only for the meter of
   // `--parallel`, and gives it its counts at most each COUNTS_MS.
@@ -142,7 +145,7 @@ fn give_try(s : &mut Screen, slot : i32, c : &mut MeterCounts) -> void {
   c.try_waits = false;
   s.progress.start_try();
   s.bar.forget_counts();
-  s.meter.start_try(slot, c.try_kept);
+  s.meter.start_waiting_try(slot, c.try_kept);
 }
 
 /// What a transfer of `--parallel` needs to make its own console in its task: the screen that
@@ -158,11 +161,17 @@ struct ConsoleSeed {
   trace_time : bool,
   meter_slot : i32,
   meters : Arc<AtomicBool>,
+  starts : Arc<AtomicI64>,
 }
 
 /// The flag of `Console.meters` for a new screen, which has no meter.
 pub fn no_meters_yet() -> Arc<AtomicBool> {
   return Arc<AtomicBool>::new(AtomicBool::new(false));
+}
+
+/// The count of `Console.starts` for a new screen.
+pub fn no_starts_yet() -> Arc<AtomicI64> {
+  return Arc<AtomicI64>::new(AtomicI64::new(0));
 }
 
 /// The console of a transfer of `--parallel`, in its task.
@@ -185,6 +194,7 @@ pub fn console_of(seed : ConsoleSeed) -> Console {
     trace_time : seed.trace_time,
     meter_slot : seed.meter_slot,
     meters : seed.meters,
+    starts : seed.starts,
     own_progress : false,
     own_bar : false,
     counts : no_counts()
@@ -205,7 +215,8 @@ impl Console {
       trace_started : self.trace_started,
       trace_time : self.trace_time,
       meter_slot : slot,
-      meters : self.meters.clone()
+      meters : self.meters.clone(),
+      starts : self.starts.clone()
     };
   }
 
@@ -817,6 +828,7 @@ impl Console {
     let mut g = self.screen.get().lock();
     let s = g.get();
     s.meter = meter;
+    s.meter.set_waiting(self.starts.clone());
     self.note_meters(s);
   }
 
@@ -831,7 +843,9 @@ impl Console {
     self.counts = no_counts();
     self.counts.try_waits = true;
     self.counts.try_kept = kept;
-    if !self.own_progress && !self.own_bar {
+    // The meter counts the try as live from now on, and gets it with the lock that comes next.
+    let _n = self.starts.get().fetch_add(1i64, AtomicOrdering::Relaxed);
+    if !self.own_progress && !self.own_bar && kept == 0i64 {
       return;
     }
     let mut g = self.screen.get().lock();

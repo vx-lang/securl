@@ -185,6 +185,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
     trace_time : false,
     meter_slot : 0,
     meters : no_meters_yet(),
+    starts : no_starts_yet(),
     own_progress : false,
     own_bar : false,
     counts : no_counts()
