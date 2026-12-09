@@ -16,6 +16,7 @@
 import core::mem;
 import core::option;
 import core::result;
+import core::sync::atomic;
 import core::time;
 import std::sync::arc;
 import std::sync::channel;
@@ -1884,11 +1885,72 @@ struct MuxConn {
   refusals : Vec<MuxOpen>,
   // The bells to ring at the end of the turn.
   rings : Vec<Sender<i32>>,
+  // What the pool knows of the connection.
+  count : Arc<SharedCount>,
+}
+
+/// What the pool and the task share of a shared connection, with no lock: the streams that the
+/// pool gave out and that did not end yet, how many may be at once, and whether the connection
+/// takes no new stream. A transfer of `--parallel` takes a stream with no lock of the pool,
+/// which each transfer would wait for, and a wait for a lock of Vx wakes all that wait.
+struct SharedCount {
+  streams : AtomicI64,
+  limit : AtomicI64,
+  gone : AtomicBool,
+}
+
+/// The count of a connection with `streams` streams, of `limit` at most.
+pub fn shared_count(streams : i64, limit : i64) -> Arc<SharedCount> {
+  return Arc<SharedCount>::new(SharedCount {
+    streams : AtomicI64::new(streams),
+    limit : AtomicI64::new(limit),
+    gone : AtomicBool::new(false)
+  });
+}
+
+impl SharedCount {
+  /// Take a stream, when the connection takes new streams and has room for one.
+  pub fn reserve(self : &SharedCount) -> bool {
+    loop {
+      if self.gone.load(AtomicOrdering::SeqCst) {
+        return false;
+      }
+      let n = self.streams.load(AtomicOrdering::SeqCst);
+      if n >= self.limit.load(AtomicOrdering::SeqCst) {
+        return false;
+      }
+      match self.streams.compare_exchange(n, n + 1i64, AtomicOrdering::SeqCst,
+        AtomicOrdering::SeqCst) {
+        Result<i64, i64>::Ok(_was) => {
+          return true;
+        },
+        Result<i64, i64>::Err(_now) => {}
+      }
+    }
+  }
+
+  /// `n` streams ended.
+  pub fn release(self : &SharedCount, n : i64) -> void {
+    let _was = self.streams.fetch_sub(n, AtomicOrdering::SeqCst);
+  }
+
+  pub fn set_limit(self : &SharedCount, n : i64) -> void {
+    self.limit.store(n, AtomicOrdering::SeqCst);
+  }
+
+  /// The connection takes no new stream.
+  pub fn set_gone(self : &SharedCount) -> void {
+    self.gone.store(true, AtomicOrdering::SeqCst);
+  }
+
+  pub fn is_gone(self : &SharedCount) -> bool {
+    return self.gone.load(AtomicOrdering::SeqCst);
+  }
 }
 
 /// The connection `conn` with the number `id`, for the task, which writes the frames of a turn
-/// at once.
-pub fn mux_conn(id : i32, conn : Conn) -> MuxConn {
+/// at once. The pool knows of it through `count`.
+pub fn mux_conn(id : i32, conn : Conn, count : Arc<SharedCount>) -> MuxConn {
   let mut c = conn;
   c.cork();
   return MuxConn {
@@ -1902,7 +1964,8 @@ pub fn mux_conn(id : i32, conn : Conn) -> MuxConn {
     failed : false,
     told_limit : MUX_STREAMS,
     refusals : Vec<MuxOpen>::new(),
-    rings : Vec<Sender<i32>>::new()
+    rings : Vec<Sender<i32>>::new(),
+    count : count
   };
 }
 

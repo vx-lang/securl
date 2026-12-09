@@ -319,13 +319,16 @@ fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool, ringer : &Sender<Vec<
         m.flush_writes();
         let n = m.released();
         if n > 0 {
-          pool.streams_done(m.id, n);
+          m.count.get().release(n as i64);
         }
         if m.gone() {
-          pool.shared_gone(m.id);
+          if !m.count.get().is_gone() {
+            m.count.get().set_gone();
+            pool.shared_gone(m.id);
+          }
         } else if m.limit() != m.told_limit {
           m.told_limit = m.limit();
-          pool.shared_limit(m.id, m.told_limit as i32);
+          m.count.get().set_limit(m.told_limit);
         }
         m.take_rings(&mut bells);
         m.flush_refusals();

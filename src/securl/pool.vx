@@ -14,6 +14,7 @@
 // unless `--parallel-immediate`.
 import core::mem;
 import core::option;
+import core::sync::atomic;
 import core::time;
 import std::sync::arc;
 import std::sync::channel;
@@ -706,6 +707,28 @@ struct SharedSlot {
   local : Vec<u8>,
   unix : bool,
   alpn_h2 : bool,
+  count : Arc<SharedCount>,
+}
+
+/// A copy of `s`, with the ticket `ticket`.
+fn copy_slot(s : &SharedSlot, ticket : i64) -> SharedSlot {
+  return SharedSlot {
+    id : s.id,
+    ticket : ticket,
+    hub : s.hub.clone(),
+    remote : clone_bytes(&s.remote),
+    local : clone_bytes(&s.local),
+    unix : s.unix,
+    alpn_h2 : s.alpn_h2,
+    count : s.count.clone()
+  };
+}
+
+/// The shared connection where a handle of the pool took its last stream, for `key`: the next
+/// stream of the handle for `key` comes from its count, with no lock of the pool.
+struct SharedHint {
+  key : ConnKey,
+  slot : SharedSlot,
 }
 
 /// A connection that the task owns, whose streams the transfers of the run share.
@@ -717,8 +740,7 @@ struct SharedConn {
   unix : bool,
   alpn_h2 : bool,
   // The streams that the pool gave out and that did not end yet, and how many may be.
-  streams : i32,
-  limit : i32,
+  count : Arc<SharedCount>,
 }
 
 /// A connection that a transfer opens for `key`, whose streams other transfers may share: they
@@ -751,7 +773,8 @@ struct PoolState {
   opening : Vec<Opening>,
   no_share : Vec<ConnKey>,
   adopting : Vec<MuxConn>,
-  next_ticket : i64,
+  // The next ticket of a stream, which a handle takes with no lock.
+  tickets : Arc<AtomicI64>,
 }
 
 fn new_pool_state() -> PoolState {
@@ -769,7 +792,7 @@ fn new_pool_state() -> PoolState {
     opening : Vec<Opening>::new(),
     no_share : Vec<ConnKey>::new(),
     adopting : Vec<MuxConn>::new(),
-    next_ticket : 0i64
+    tickets : Arc<AtomicI64>::new(AtomicI64::new(0i64))
   };
 }
 
@@ -926,21 +949,22 @@ impl PoolState {
       },
       Option<Sender<MuxCmd>>::None() => {}
     }
-    let ticket = self.next_ticket;
-    for c in self.shared.iter_mut() {
-      if c.streams < c.limit && same_key(&c.key, key) {
+    if hub.is_none() {
+      return Option<SharedSlot>::None();
+    }
+    for c in self.shared.iter() {
+      if same_key(&c.key, key) && c.count.get().reserve() {
         match hub.take() {
           Option<Sender<MuxCmd>>::Some(h) => {
-            c.streams = c.streams + 1;
-            self.next_ticket = ticket + 1i64;
             return Option<SharedSlot>::Some(SharedSlot {
               id : c.id,
-              ticket : ticket,
+              ticket : self.tickets.get().fetch_add(1i64, AtomicOrdering::SeqCst),
               hub : h,
               remote : clone_bytes(&c.remote),
               local : clone_bytes(&c.local),
               unix : c.unix,
-              alpn_h2 : c.alpn_h2
+              alpn_h2 : c.alpn_h2,
+              count : c.count.clone()
             });
           },
           Option<Sender<MuxCmd>>::None() => {}
@@ -1027,6 +1051,10 @@ struct Pool {
   // The workers then seldom wait for the lock, and each wait wakes them all.
   keeps_own : bool,
   own : Option<OwnLink>,
+  // The tickets of the streams (`PoolState::tickets`), and where the handle took its last
+  // stream on a shared connection.
+  tickets : Arc<AtomicI64>,
+  hint : Option<SharedHint>,
 }
 
 /// The idle connection of a worker, and its key.
@@ -1036,10 +1064,14 @@ struct OwnLink {
 }
 
 pub fn new_pool() -> Pool {
+  let state = new_pool_state();
+  let tickets = state.tickets.clone();
   return Pool {
-    shared : Arc<Mutex<PoolState>>::new(Mutex<PoolState>::new(new_pool_state())),
+    shared : Arc<Mutex<PoolState>>::new(Mutex<PoolState>::new(state)),
     keeps_own : false,
-    own : Option<OwnLink>::None()
+    own : Option<OwnLink>::None(),
+    tickets : tickets,
+    hint : Option<SharedHint>::None()
   };
 }
 
@@ -1049,7 +1081,9 @@ impl Pool {
     return Pool {
       shared : self.shared.clone(),
       keeps_own : false,
-      own : Option<OwnLink>::None()
+      own : Option<OwnLink>::None(),
+      tickets : self.tickets.clone(),
+      hint : Option<SharedHint>::None()
     };
   }
 
@@ -1058,7 +1092,9 @@ impl Pool {
     return Pool {
       shared : self.shared.clone(),
       keeps_own : true,
-      own : Option<OwnLink>::None()
+      own : Option<OwnLink>::None(),
+      tickets : self.tickets.clone(),
+      hint : Option<SharedHint>::None()
     };
   }
 
@@ -1101,8 +1137,8 @@ impl Pool {
     g.get().keep(key, link);
   }
 
-  /// The connection of the worker when it fits `key`, else `PoolState::find`. One that does not
-  /// fit goes to the pool.
+  /// The connection of the worker when it fits `key`, else a stream on the shared connection
+  /// of the hint, else `PoolState::find`. One that does not fit goes to the pool.
   pub fn find(self : &mut Pool, key : &ConnKey, mode : i32) -> Found {
     match self.own.take() {
       Option<OwnLink>::Some(o) => {
@@ -1111,15 +1147,76 @@ impl Pool {
           out.link = Option<Link>::Some(o.link);
           return out;
         }
-        let mut g = self.shared.get().lock();
-        let state = g.get();
-        state.keep(o.key, o.link);
-        return state.find(key, mode);
+        let mut out = self.keep_and_find(o, key, mode);
+        self.note_shared(key, &out);
+        return out;
       },
       Option<OwnLink>::None() => {}
     }
+    if mode != SHARE_NONE && key.allows_h2 {
+      match self.hinted(key) {
+        Option<SharedSlot>::Some(slot) => {
+          let mut out = found(FOUND_SHARED, true);
+          out.slot = Option<SharedSlot>::Some(slot);
+          return out;
+        },
+        Option<SharedSlot>::None() => {}
+      }
+    }
+    let mut out = self.find_locked(key, mode);
+    self.note_shared(key, &out);
+    return out;
+  }
+
+  fn keep_and_find(self : &mut Pool, o : OwnLink, key : &ConnKey, mode : i32) -> Found {
+    let mut g = self.shared.get().lock();
+    let state = g.get();
+    state.keep(o.key, o.link);
+    return state.find(key, mode);
+  }
+
+  fn find_locked(self : &mut Pool, key : &ConnKey, mode : i32) -> Found {
     let mut g = self.shared.get().lock();
     return g.get().find(key, mode);
+  }
+
+  /// A stream on the shared connection of the hint, for `key`, when it has room.
+  fn hinted(self : &mut Pool, key : &ConnKey) -> Option<SharedSlot> {
+    let mut room = false;
+    match &self.hint {
+      Option<SharedHint>::Some(h) => {
+        room = same_key(&h.key, key) && h.slot.count.get().reserve();
+      },
+      Option<SharedHint>::None() => {}
+    }
+    if !room {
+      return Option<SharedSlot>::None();
+    }
+    let ticket = self.tickets.get().fetch_add(1i64, AtomicOrdering::SeqCst);
+    match &self.hint {
+      Option<SharedHint>::Some(h) => {
+        return Option<SharedSlot>::Some(copy_slot(&h.slot, ticket));
+      },
+      Option<SharedHint>::None() => {}
+    }
+    return Option<SharedSlot>::None();
+  }
+
+  /// The stream that `out` gives on a shared connection is the hint for the next one.
+  fn note_shared(self : &mut Pool, key : &ConnKey, out : &Found) -> void {
+    self.remember(key, &out.slot);
+  }
+
+  fn remember(self : &mut Pool, key : &ConnKey, slot : &Option<SharedSlot>) -> void {
+    match slot {
+      Option<SharedSlot>::Some(s) => {
+        self.hint = Option<SharedHint>::Some(SharedHint {
+          key : clone_key(key),
+          slot : copy_slot(s, s.ticket)
+        });
+      },
+      Option<SharedSlot>::None() => {}
+    }
   }
 
   /// Share the HTTP/2 connections of `--parallel` through the task that `hub` reaches, or no
@@ -1158,6 +1255,7 @@ impl Pool {
   pub fn adopt(self : &mut Pool, key : &ConnKey, c : Conn) -> Option<SharedSlot> {
     let mut waiters = Vec<Sender<i32>>::new();
     let slot = self.adopt_locked(key, c, &mut waiters);
+    self.remember(key, &slot);
     ring_all(&waiters);
     match &slot {
       Option<SharedSlot>::Some(s) => {
@@ -1184,16 +1282,17 @@ impl Pool {
     *waiters = s.opened_for(key);
     match hub {
       Option<Sender<MuxCmd>>::Some(h) => {
-        let ticket = s.next_ticket;
-        s.next_ticket = ticket + 1i64;
+        // The stream of the transfer that opened it is the first.
+        let count = shared_count(1i64, MUX_LIMIT as i64);
         let slot = SharedSlot {
           id : c.id,
-          ticket : ticket,
+          ticket : s.tickets.get().fetch_add(1i64, AtomicOrdering::SeqCst),
           hub : h,
           remote : clone_bytes(&c.remote_address),
           local : clone_bytes(&c.local_address),
           unix : c.unix,
-          alpn_h2 : c.is_h2()
+          alpn_h2 : c.is_h2(),
+          count : count.clone()
         };
         s.shared.push(SharedConn {
           key : clone_key(key),
@@ -1202,10 +1301,9 @@ impl Pool {
           local : clone_bytes(&c.local_address),
           unix : c.unix,
           alpn_h2 : c.is_h2(),
-          streams : 1,
-          limit : MUX_LIMIT
+          count : count.clone()
         });
-        s.adopting.push(mux_conn(c.id, c));
+        s.adopting.push(mux_conn(c.id, c, count));
         return Option<SharedSlot>::Some(slot);
       },
       Option<Sender<MuxCmd>>::None() => {
@@ -1220,22 +1318,13 @@ impl Pool {
     return replace(&mut g.get().adopting, Vec<MuxConn>::new());
   }
 
-  /// `n` streams of the shared connection `id` ended.
+  /// `n` streams of the shared connection `id` ended. (The task tells the count of a
+  /// connection that it has, with no lock.)
   pub fn streams_done(self : &mut Pool, id : i32, n : i32) -> void {
     let mut g = self.shared.get().lock();
-    for c in g.get().shared.iter_mut() {
+    for c in g.get().shared.iter() {
       if c.id == id {
-        c.streams = c.streams - n;
-      }
-    }
-  }
-
-  /// The shared connection `id` may have `n` streams at once, as its server says.
-  pub fn shared_limit(self : &mut Pool, id : i32, n : i32) -> void {
-    let mut g = self.shared.get().lock();
-    for c in g.get().shared.iter_mut() {
-      if c.id == id {
-        c.limit = n;
+        c.count.get().release(n as i64);
       }
     }
   }
