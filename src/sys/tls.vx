@@ -1038,6 +1038,13 @@ impl TlsConfig {
     return Result<*mut i8, TlsError>::Ok(s.ctx);
   }
 
+  /// Make the contexts now, as the first connection would: the work of OpenSSL, about a
+  /// millisecond, can then run while the transfer resolves and connects.
+  pub fn warm(self : &TlsConfig) -> void {
+    let mut g = self.made.lock();
+    self.make(g.get());
+  }
+
   /// Load the certificate authorities, once, for a handshake whose client hello went. Gives the
   /// error that each connection that checks the server fails with when they did not load.
   fn trust_check(self : &TlsConfig) -> Result<i32, TlsError> {

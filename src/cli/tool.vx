@@ -1647,8 +1647,19 @@ cfg : &Config, session : &mut Session) -> i32 {
               return f.code;
             }
           }
-          let code = run_all(network, files, stdin, console, &settings, cfg, &headers,
-            &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);
+          // With an HTTPS URL first, OpenSSL makes its contexts in a task of their own while the
+          // transfer resolves and connects. curl makes them at its start, before the transfer.
+          let mut code = 0;
+          tasks {
+            if https_first(cfg) {
+              let server = &settings.server;
+              spawn {
+                server.warm()
+              };
+            }
+            code = run_all(network, files, stdin, console, &settings, cfg, &headers,
+              &request_body, &query, other_kind, &form_boundary, &parts, session, hsts_too_long);
+          };
           save_jar(console, files, cfg, &session.jar);
           save_hsts(files, cfg, &session.hsts);
           return code;
@@ -1666,6 +1677,32 @@ cfg : &Config, session : &mut Session) -> i32 {
       return f.code;
     }
   }
+}
+
+/// Whether the first URL of the command line is an HTTPS one.
+fn https_first(cfg : &Config) -> bool {
+  for node in cfg.nodes.iter() {
+    if node.has_url {
+      let u = &node.url;
+      if u.len() < 8 {
+        return false;
+      }
+      let scheme = lit("https://");
+      let mut i = 0;
+      while i < 8 {
+        let mut b = u.get(i);
+        if b >= 65u8 && b <= 90u8 {
+          b = b + 32u8;
+        }
+        if b != scheme.get(i) {
+          return false;
+        }
+        i = i + 1;
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 /// curl's `errorf` line for the file `name` of the option `--option` that does not exist, as
