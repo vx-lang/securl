@@ -93,10 +93,10 @@ pub fn split_header(line : &Vec<u8>) -> CustomHeader {
 /// Whether the `-H` headers name the header `name`, in any form. libcurl's
 /// `Curl_checkheaders` does this check before it adds a header of its own.
 pub fn has_custom(headers : &Vec<Vec<u8>>, name : *const i8) -> bool {
-  let want = lit(name);
+  let n = lit_len(name);
   for line in headers.iter() {
-    if has_at_nocase(line, &want) && line.len() > want.len() {
-      let sep = line.get(want.len());
+    if line.len() > n && starts_lit_nocase(line, name) {
+      let sep = line.get(n);
       if sep == 58u8 || sep == 59u8 {
         return true;
       }

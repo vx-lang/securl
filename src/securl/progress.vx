@@ -806,8 +806,8 @@ struct SpeedRecords {
 pub fn new_speed_records() -> SpeedRecords {
   let mut r = SpeedRecords {
     count : 0,
-    bytes : Vec<i64>::with_capacity(0),
-    us : Vec<i64>::with_capacity(0),
+    bytes : Vec<i64>::with_capacity(SPEED_RECORDS),
+    us : Vec<i64>::with_capacity(SPEED_RECORDS),
     current : 0i64
   };
   let mut i = 0;

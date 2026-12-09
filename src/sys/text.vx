@@ -15,7 +15,7 @@ pub fn lit(s : *const i8) -> Vec<u8> {
 }
 
 /// The number of bytes of the literal `s`, before its terminating 0.
-fn lit_len(s : *const i8) -> i32 {
+pub fn lit_len(s : *const i8) -> i32 {
   let mut n = 0;
   while unsafe { s[n] } != 0i8 {
     n = n + 1;
@@ -26,29 +26,36 @@ fn lit_len(s : *const i8) -> i32 {
 /// Whether `a` holds the bytes of the literal `s`, with ASCII letters in either case, as
 /// `eq_nocase(a, &lit(s))` with no copy of `s`.
 pub fn eq_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
-  return eq_lit_folded(a, 0, a.len(), s, true);
+  return eq_lit_folded(a, 0, a.len(), s, true, false);
 }
 
 /// Whether `a` holds the bytes of the literal `s`, as `same_bytes(a, &lit(s))` with no copy of
 /// `s`.
 pub fn eq_lit_exact(a : &Vec<u8>, s : *const i8) -> bool {
-  return eq_lit_folded(a, 0, a.len(), s, false);
+  return eq_lit_folded(a, 0, a.len(), s, false, false);
+}
+
+/// Whether `a` starts with the bytes of the literal `s`, with ASCII letters in either case when
+/// `fold`.
+pub fn starts_with_lit(a : &Vec<u8>, s : *const i8, fold : bool) -> bool {
+  return eq_lit_folded(a, 0, a.len(), s, fold, true);
 }
 
 /// Whether the bytes of `a` from `start` up to `end` are those of the literal `s`, with ASCII
 /// letters in either case.
 pub fn eq_lit_nocase_in(a : &Vec<u8>, start : i32, end : i32, s : *const i8) -> bool {
-  return eq_lit_folded(a, start, end, s, true);
+  return eq_lit_folded(a, start, end, s, true, false);
 }
 
 /// Whether the bytes of `a` from `start` up to `end` are those of the literal `s`, with ASCII
-/// letters in either case when `fold`.
-fn eq_lit_folded(a : &Vec<u8>, start : i32, end : i32, s : *const i8, fold : bool) -> bool {
+/// letters in either case when `fold`. With `prefix`, whether they start with them.
+fn eq_lit_folded(a : &Vec<u8>, start : i32, end : i32, s : *const i8, fold : bool, prefix : bool)
+-> bool {
   let mut i = 0;
   while start + i < end {
     let b = unsafe { s[i] } as u8;
     if b == 0u8 {
-      return false;
+      return prefix;
     }
     let c = a.get(start + i);
     if c != b && (!fold || lower(c) != lower(b)) {

@@ -58,6 +58,12 @@ fn same_origin(a : &Origin, b : &Origin) -> bool {
   return same_bytes(&a.scheme, &b.scheme) && same_bytes(&a.host, &b.host) && a.port == b.port;
 }
 
+/// Whether `u` is at the origin `o`, as `same_origin(o, &origin_of(u))` with no copy: `o` is
+/// in lowercase.
+fn at_origin(o : &Origin, u : &Url) -> bool {
+  return eq_nocase(&o.scheme, &u.scheme) && eq_nocase(&o.host, &u.host) && o.port == u.port;
+}
+
 fn clone_origin(o : &Origin) -> Origin {
   return Origin {
     scheme : clone_bytes(&o.scheme),
@@ -105,7 +111,7 @@ pub fn clone_scope(s : &Scope) -> Scope {
 
 /// Whether what has the scope `s` may go to `to`.
 pub fn allows(s : &Scope, to : &Url) -> bool {
-  return s.any_origin || same_origin(&s.origin, &origin_of(to));
+  return s.any_origin || at_origin(&s.origin, to);
 }
 
 fn same_scope(a : &Scope, b : &Scope) -> bool {
@@ -359,7 +365,7 @@ pub fn auth_note(h : &AuthHeader, proxy : bool) -> Vec<u8> {
 
 /// Whether `h` is a header for a request to `to`.
 pub fn header_fits(h : &AuthHeader, to : &Url) -> bool {
-  return h.present && same_origin(&h.origin, &origin_of(to));
+  return h.present && at_origin(&h.origin, to);
 }
 
 /// The user ID of a SOCKS4 request to the proxy `proxy`: the user name, or else empty.

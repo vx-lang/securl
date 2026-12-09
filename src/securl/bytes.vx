@@ -112,23 +112,12 @@ pub fn has_at(a : &Vec<u8>, at : i32, prefix : &Vec<u8>) -> bool {
 
 /// Whether `a` starts with the string literal `s`.
 pub fn starts_lit(a : &Vec<u8>, s : *const i8) -> bool {
-  return has_at(a, 0, &lit(s));
+  return starts_with_lit(a, s, false);
 }
 
 /// Whether `a` starts with the string literal `s` when ASCII case does not count.
 pub fn starts_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
-  let p = lit(s);
-  if p.len() > a.len() {
-    return false;
-  }
-  let mut i = 0;
-  while i < p.len() {
-    if ascii_lower(a.get(i)) != ascii_lower(p.get(i)) {
-      return false;
-    }
-    i = i + 1;
-  }
-  return true;
+  return starts_with_lit(a, s, true);
 }
 
 /// `bytes` with each LF that does not follow a CR as CRLF, as libcurl's line-end reader of
@@ -277,20 +266,14 @@ pub fn hex_digit(v : u8) -> u8 {
 
 /// Add the decimal digits of `v` to `dst`.
 pub fn push_u64(dst : &mut Vec<u8>, v : u64) -> void {
-  if v == 0u64 {
-    dst.push(48u8);
-    return;
+  // The digits from the highest, with no buffer: 10^19 still fits a u64.
+  let mut p : u64 = 1u64;
+  while v / p >= 10u64 {
+    p = p * 10u64;
   }
-  let mut digits = Vec<u8>::with_capacity(0);
-  let mut n = v;
-  while n > 0u64 {
-    digits.push(48u8 + ((n % 10u64) as u8));
-    n = n / 10u64;
-  }
-  let mut i = digits.len() - 1;
-  while i >= 0 {
-    dst.push(digits.get(i));
-    i = i - 1;
+  while p > 0u64 {
+    dst.push(48u8 + (((v / p) % 10u64) as u8));
+    p = p / 10u64;
   }
 }
 
