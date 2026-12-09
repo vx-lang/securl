@@ -2267,6 +2267,12 @@ impl NetStream {
 
   fn outer_read_now(self : &mut NetStream, buffer : &mut Vec<u8>) -> Result<u64, TlsError> {
     if !self.is_tls() {
+      // The read waits here, as TLS does: the wait of the runtime for the socket goes through a
+      // thread of its own, with two switches of thread more, which each request of a run pays.
+      let fd = socket_fd(&self.sock);
+      if fd >= 0 && !wait_for(fd, POLLIN, self.deadline) {
+        return Result<u64, TlsError>::Err(timed_out());
+      }
       match read_by(&mut self.sock, buffer, self.deadline) {
         Result<u64, NetError>::Ok(n) => {
           return Result<u64, TlsError>::Ok(n);
