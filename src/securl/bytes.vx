@@ -19,7 +19,9 @@ pub fn range_of(src : &Vec<u8>, start : i32, end : i32) -> Vec<u8> {
   if end <= start {
     return Vec<u8>::with_capacity(0);
   }
-  let mut out = Vec<u8>::with_capacity(end - start);
+  // 16 bytes more: `extend_range` copies a short range in chunks of 16, with room for a whole
+  // chunk past its end, and would grow the vector again for them.
+  let mut out = Vec<u8>::with_capacity(end - start + 16);
   extend_range(&mut out, src, start, end);
   return out;
 }
