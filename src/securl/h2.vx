@@ -773,6 +773,26 @@ fn headers_payload(f : &Frame) -> Result<Vec<u8>, Failure> {
 /// that came whole so far, as nghttp2 handled them, and `h.too_many_continuations`.
 fn read_header_block(h : &mut H2, c : &mut Conn, first : &Frame)
 -> Result<Vec<HeaderField>, Failure> {
+  let block = header_block_bytes(h, c, first)?;
+  if h.too_many_continuations {
+    return Result<Vec<HeaderField>, Failure>::Ok(decode_partial(&mut h.hpack_in, &block));
+  }
+  return decode_block(&mut h.hpack_in, &block);
+}
+
+/// `read_header_block` with the fields packed (`decode_block_packed`), for the task of the
+/// shared connections.
+fn read_header_packed(h : &mut H2, c : &mut Conn, first : &Frame) -> Result<Vec<u8>, Failure> {
+  let block = header_block_bytes(h, c, first)?;
+  if h.too_many_continuations {
+    return Result<Vec<u8>, Failure>::Ok(pack_fields(&decode_partial(&mut h.hpack_in, &block)));
+  }
+  return decode_block_packed(&mut h.hpack_in, &block);
+}
+
+/// The bytes of the header block that starts with `first`, with those of its CONTINUATION
+/// frames. With more than MAX_CONTINUATIONS, the bytes so far, and `h.too_many_continuations`.
+fn header_block_bytes(h : &mut H2, c : &mut Conn, first : &Frame) -> Result<Vec<u8>, Failure> {
   let mut block = headers_payload(first)?;
   let mut done = (first.flags & FLAG_END_HEADERS) != 0;
   let mut continuations = 0;
@@ -780,22 +800,22 @@ fn read_header_block(h : &mut H2, c : &mut Conn, first : &Frame)
   while !done {
     let f = read_frame(c, h.stream)?;
     if f.kind != FRAME_CONTINUATION || f.stream != first.stream {
-      return Result<Vec<HeaderField>, Failure>::Err(h2_fail("HTTP/2: expected CONTINUATION"));
+      return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: expected CONTINUATION"));
     }
     continuations = continuations + 1;
     if continuations > MAX_CONTINUATIONS {
       h.too_many_continuations = true;
-      return Result<Vec<HeaderField>, Failure>::Ok(decode_partial(&mut h.hpack_in, &block));
+      return Result<Vec<u8>, Failure>::Ok(block);
     }
     // A server that sends CONTINUATION frames with no end must not fill the memory. The
     // decoded fields have a limit of 1 MiB, so a compressed block of more is too large too.
     if block.len() + f.payload.len() > MAX_HEADER_BLOCK {
-      return Result<Vec<HeaderField>, Failure>::Err(h2_fail("HTTP/2: header block too large"));
+      return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: header block too large"));
     }
     append(&mut block, &f.payload);
     done = (f.flags & FLAG_END_HEADERS) != 0;
   }
-  return decode_block(&mut h.hpack_in, &block);
+  return Result<Vec<u8>, Failure>::Ok(block);
 }
 
 /// Whether an HTTP/2 request may carry the header `name` (in lower case) with `value`.
@@ -2220,7 +2240,7 @@ impl MuxConn {
     let at = self.stream_at(f.stream);
     if f.kind == FRAME_HEADERS {
       // The block is decoded in any case, which keeps the table of HPACK right.
-      let fields = read_header_block(&mut self.h, &mut self.conn, &f)?;
+      let head = read_header_packed(&mut self.h, &mut self.conn, &f)?;
       if at < 0 {
         if f.stream > self.last_stream || f.stream % 2 == 0 {
           return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_PROTOCOL));
@@ -2233,7 +2253,7 @@ impl MuxConn {
           let mut s = taken;
           stop_body(&mut s, &mut self.rings);
           let mut ev = stream_event(EV_HEAD);
-          ev.head = pack_fields(&fields);
+          ev.head = head;
           ev.end = (f.flags & FLAG_END_STREAM) != 0;
           ev.too_many = self.h.too_many_continuations;
           s.ended = ev.end;

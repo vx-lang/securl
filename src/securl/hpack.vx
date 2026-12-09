@@ -437,6 +437,113 @@ pub fn decode_block(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<HeaderField>, Fa
   return decode_fields(h, s, false);
 }
 
+/// `decode_block` with the fields packed as `pack_fields` packs them. A field of a table goes
+/// from the table to the packed bytes with no copy of its own: the task of the shared
+/// connections of `--parallel` decodes each response so, where each allocation also waits for
+/// the lock of its arena of malloc, which the transfers that free its buffers take.
+pub fn decode_block_packed(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<u8>, Failure> {
+  let mut out = Vec<u8>::with_capacity(s.len() * 2 + 64);
+  let mut total = 0;
+  let mut pos = 0;
+  let mut fields_seen = false;
+  while pos < s.len() {
+    let b = s.get(pos) as i32;
+    if (b & 128) != 0 {
+      // An indexed field.
+      let n = decode_int(s, pos, 7);
+      if n.next < 0 || n.value == 0i64 {
+        return Result<Vec<u8>, Failure>::Err(hpack_error("bad index"));
+      }
+      let size = push_entry(h, n.value, &mut out);
+      if size < 0 {
+        return Result<Vec<u8>, Failure>::Err(hpack_error("index out of range"));
+      }
+      total = total + size;
+      pos = n.next;
+      fields_seen = true;
+    } else if (b & 224) == 32 {
+      // A dynamic table size update, only before the first field of a block.
+      let n = decode_int(s, pos, 5);
+      if n.next < 0 || fields_seen || n.value > (HPACK_TABLE_SIZE as i64) {
+        return Result<Vec<u8>, Failure>::Err(hpack_error("bad table size update"));
+      }
+      h.max_size = n.value as i32;
+      evict(h, 0);
+      pos = n.next;
+    } else {
+      // A literal, as in `decode_fields`.
+      let indexing = (b & 192) == 64;
+      let mut prefix = 4;
+      if indexing {
+        prefix = 6;
+      }
+      let n = decode_int(s, pos, prefix);
+      if n.next < 0 {
+        return Result<Vec<u8>, Failure>::Err(hpack_error("bad literal"));
+      }
+      pos = n.next;
+      let mut name = Vec<u8>::new();
+      if n.value > 0i64 {
+        match table_entry(h, n.value) {
+          Option<HeaderField>::Some(f) => {
+            name = f.name;
+          },
+          Option<HeaderField>::None() => {
+            return Result<Vec<u8>, Failure>::Err(hpack_error("name index out of range"));
+          }
+        }
+      } else {
+        let ns = decode_string(h, s, pos);
+        if !ns.ok {
+          return Result<Vec<u8>, Failure>::Err(hpack_error("bad name"));
+        }
+        name = ns.bytes;
+        pos = ns.next;
+      }
+      let vs = decode_string(h, s, pos);
+      if !vs.ok {
+        return Result<Vec<u8>, Failure>::Err(hpack_error("bad value"));
+      }
+      pos = vs.next;
+      if indexing {
+        add_entry(h, &name, &vs.bytes);
+      }
+      total = total + entry_size(&name, &vs.bytes);
+      push_field(&mut out, &name, &vs.bytes);
+      fields_seen = true;
+    }
+    if total > HPACK_MAX_LIST {
+      return Result<Vec<u8>, Failure>::Err(hpack_error("header list too large"));
+    }
+  }
+  return Result<Vec<u8>, Failure>::Ok(out);
+}
+
+/// Pack the field `name: value` at the end of `out`, as `pack_fields` does.
+fn push_field(out : &mut Vec<u8>, name : &Vec<u8>, value : &Vec<u8>) -> void {
+  push_len(out, name.len());
+  append(out, name);
+  push_len(out, value.len());
+  append(out, value);
+}
+
+/// Pack the entry `index` of the tables at the end of `out`, as `table_entry` finds it, and give
+/// its size in the table, or -1 when there is no such entry.
+fn push_entry(h : &Hpack, index : i64, out : &mut Vec<u8>) -> i32 {
+  if index >= 1i64 && index <= 61i64 {
+    let i = (index - 1i64) as i32;
+    push_field(out, h.static_names.get_ref(i), h.static_values.get_ref(i));
+    return entry_size(h.static_names.get_ref(i), h.static_values.get_ref(i));
+  }
+  let d = index - 62i64;
+  if d >= 0i64 && d < (dyn_count(h) as i64) {
+    let i = h.dyn_names.len() - 1 - (d as i32);
+    push_field(out, h.dyn_names.get_ref(i), h.dyn_values.get_ref(i));
+    return entry_size(h.dyn_names.get_ref(i), h.dyn_values.get_ref(i));
+  }
+  return -1;
+}
+
 /// The whole fields at the start of `s`, the first part of a header block that will not
 /// end, as nghttp2 decoded them field by field before it gave up on the block. The limit of
 /// the list does not count here: the frames of the block have a limit of their own.
