@@ -56,7 +56,24 @@ fn read_range(f : &mut File, seek : bool, start : i64, want : i64) -> Result<Vec
       }
     }
   }
-  let mut out = Vec<u8>::new();
+  if want <= 0i64 {
+    return Result<Vec<u8>, Failure>::Ok(Vec<u8>::new());
+  }
+  // Most reads give all the bytes at once: then they are the piece, with no copy.
+  let mut out = zeroed_bytes(want as i32);
+  match f.read(&mut out) {
+    Result<u64, FileError>::Ok(n) => {
+      if n == 0u64 {
+        return Result<Vec<u8>, Failure>::Err(read_failure());
+      }
+      if n < (out.len() as u64) {
+        out.truncate(n as i32);
+      }
+    },
+    Result<u64, FileError>::Err(_e) => {
+      return Result<Vec<u8>, Failure>::Err(read_failure());
+    }
+  }
   while (out.len() as i64) < want {
     let mut part = zeroed_bytes((want - (out.len() as i64)) as i32);
     match f.read(&mut part) {
