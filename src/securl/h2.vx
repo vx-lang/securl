@@ -1388,7 +1388,8 @@ struct StreamEvent {
   stream : i32,
   body_sent : i64,
   sent_end : bool,
-  // The fields of EV_HEAD (`pack_fields`).
+  // The fields of EV_HEAD (`pack_fields`); with EV_OPENED, the header block of the request,
+  // back to the transfer that made it.
   head : Vec<u8>,
   too_many : bool,
   data : Vec<u8>,
@@ -1438,8 +1439,10 @@ struct MuxCmd {
 
 /// A request that opens a stream: its fields, its body, and where its events go.
 struct MuxOpen {
-  // The fields of the request (`pack_fields`).
-  fields : Vec<u8>,
+  // The header block of the request, which the transfer encodes (HPACK with the static table
+  // only, so any encoder gives the same bytes). It goes back to the transfer with EV_OPENED,
+  // which frees it: a free of memory that another thread took waits on its arena of malloc.
+  block : Vec<u8>,
   body : Vec<u8>,
   inbox : Arc<Mutex<StreamBox>>,
   bell : Sender<i32>,
@@ -1584,12 +1587,12 @@ impl Drop for SharedStream {
 }
 
 impl SharedStream {
-  /// Send the request `fields` with `body` to the task.
-  fn open(self : &mut SharedStream, fields : Vec<HeaderField>, body : Vec<u8>)
+  /// Send the request, its header `block` with `body`, to the task.
+  fn open(self : &mut SharedStream, block : Vec<u8>, body : Vec<u8>)
   -> Result<i32, Failure> {
     let mut cmd = mux_cmd(CMD_OPEN, self.conn, self.ticket, 0i64);
     cmd.open = Option<MuxOpen>::Some(MuxOpen {
-      fields : pack_fields(&fields),
+      block : block,
       body : body,
       inbox : self.inbox.clone(),
       bell : self.ring.clone()
@@ -1687,6 +1690,8 @@ fn shared_event(h : &mut H2, c : &mut Conn) -> Result<StreamEvent, Failure> {
 fn shared_send(h : &mut H2, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
 body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   let fields = request_fields(request, scheme);
+  // The transfer encodes the block, not the task that all the transfers wait on.
+  let block = encode_fields(&h.hpack_out, &fields);
   let mut bytes = Vec<u8>::new();
   if has_body && body.len() > 0i64 {
     bytes = body.whole()?;
@@ -1694,7 +1699,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   let mut sent = Result<i32, Failure>::Ok(0);
   match &mut h.shared {
     Option<SharedStream>::Some(s) => {
-      sent = s.open(fields, bytes);
+      sent = s.open(block, bytes);
     },
     Option<SharedStream>::None() => {}
   }
@@ -2017,7 +2022,8 @@ impl MuxConn {
     return self.start_stream(ticket, open);
   }
 
-  fn start_stream(self : &mut MuxConn, ticket : i64, open : MuxOpen) -> Result<i32, Failure> {
+  fn start_stream(self : &mut MuxConn, ticket : i64, given : MuxOpen) -> Result<i32, Failure> {
+    let mut open = given;
     let id = self.h.next_stream;
     if id <= MAX_STREAM - 2 {
       self.h.next_stream = id + 2;
@@ -2025,13 +2031,13 @@ impl MuxConn {
       self.h.goaway = true;
     }
     self.last_stream = id;
-    let block = encode_fields(&self.h.hpack_out, &unpack_fields(&open.fields));
     let has_body = open.body.len() > 0;
-    let _h = write_headers(&mut self.conn, self.h.peer_max_frame, id, &block, !has_body)?;
+    let _h = write_headers(&mut self.conn, self.h.peer_max_frame, id, &open.block, !has_body)?;
     // These wake no transfer: it takes them with the next event that does, its response or the
     // end of its body. A wake of a thread costs more than the rest of a small request.
     let mut opened = stream_event(EV_OPENED);
     opened.stream = id;
+    opened.head = replace(&mut open.block, Vec<u8>::new());
     post_quiet(&open.inbox, opened);
     if !has_body {
       let mut sent = stream_event(EV_SENT);
