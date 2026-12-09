@@ -254,17 +254,17 @@ impl Session {
     };
   }
 
-  /// What the session of a transfer of `--parallel` leaves for the run when it ends.
+  /// What the session of a transfer of `--parallel` leaves for the run when it ends. The names
+  /// go back as they are: most of them are the copies of the seed, which the run made, and
+  /// frees with no wait for the lock of the transfer's arena of malloc.
   pub fn leave(self : Session) -> SessionLeft {
-    let mut keys = Vec<Vec<u8>>::new();
-    for k in self.looked_up.keys.iter() {
-      keys.push(clone_bytes(k));
-    }
+    let mut s = self;
+    let keys = replace(&mut s.looked_up.keys, Vec<Vec<u8>>::with_capacity(0));
     return SessionLeft {
-      transfers : self.transfers,
-      ran_any : self.ran_any,
+      transfers : s.transfers,
+      ran_any : s.ran_any,
       looked_up : keys,
-      alt_svc : self.alt_svc
+      alt_svc : replace(&mut s.alt_svc, new_alt_svc())
     };
   }
 
@@ -763,10 +763,10 @@ struct Lookups {
 /// A run that looked nothing up yet, with no `--doh-url`.
 pub fn new_lookups() -> Lookups {
   return Lookups {
-    keys : Vec<Vec<u8>>::new(),
+    keys : Vec<Vec<u8>>::with_capacity(0),
     doh : Option<DohSetup>::None(),
-    doh_keys : Vec<Vec<u8>>::new(),
-    doh_found : Vec<Vec<Vec<u8>>>::new()
+    doh_keys : Vec<Vec<u8>>::with_capacity(0),
+    doh_found : Vec<Vec<Vec<u8>>>::with_capacity(0)
   };
 }
 

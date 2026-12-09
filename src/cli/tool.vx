@@ -2057,6 +2057,9 @@ struct ParallelDone {
   left : Option<SessionLeft>,
   // The worker that ran it, which takes another one now.
   worker : i32,
+  // The job, back to `run_jobs`, which made it: a free of memory that another thread took
+  // waits on the lock of that thread's arena of malloc.
+  spent : Option<ParallelJob>,
 }
 
 /// The host and port of the URL `text`, in lower case, or empty when it does not parse.
@@ -2287,12 +2290,14 @@ forms : &Vec<FormPart>, input : ParallelInput, worker : i32, pool : &mut Option<
     x.index == 0, node, &x.job.url, x.job.uploads, &x.job.upload_name, &x.job.out_glob);
   let plain = session.pool.share();
   *pool = Option<Pool>::Some(replace(&mut session.pool, plain));
+  let job = x.job;
   let _sent = x.done.send(ParallelDone {
     index : x.index,
     code : step.code,
     stop : step.stop,
     left : Option<SessionLeft>::Some(session.leave()),
-    worker : worker
+    worker : worker,
+    spent : Option<ParallelJob>::Some(job)
   });
 }
 

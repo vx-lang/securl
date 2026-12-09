@@ -78,10 +78,11 @@ struct AltHit {
 
 /// No cache: a transfer without `--alt-svc`, which looks at no Alt-Svc header.
 pub fn new_alt_svc() -> AltSvc {
+  // No memory: the run frees the cache of each transfer of `--parallel`.
   return AltSvc {
     enabled : false,
-    file : Vec<u8>::new(),
-    entries : Vec<AltEntry>::new(),
+    file : Vec<u8>::with_capacity(0),
+    entries : Vec<AltEntry>::with_capacity(0),
     versions : ALT_NONE,
     preferred : ALT_NONE
   };
