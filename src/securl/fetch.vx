@@ -1965,22 +1965,30 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     via_proxy, &mut req_info, body, sends_body_now, chunked_upload, deadline, info, console);
   // The server closed the connection while it waited in the pool, or refused the stream: an
   // HTTP/2 or HTTP/3 server can refuse a stream that it did not process. As libcurl, send the
-  // request again on a new connection, at most CONN_MAX_RETRIES times.
+  // request again on a new connection, at most CONN_MAX_RETRIES times. A request that waited
+  // for a stream of a shared connection that then went away was not sent: it goes again with
+  // no try counted, as a pending transfer of libcurl waits for any connection, at most
+  // UNSENT_MAX times.
   let mut retries = 0;
+  let mut unsent = 0;
   loop {
     let refused = (use_h2 && h2.refused || h3_refused(&h3)) && !first.is_ok();
     if !((refused || c.reused && connection_died(&first))
          && info.size_header_total == header_total) {
       break;
     }
-    if retries >= CONN_MAX_RETRIES {
+    let not_sent = use_h2 && h2.unsent && refused && unsent < UNSENT_MAX;
+    if not_sent {
+      unsent = unsent + 1;
+    } else if retries >= CONN_MAX_RETRIES {
       first = Result<ResponseHead, Failure>::Err(fail_lit(SEND_ERROR,
         "Connection died, tried 5 times before giving up"));
       break;
+    } else {
+      retries = retries + 1;
     }
-    retries = retries + 1;
     show_h2_notes(console, cfg.verbose, &mut h2);
-    if cfg.verbose {
+    if cfg.verbose && !not_sent {
       let mut died = lit("Connection died, retrying a fresh connect (retry count: ");
       push_i64(&mut died, retries as i64);
       push_lit(&mut died, ")");
@@ -4721,6 +4729,9 @@ fn trace_connected(c : &mut Conn, console : &mut Console) -> void {
 
 // The times that a request goes again on a new connection, as libcurl's CONN_MAX_RETRIES.
 const CONN_MAX_RETRIES : i32 = 5;
+// The times that a request that was not sent goes again: each needs a shared connection that
+// went away, and this many ends a loop with a server that refuses all.
+const UNSENT_MAX : i32 = 100;
 
 /// How a transfer of `--parallel` shares HTTP/2 connections with the others, as curl's tool
 /// multiplexes them (securl::pool): not for a run of one transfer at a time, nor through a

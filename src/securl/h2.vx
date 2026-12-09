@@ -92,6 +92,11 @@ struct H2 {
   // The server did not take the stream, with REFUSED_STREAM or a GOAWAY below it. Then the
   // request may go again on a new connection (RFC 9113, 8.7).
   refused : bool,
+  // On a shared connection: the task opened the stream of the request (`opened`), or the
+  // request was refused before it had one (`unsent`), as it waited on a connection that then
+  // went away. A request that was not sent goes again with no try counted.
+  opened : bool,
+  unsent : bool,
   // The header lines of the trailers, as `name: value\r\n`.
   trailers : Vec<u8>,
   // A frame of the response that arrived while securl still sent the body.
@@ -134,6 +139,8 @@ fn h2_with(hpack_in : Hpack, hpack_out : Hpack) -> H2 {
     end_stream : false,
     sent_end : false,
     refused : false,
+    opened : false,
+    unsent : false,
     trailers : Vec<u8>::new(),
     has_pending : false,
     pending : Frame {
@@ -415,6 +422,8 @@ pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
     h.end_stream = false;
     h.sent_end = false;
     h.refused = false;
+    h.opened = false;
+    h.unsent = false;
     h.trailers = Vec<u8>::new();
     h.has_pending = false;
     return Result<i32, Failure>::Ok(0);
@@ -1634,7 +1643,8 @@ fn shared_event(h : &mut H2, c : &mut Conn) -> Result<StreamEvent, Failure> {
   }
   if ev.kind == EV_FAIL {
     h.refused = ev.refused;
-    if ev.refused {
+    h.unsent = ev.refused && !h.opened;
+    if ev.refused && h.opened {
       h.notes.push(stream_text(h.stream, " refused by server, try again on a new connection"));
     }
     return Result<StreamEvent, Failure>::Err(ev.failure);
@@ -1663,6 +1673,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
     let ev = shared_event(h, c)?;
     if ev.kind == EV_OPENED {
       h.stream = ev.stream;
+      h.opened = true;
     }
     if ev.kind == EV_SENT {
       h.body_sent = ev.body_sent;
