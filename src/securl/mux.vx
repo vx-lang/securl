@@ -309,7 +309,8 @@ fn take_conn(conns : &mut Vec<MuxConn>, at : i32) -> Option<MuxConn> {
 /// ringer at the end. A connection that takes no new stream and has none closes.
 fn settle_all(conns : &mut Vec<MuxConn>, pool : &mut Pool, ringer : &Sender<Vec<Sender<i32>>>)
 -> void {
-  let mut bells = Vec<Sender<i32>>::new();
+  // The ringer frees the bells of a turn: a turn with none takes no memory.
+  let mut bells = Vec<Sender<i32>>::with_capacity(0);
   let mut all = replace(conns, Vec<MuxConn>::new());
   loop {
     match all.pop() {

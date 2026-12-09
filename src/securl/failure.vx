@@ -41,18 +41,20 @@ pub fn error_text(message : &Vec<u8>) -> Vec<u8> {
   return out;
 }
 
+// The empty vectors of a failure take no memory (`with_capacity(0)`; `new` takes room for two):
+// the task of HTTP/2 makes a failure for each event of a stream, and a transfer frees it.
 /// A failure with exit code `code` and the message `message`.
 pub fn fail_with(code : i32, message : Vec<u8>) -> Failure {
   return Failure {
     code : code,
     message : message,
     refused : false,
-    notes : Vec<Vec<u8>>::new(),
+    notes : Vec<Vec<u8>>::with_capacity(0),
     shown : false,
     quiet : false,
     conn_done : false,
     conn_ok : false,
-    head_tail : Vec<u8>::new()
+    head_tail : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -62,12 +64,12 @@ pub fn fail_lit(code : i32, message : *const i8) -> Failure {
     code : code,
     message : lit(message),
     refused : false,
-    notes : Vec<Vec<u8>>::new(),
+    notes : Vec<Vec<u8>>::with_capacity(0),
     shown : false,
     quiet : false,
     conn_done : false,
     conn_ok : false,
-    head_tail : Vec<u8>::new()
+    head_tail : Vec<u8>::with_capacity(0)
   };
 }
 

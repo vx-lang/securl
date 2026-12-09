@@ -1401,15 +1401,17 @@ struct StreamEvent {
   refused : bool,
 }
 
+/// An event with no memory of its own (`Vec::new` takes room for two): the task makes it, and
+/// the transfer frees it, which waits on the task's arena of malloc.
 fn stream_event(kind : i32) -> StreamEvent {
   return StreamEvent {
     kind : kind,
     stream : 0,
     body_sent : 0i64,
     sent_end : false,
-    head : Vec<u8>::new(),
+    head : Vec<u8>::with_capacity(0),
     too_many : false,
-    data : Vec<u8>::new(),
+    data : Vec<u8>::with_capacity(0),
     frame_len : 0i64,
     pad_byte : 0i64,
     end : false,
@@ -1692,7 +1694,8 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   let fields = request_fields(request, scheme);
   // The transfer encodes the block, not the task that all the transfers wait on.
   let block = encode_fields(&h.hpack_out, &fields);
-  let mut bytes = Vec<u8>::new();
+  // The task frees it: with no body it takes no memory.
+  let mut bytes = Vec<u8>::with_capacity(0);
   if has_body && body.len() > 0i64 {
     bytes = body.whole()?;
   }
@@ -2037,7 +2040,7 @@ impl MuxConn {
     // end of its body. A wake of a thread costs more than the rest of a small request.
     let mut opened = stream_event(EV_OPENED);
     opened.stream = id;
-    opened.head = replace(&mut open.block, Vec<u8>::new());
+    opened.head = replace(&mut open.block, Vec<u8>::with_capacity(0));
     post_quiet(&open.inbox, opened);
     if !has_body {
       let mut sent = stream_event(EV_SENT);
@@ -2301,7 +2304,7 @@ impl MuxConn {
           ev.frame_len = f.payload.len() as i64;
           if start == 0 && end == f.payload.len() {
             // The payload itself, with no copy.
-            ev.data = replace(&mut f.payload, Vec<u8>::new());
+            ev.data = replace(&mut f.payload, Vec<u8>::with_capacity(0));
           } else {
             ev.data = range_of(&f.payload, start, end);
           }
