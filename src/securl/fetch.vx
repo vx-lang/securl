@@ -2664,13 +2664,22 @@ notes : &mut HeadNotes) -> void {
 }
 
 fn has_sts_header(head : &ResponseHead) -> bool {
-  let lines = head_lines(&head.raw);
-  let mut at = 1;
-  while at < lines.len() {
-    if starts_lit_nocase(lines.get_ref(at), "Strict-Transport-Security:") {
+  // The lines after the first one, in place: the name has 26 bytes, and no line end.
+  let raw = &head.raw;
+  let mut start = find_byte(raw, 10u8, 0) + 1;
+  if start <= 0 {
+    return false;
+  }
+  while start < raw.len() {
+    if start + 26 <= raw.len()
+       && eq_lit_nocase_in(raw, start, start + 26, "Strict-Transport-Security:") {
       return true;
     }
-    at = at + 1;
+    let end = find_byte(raw, 10u8, start);
+    if end < 0 {
+      return false;
+    }
+    start = end + 1;
   }
   return false;
 }
