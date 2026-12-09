@@ -1144,6 +1144,9 @@ impl Output {
       return Result<Vec<u8>, Failure>::Err(fail_lit(BAD_CONTENT_ENCODING,
         "Unrecognized content encoding type"));
     }
+    if self.decoders.len() == 1 {
+      return self.decoders.as_mut_slice().feed(bytes);
+    }
     let mut data = clone_bytes(bytes);
     for d in self.decoders.iter_mut() {
       data = d.feed(&data)?;
@@ -1248,12 +1251,19 @@ impl Output {
           }
           let decoded = self.decoded(&range_of(bytes, at, end))?;
           let _w = self.put(console, &decoded)?;
+          if self.decoders.len() == 1 {
+            self.decoders.as_mut_slice().give_back(decoded);
+          }
           at = end;
         }
         return Result<i32, Failure>::Ok(0);
       }
       let decoded = self.decoded(bytes)?;
-      return self.put(console, &decoded);
+      let put = self.put(console, &decoded);
+      if self.decoders.len() == 1 {
+        self.decoders.as_mut_slice().give_back(decoded);
+      }
+      return put;
     }
     return self.put(console, bytes);
   }

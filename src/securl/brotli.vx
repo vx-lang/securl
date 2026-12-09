@@ -162,6 +162,8 @@ struct Brotli {
   // Some input came, so the end of the body must also be the end of the stream.
   started : bool,
   error_code : i32,
+  // The buffer of the last output, which the caller gives back (`give_back`) for the next one.
+  spare : Vec<u8>,
 }
 
 fn empty_prefix_code() -> PrefixCode {
@@ -240,7 +242,8 @@ pub fn idle_brotli() -> Brotli {
     commands : Vec<u64>::new(),
     dictionary : Vec<u8>::new(),
     started : false,
-    error_code : 0
+    error_code : 0,
+    spare : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1301,7 +1304,7 @@ impl Brotli {
   /// Err with the exit code of libcurl, 61 or 23.
   pub fn feed(self : &mut Brotli, piece : &Vec<u8>) -> Result<Vec<u8>, i32> {
     if piece.len() == 0 {
-      return Result<Vec<u8>, i32>::Ok(Vec<u8>::new());
+      return Result<Vec<u8>, i32>::Ok(Vec<u8>::with_capacity(0));
     }
     if self.state == S_DONE || self.state == S_FAILED {
       // libcurl takes no byte after the end of the stream.
@@ -1310,7 +1313,8 @@ impl Brotli {
     }
     self.started = true;
     if self.br.pos > 0 {
-      self.input = rest_from(&self.input, self.br.pos);
+      let rest = self.input.len() - self.br.pos;
+      keep_last(&mut self.input, rest);
       self.br.pos = 0;
     }
     append(&mut self.input, piece);
@@ -1916,12 +1920,22 @@ impl Brotli {
 
   /// The output since `from`, and the history cut to what a copy can still reach.
   fn output_from(self : &mut Brotli, from : i32) -> Result<Vec<u8>, i32> {
-    let out = rest_from(&self.hist, from);
+    let mut out = replace(&mut self.spare, Vec<u8>::with_capacity(0));
+    out.clear();
+    append_range(&mut out, &self.hist, from, self.hist.len());
     let keep = self.window + 16i64;
     if (self.hist.len() as i64) > keep * 2i64 + 65536i64 {
       keep_last(&mut self.hist, keep as i32);
     }
     return Result<Vec<u8>, i32>::Ok(out);
+  }
+
+  /// `out`, an output of `feed` that the caller is done with, for the next one, so that each
+  /// piece does not allocate its output again.
+  pub fn give_back(self : &mut Brotli, out : Vec<u8>) -> void {
+    if out.capacity() > self.spare.capacity() {
+      self.spare = out;
+    }
   }
 
   /// Whether the body may end here: before any input, or after the end of the stream.

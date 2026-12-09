@@ -159,6 +159,8 @@ struct Zstd {
   // Some input came, so the end of the body must also be the end of a frame.
   started : bool,
   error : Vec<u8>,
+  // The buffer of the last output, which the caller gives back (`give_back`) for the next one.
+  spare : Vec<u8>,
 }
 
 fn empty_fse() -> FseTable {
@@ -241,7 +243,8 @@ pub fn idle_zstd() -> Zstd {
     seq_tab : Vec<u64>::new(),
     hash : new_xxh(),
     started : false,
-    error : Vec<u8>::new()
+    error : Vec<u8>::new(),
+    spare : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -1563,7 +1566,7 @@ impl Zstd {
     // The three tables in one, so that the loop keeps one address for them: the literal
     // lengths at 0, the match lengths at TABLE_SIZE and the offsets at 2 * TABLE_SIZE. The
     // states of each start where its table does, as its entries say.
-    let mut t = replace(&mut self.seq_tab, Vec<u64>::new());
+    let mut t = replace(&mut self.seq_tab, Vec<u64>::with_capacity(0));
     t.clear();
     add_entries(&mut t, &self.ll.seq, 0);
     add_entries(&mut t, &self.ml.seq, TABLE_SIZE);
@@ -1571,7 +1574,7 @@ impl Zstd {
     while t.len() < 4 * TABLE_SIZE {
       t.push(0u64);
     }
-    let mut seqs = replace(&mut self.seqs, Vec<u64>::new());
+    let mut seqs = replace(&mut self.seqs, Vec<u64>::with_capacity(0));
     while seqs.len() < nb_seq {
       seqs.push(0u64);
     }
@@ -1714,13 +1717,15 @@ impl Zstd {
   /// Decode `piece`, the next part of the body. Gives the bytes that it could decode, or
   /// Err(-2) with the reason in `error`.
   pub fn feed(self : &mut Zstd, piece : &Vec<u8>) -> Result<Vec<u8>, i32> {
-    let mut out = Vec<u8>::new();
     if piece.len() == 0 {
-      return Result<Vec<u8>, i32>::Ok(out);
+      return Result<Vec<u8>, i32>::Ok(Vec<u8>::with_capacity(0));
     }
+    let mut out = replace(&mut self.spare, Vec<u8>::with_capacity(0));
+    out.clear();
     self.started = true;
     if self.pos > 0 {
-      self.input = rest_from(&self.input, self.pos);
+      let rest = self.input.len() - self.pos;
+      keep_last(&mut self.input, rest);
       self.pos = 0;
     }
     append(&mut self.input, piece);
@@ -1819,7 +1824,7 @@ impl Zstd {
         if self.block_type == BLOCK_COMPRESSED {
           // The input in a local variable while the block decodes from it, as `compressed_block`
           // changes `self`.
-          let mut input = Vec<u8>::new();
+          let mut input = Vec<u8>::with_capacity(0);
           swap(&mut input, &mut self.input);
           let ok = self.compressed_block(&mut input, self.pos, self.pos + need, &mut out);
           swap(&mut input, &mut self.input);
@@ -1859,6 +1864,14 @@ impl Zstd {
         return self.fail("Restored data doesn't match checksum");
       }
       self.state = Z_MAGIC;
+    }
+  }
+
+  /// `out`, an output of `feed` that the caller is done with, for the next one, so that each
+  /// piece does not allocate its output again.
+  pub fn give_back(self : &mut Zstd, out : Vec<u8>) -> void {
+    if out.capacity() > self.spare.capacity() {
+      self.spare = out;
     }
   }
 

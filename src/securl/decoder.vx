@@ -93,6 +93,18 @@ impl Decoder {
     return 0;
   }
 
+  /// `out`, an output of `feed` that the caller is done with: br and zstd use its buffer for
+  /// their next output.
+  pub fn give_back(self : &mut Decoder, out : Vec<u8>) -> void {
+    if self.coding == CODING_ZSTD {
+      self.zstd.give_back(out);
+      return;
+    }
+    if self.coding == CODING_BR {
+      self.brotli.give_back(out);
+    }
+  }
+
   pub fn feed(self : &mut Decoder, piece : &Vec<u8>) -> Result<Vec<u8>, Failure> {
     if self.coding == CODING_ZSTD {
       match self.zstd.feed(piece) {
