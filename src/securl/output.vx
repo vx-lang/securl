@@ -87,7 +87,9 @@ struct Console {
 }
 
 /// The counts of a transfer for the meter of `--parallel`, as the progress bar takes them: the
-/// totals 0 when not known. `fresh` says that the meter does not have them yet.
+/// totals 0 when not known. `fresh` says that the meter does not have them yet, and
+/// `try_waits` that it does not have the start of the try either, with the bytes `try_kept`
+/// that earlier tries kept.
 struct MeterCounts {
   dl_total : i64,
   dl_now : i64,
@@ -95,6 +97,8 @@ struct MeterCounts {
   ul_now : i64,
   fresh : bool,
   sent : Instant,
+  try_waits : bool,
+  try_kept : i64,
 }
 
 /// No counts yet.
@@ -105,7 +109,9 @@ pub fn no_counts() -> MeterCounts {
     ul_total : 0i64,
     ul_now : 0i64,
     fresh : false,
-    sent : Instant::now()
+    sent : Instant::now(),
+    try_waits : false,
+    try_kept : 0i64
   };
 }
 
@@ -119,11 +125,24 @@ fn known_total(total : i64) -> i64 {
 
 /// Give the counts `c` of the transfer in `slot` to the meter of `--parallel`, which draws a
 /// line when it is time.
-fn give_counts(screen : &Arc<Mutex<Screen>>, slot : i32, c : &MeterCounts) -> void {
+fn give_counts(screen : &Arc<Mutex<Screen>>, slot : i32, c : &mut MeterCounts) -> void {
   let mut g = screen.get().lock();
   let s = g.get();
+  give_try(s, slot, c);
   let text = s.meter.counts(slot, c.dl_total, c.dl_now, c.ul_total, c.ul_now);
   s.to_stderr_if_any(&text);
+}
+
+/// Give the start of the try of `c` to the meters, when they do not have it yet. The caller
+/// holds the lock of `s`.
+fn give_try(s : &mut Screen, slot : i32, c : &mut MeterCounts) -> void {
+  if !c.try_waits {
+    return;
+  }
+  c.try_waits = false;
+  s.progress.start_try();
+  s.bar.forget_counts();
+  s.meter.start_try(slot, c.try_kept);
 }
 
 /// What a transfer of `--parallel` needs to make its own console in its task: the screen that
@@ -801,17 +820,22 @@ impl Console {
     self.note_meters(s);
   }
 
-  /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file.
+  /// A try of a transfer starts, with `kept` bytes of its earlier tries in its file. With no
+  /// meter or bar of its own, the meter of `--parallel` gets the start with the next counts,
+  /// the retry or the end, in their lock: each lock of the screen that the transfers wait for
+  /// wakes all of them, and most transfers are done before the meter draws a line.
   pub fn meter_try(self : &mut Console, kept : i64) -> void {
     if !self.drawing() {
       return;
     }
     self.counts = no_counts();
+    self.counts.try_waits = true;
+    self.counts.try_kept = kept;
+    if !self.own_progress && !self.own_bar {
+      return;
+    }
     let mut g = self.screen.get().lock();
-    let s = g.get();
-    s.progress.start_try();
-    s.bar.forget_counts();
-    s.meter.start_try(self.meter_slot, kept);
+    give_try(g.get(), self.meter_slot, &mut self.counts);
   }
 
   /// The try failed, and the transfer goes again.
@@ -821,7 +845,9 @@ impl Console {
     }
     self.counts.fresh = false;
     let mut g = self.screen.get().lock();
-    g.get().meter.retry(self.meter_slot);
+    let s = g.get();
+    give_try(s, self.meter_slot, &mut self.counts);
+    s.meter.retry(self.meter_slot);
   }
 
   /// The transfer ended.
@@ -829,9 +855,10 @@ impl Console {
     if !self.drawing() {
       return;
     }
-    // The last counts, in the same lock.
+    // The start of the try and the last counts, in the same lock.
     let mut g = self.screen.get().lock();
     let s = g.get();
+    give_try(s, self.meter_slot, &mut self.counts);
     if self.counts.fresh {
       let c = &self.counts;
       let text = s.meter.counts(self.meter_slot, c.dl_total, c.dl_now, c.ul_total, c.ul_now);
@@ -846,7 +873,7 @@ impl Console {
     if !self.counts.fresh || (self.counts.sent.elapsed().as_millis() as i64) < COUNTS_MS {
       return;
     }
-    give_counts(&self.screen, self.meter_slot, &self.counts);
+    give_counts(&self.screen, self.meter_slot, &mut self.counts);
     self.counts.fresh = false;
     self.counts.sent = Instant::now();
   }
