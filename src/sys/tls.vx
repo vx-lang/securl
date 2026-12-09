@@ -433,6 +433,8 @@ const CURLE_OPERATION_TIMEDOUT : i32 = 28;
 
 // How long one `poll` waits before this file checks the time limit again, in milliseconds.
 const POLL_SLICE_MS : i32 = 20;
+// The age of the last tick of a QUIC connection under which `quic_due` looks only for datagrams.
+const QUIC_FRESH_MS : i64 = 10i64;
 
 /// Why a TLS step did not work: curl's exit code for it, and its message.
 // SSL_OP_ALL (bits 31, 11, 6 and 4) without SSL_OP_DONT_INSERT_EMPTY_FRAGMENTS (bit 11), with
@@ -1637,6 +1639,8 @@ struct NetStream {
   // each, so that a new session cannot have the address of one of them. Null for none.
   given : *mut i8,
   given_inner : *mut i8,
+  // When OpenSSL last handled the events of a QUIC connection (`quic_tick`).
+  last_tick : Instant,
 
   invariant true,
 }
@@ -1752,7 +1756,8 @@ impl NetStream {
       streams : Vec<*mut i8>::new(),
       stream_addrs : Vec<u64>::new(),
       given : null_mut<i8>(),
-      given_inner : null_mut<i8>()
+      given_inner : null_mut<i8>(),
+      last_tick : Instant::now()
     };
   }
 
@@ -3424,12 +3429,16 @@ impl NetStream {
   pub fn quic_tick(self : &mut NetStream) -> void {
     let _handled = unsafe { SSL_handle_events(self.ssl) };
     clear_errors();
+    self.last_tick = Instant::now();
   }
 
-  /// Whether a tick has something to handle: a datagram waits on the socket, or the timer of
-  /// OpenSSL is due.
+  /// Whether a tick may have something to handle: a datagram waits on the socket, or the last
+  /// tick was QUIC_FRESH_MS ago or more, so that a timer of OpenSSL, such as the end of an idle
+  /// connection, may be due. The ACK of a response that just came is due at once too, but it
+  /// can go with the next tick, which sends the next request.
   pub fn quic_due(self : &NetStream) -> bool {
-    return fd_readable(socket_fd(&self.sock)) || self.quic_timer() <= Instant::now();
+    return fd_readable(socket_fd(&self.sock))
+      || (self.last_tick.elapsed().as_millis() as i64) >= QUIC_FRESH_MS;
   }
 
   /// When the timer of OpenSSL is due, or never.
