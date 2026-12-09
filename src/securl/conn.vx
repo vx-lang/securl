@@ -1915,6 +1915,13 @@ impl Conn {
     self.corked = true;
   }
 
+  /// Write the bytes that `send` kept, and send at once again from now on.
+  pub fn uncork(self : &mut Conn) -> Result<i32, Failure> {
+    let sent = self.flush();
+    self.corked = false;
+    return sent;
+  }
+
   /// Write the bytes that `send` kept.
   pub fn flush(self : &mut Conn) -> Result<i32, Failure> {
     if self.held.len() == 0 {

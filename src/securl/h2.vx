@@ -421,6 +421,9 @@ pub fn h2_start(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
   }
   if !h.started {
     c.trc(TRC_HTTP2, &lit("[0] created h2 session"));
+    // The preface, the SETTINGS and the window go with the HEADERS of the first request, in
+    // one write, as nghttp2 sends them: `h2_send_request` writes them all.
+    c.cork();
     let _s = send_preface(c)?;
     h.started = true;
   }
@@ -899,6 +902,8 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   let block = encode_fields(&h.hpack_out, &fields);
   let sends_data = has_body && body.len() > 0i64;
   let _h = write_headers(c, h.peer_max_frame, h.stream, &block, !sends_data)?;
+  // With the preface of a new connection (`h2_start`).
+  let _w = c.uncork()?;
   if !sends_data {
     h.sent_end = true;
     return Result<i32, Failure>::Ok(0);
