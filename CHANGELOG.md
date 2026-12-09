@@ -27,6 +27,16 @@
   swap, and HPACK takes each Huffman code from a table. So the task seldom frees what a
   transfer allocated, which waited for the lock of glibc's arena. 1000 requests, 50 at a time:
   34 ms in the place of 57 (curl: 20).
+- **`-Z` over HTTP/2 wakes less:** the task of a connection wakes a transfer only for its head,
+  its data and its end, and a second task rings the bells. A transfer encodes its own request
+  and takes a stream of a shared connection with no lock, and the transfers that wait for a new
+  connection get their stream with the ring. What a transfer and the task give each other goes
+  back to the thread that allocated it to be freed.
+- **Fewer allocations:** an empty vector takes no memory (Vx's `Vec::new` takes room for two),
+  a comparison with a literal copies nothing, and a header line is copied once: a request over
+  HTTP/2 makes about 260 allocations in the place of 700 (curl: about 100). 1000 requests,
+  50 at a time over HTTP/2: 16 ms in the place of 32 (curl: 20); in a row: 60 ms in the place
+  of 67 (curl: 67). The decoders of br and zstd use the same output buffer for each piece.
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).

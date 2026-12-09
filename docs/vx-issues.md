@@ -32,6 +32,8 @@ Open:
 - [#4814](https://github.com/vx-lang/Vx/issues/4814): inside an `if`, vxc does not free the value of `&f()?`, an argument that unwraps a `Result`, so `tools/check-vx-leaks.sh` refuses the form.
 - [#4826](https://github.com/vx-lang/Vx/issues/4826): on Linux, `scripts/release/package.sh` leaves `lib/libvx_solver.so` naming the `libvx_std_core.so` of the build folder by its full path, so vxc on another machine cannot load its solver and fails with E8006. `tools/fix-vx-solver.sh` names the one beside it, and `tools/build-vx.sh` and CI run it.
 - [#4827](https://github.com/vx-lang/Vx/issues/4827): on vxc's AST path, which a large program falls back to, a `match` binding named like an earlier `let mut` fails the MLIR check, so `run_jobs` of `src/cli/tool.vx` reads the last idle worker without a `match`.
+- [#4913](https://github.com/vx-lang/Vx/issues/4913): flat codegen inlines less, and the decoders run 2 to 15% slower on it. securl builds on the AST path only because flat codegen declines `read_seq_table` in `src/securl/zstd.vx`, so the build log must still say "using the AST path".
+- [#4914](https://github.com/vx-lang/Vx/issues/4914): each wait of a `std::net::TcpStream` goes through the vx-io thread, two switches of thread, so a read polls the socket itself first. A connect to localhost still takes 0.35 ms, where curl takes 0.08.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.

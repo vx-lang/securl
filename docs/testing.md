@@ -40,24 +40,24 @@ of 5 runs of each. Use a release build of curl (a CMake build with no `CMAKE_BUI
 `-O`) and a machine with nothing else running.
 
 Two runs against curl 8.23 built with `-O3`, both with OpenSSL 3.5.9, on 16 cores of x86-64:
-0.7.0 (8fd4008, 2026-12-06), and 111247d with Vx 59791f9 (2026-12-08). Times are the median
+0.7.0 (8fd4008, 2026-12-06), and a7c19bb with Vx 59791f9 (2026-12-09). Times are the median
 wall time:
 
 | Case | 0.7.0 | now | curl | now / curl |
 |---|---|---|---|---|
-| 1 request, HTTP | 8.0 ms | 1.7 ms | 2.6 ms | 0.7 |
-| 1 request, HTTPS | 5.9 ms | 4.4 ms | 4.1 ms | 1.1 |
-| 100 MB, HTTP/1.1 | 499 ms | 57 ms | 55 ms | 1.0 |
-| 100 MB, HTTP/2 | 974 ms | 63 ms | 60 ms | 1.0 |
-| 100 MB, HTTP/3 | 884 ms | 256 ms | 195 ms | 1.3 |
-| 100 MB of text, gzip | 3013 ms | 215 ms | 257 ms | 0.8 |
-| 100 MB of text, brotli | 3616 ms | 180 ms | 156 ms | 1.2 |
-| 100 MB of text, zstd | 2373 ms | 121 ms | 93 ms | 1.3 |
-| 1000 requests, HTTP/1.1 | 140 ms | 62 ms | 59 ms | 1.1 |
-| 1000 requests, HTTP/2 | 21003 ms | 67 ms | 65 ms | 1.0 |
-| 1000 requests, HTTP/3 | 198 ms | 85 ms | 77 ms | 1.1 |
-| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 32 ms | 41 ms | 0.8 |
-| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 32 ms | 19 ms | 1.7 |
+| 1 request, HTTP | 8.0 ms | 1.6 ms | 2.5 ms | 0.6 |
+| 1 request, HTTPS | 5.9 ms | 4.4 ms | 4.3 ms | 1.0 |
+| 100 MB, HTTP/1.1 | 499 ms | 62 ms | 59 ms | 1.1 |
+| 100 MB, HTTP/2 | 974 ms | 67 ms | 66 ms | 1.0 |
+| 100 MB, HTTP/3 | 884 ms | 251 ms | 198 ms | 1.3 |
+| 100 MB of text, gzip | 3013 ms | 216 ms | 258 ms | 0.8 |
+| 100 MB of text, brotli | 3616 ms | 182 ms | 153 ms | 1.2 |
+| 100 MB of text, zstd | 2373 ms | 116 ms | 94 ms | 1.2 |
+| 1000 requests, HTTP/1.1 | 140 ms | 56 ms | 60 ms | 0.9 |
+| 1000 requests, HTTP/2 | 21003 ms | 60 ms | 67 ms | 0.9 |
+| 1000 requests, HTTP/3 | 198 ms | 78 ms | 79 ms | 1.0 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 31 ms | 42 ms | 0.7 |
+| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 16 ms | 20 ms | 0.8 |
 
 An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 14 MB of memory, as
 curl's (#36).
