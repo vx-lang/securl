@@ -1071,7 +1071,11 @@ pub fn h3_reusable(h : &H3) -> bool {
 /// Whether a connection from the pool can take a new request: what came while it waited is
 /// handled now, and the server did not close it or send GOAWAY.
 pub fn h3_alive(h : &mut H3, c : &mut Conn) -> bool {
-  c.stream.quic_tick();
+  // A tick costs about as much as the rest of a small request: with no datagram and no timer
+  // due, nothing changed since the last one.
+  if c.stream.quic_due() {
+    c.stream.quic_tick();
+  }
   loop {
     match pump(h, c) {
       Result<bool, Failure>::Ok(came) => {

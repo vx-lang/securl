@@ -3419,6 +3419,28 @@ impl NetStream {
     clear_errors();
   }
 
+  /// Whether a tick has something to handle: a datagram waits on the socket, or the timer of
+  /// OpenSSL is due.
+  pub fn quic_due(self : &NetStream) -> bool {
+    return fd_readable(socket_fd(&self.sock)) || self.quic_timer() <= Instant::now();
+  }
+
+  /// When the timer of OpenSSL is due, or never.
+  fn quic_timer(self : &NetStream) -> Instant {
+    let mut tv = Vec<i64>::new();
+    tv.push(0i64);
+    tv.push(0i64);
+    let mut infinite = Vec<i32>::new();
+    infinite.push(1);
+    let got = unsafe { SSL_get_event_timeout(self.ssl, tv.as_mut_ptr(), infinite.as_mut_ptr()) };
+    clear_errors();
+    if got == 1 && infinite.get(0) == 0 {
+      let us = tv.get(0) * 1000000i64 + tv.get(1);
+      return deadline_after(Duration::from_micros(us as u64));
+    }
+    return Instant::never();
+  }
+
   /// Whether the QUIC connection has something for the program now, with no tick: bytes or
   /// the end on one of its streams, a new stream of the peer, the end of the connection, or
   /// room to write on the stream `writing` (-1 for none).
@@ -3460,7 +3482,6 @@ impl NetStream {
   /// OpenSSL handle what is due. False when `until` came. A cancel of the task gives a
   /// timeout. `writing` is the stream that waits for room to write, or -1.
   pub fn quic_wait(self : &mut NetStream, until : Instant, writing : i32) -> Result<bool, TlsError> {
-    let ssl = self.ssl;
     self.quic_tick();
     if past_deadline(until) {
       return Result<bool, TlsError>::Ok(false);
@@ -3470,17 +3491,7 @@ impl NetStream {
     if self.quic_ready(writing) {
       return Result<bool, TlsError>::Ok(true);
     }
-    let mut tv = Vec<i64>::new();
-    tv.push(0i64);
-    tv.push(0i64);
-    let mut infinite = Vec<i32>::new();
-    infinite.push(1);
-    let mut timer = Instant::never();
-    let got = unsafe { SSL_get_event_timeout(ssl, tv.as_mut_ptr(), infinite.as_mut_ptr()) };
-    if got == 1 && infinite.get(0) == 0 {
-      let us = tv.get(0) * 1000000i64 + tv.get(1);
-      timer = deadline_after(Duration::from_micros(us as u64));
-    }
+    let timer = self.quic_timer();
     match &mut self.sock {
       Socket::Udp(u) => {
         // A poll of the socket, as for TCP: a wait of the runtime of Vx watches the socket from
