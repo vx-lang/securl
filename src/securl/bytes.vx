@@ -158,6 +158,18 @@ pub fn find_byte(a : &Vec<u8>, b : u8, from : i32) -> i32 {
   return -1;
 }
 
+/// The place of the first byte `b` of `a` from `from` up to `end`, or -1.
+pub fn find_byte_in(a : &Vec<u8>, b : u8, from : i32, end : i32) -> i32 {
+  let mut i = from;
+  while i < end {
+    if a.get(i) == b {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
 /// The index of the last `b` in `a`, or -1.
 pub fn rfind_byte(a : &Vec<u8>, b : u8) -> i32 {
   let mut i = a.len() - 1;
@@ -193,6 +205,19 @@ pub fn trim_blanks(a : &Vec<u8>) -> Vec<u8> {
     end = end - 1;
   }
   return range_of(a, start, end);
+}
+
+/// The bytes of `a` from `start` up to `end`, without the blanks at either end.
+pub fn trimmed_range(a : &Vec<u8>, start : i32, end : i32) -> Vec<u8> {
+  let mut s = start;
+  let mut e = end;
+  while s < e && is_blank(a.get(s)) {
+    s = s + 1;
+  }
+  while e > s && is_blank(a.get(e - 1)) {
+    e = e - 1;
+  }
+  return range_of(a, s, e);
 }
 
 /// `a` without the CR and LF bytes at its end.

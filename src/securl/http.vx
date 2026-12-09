@@ -630,7 +630,7 @@ pub fn line_is_clean(line : &Vec<u8>, head : &mut ResponseHead) -> bool {
   if nul >= 0 {
     limit = nul;
   }
-  let cr = find_byte(&range_of(line, 0, limit), 13u8, 0);
+  let cr = find_byte_in(line, 13u8, 0, limit);
   if cr >= 0 && cr < line.len() - 2 {
     set_error(head, WEIRD_SERVER_REPLY, lit("Carriage return found in header"));
     return false;
@@ -800,20 +800,24 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
   if !line_is_clean(line, head) {
     return;
   }
-  let t = trim_newline(line);
-  let folded = index > 2 && t.len() > 0 && is_blank(t.get(0));
-  let colon = find_byte(&t, 58u8, 0);
+  // The line without its CR and LF, up to `tl`. Only the line kept in `headers` is a copy, and
+  // the value of a field that the head takes.
+  let mut tl = line.len();
+  while tl > 0 && (line.get(tl - 1) == 13u8 || line.get(tl - 1) == 10u8) {
+    tl = tl - 1;
+  }
+  let folded = index > 2 && tl > 0 && is_blank(line.get(0));
+  let colon = find_byte_in(line, 58u8, 0, tl);
   if colon < 0 && !folded {
     set_error(head, WEIRD_SERVER_REPLY, lit("Header without colon"));
     return;
   }
-  head.headers.push(clone_bytes(&t));
+  head.headers.push(range_of(line, 0, tl));
   if colon <= 0 || folded {
     return;
   }
-  let name = range_of(&t, 0, colon);
-  let value = trim_blanks(&rest_from(&t, colon + 1));
-  if eq_lit_nocase(&name, "Content-Length") {
+  if eq_lit_nocase_in(line, 0, colon, "Content-Length") {
+    let value = trimmed_range(line, colon + 1, tl);
     // A response with no body has no length to check: 1xx, 204 and 304, as libcurl's
     // `http_bodyless`. After a Transfer-Encoding other than chunked, libcurl ignores it too.
     if (head.status >= 100 && head.status < 200) || head.status == 204 || head.status == 304
@@ -852,11 +856,13 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
     }
     return;
   }
-  if eq_lit_nocase(&name, "Transfer-Encoding") {
+  if eq_lit_nocase_in(line, 0, colon, "Transfer-Encoding") {
+    let value = trimmed_range(line, colon + 1, tl);
     parse_transfer_encoding(&value, raw, head);
     return;
   }
-  if eq_lit_nocase(&name, "Location") && head.status >= 200 {
+  if eq_lit_nocase_in(line, 0, colon, "Location") && head.status >= 200 {
+    let value = trimmed_range(line, colon + 1, tl);
     // An empty Location, or the same one again, changes nothing. A different second one is an
     // error.
     if value.len() == 0 || (head.has_location && same_bytes(&head.location, &value)) {
@@ -870,11 +876,13 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
     head.location = value;
     return;
   }
-  if eq_lit_nocase(&name, "Content-Type") {
+  if eq_lit_nocase_in(line, 0, colon, "Content-Type") {
+    let value = trimmed_range(line, colon + 1, tl);
     head.content_type = value;
     return;
   }
-  if eq_lit_nocase(&name, "Connection") {
+  if eq_lit_nocase_in(line, 0, colon, "Connection") {
+    let value = trimmed_range(line, colon + 1, tl);
     let words = to_lower(&value);
     if find_seq(&words, &lit("close"), 0) >= 0 {
       head.close = true;
@@ -886,7 +894,8 @@ pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut R
     }
     return;
   }
-  if eq_lit_nocase(&name, "Proxy-Connection") {
+  if eq_lit_nocase_in(line, 0, colon, "Proxy-Connection") {
+    let value = trimmed_range(line, colon + 1, tl);
     let words = to_lower(&value);
     if find_seq(&words, &lit("close"), 0) >= 0 {
       head.proxy_close = true;

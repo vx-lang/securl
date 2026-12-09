@@ -933,7 +933,8 @@ fn h3_head_of(fields : &Vec<HeaderField>) -> Option<ResponseHead> {
   let mut index = 1;
   for f in fields.iter() {
     if f.name.get(0) != 58u8 {
-      let mut line = clone_bytes(&f.name);
+      let mut line = Vec<u8>::with_capacity(f.name.len() + f.value.len() + 4);
+      append(&mut line, &f.name);
       push_lit(&mut line, ": ");
       append(&mut line, &f.value);
       push_lit(&mut line, "\r\n");

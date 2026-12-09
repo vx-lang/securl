@@ -26,24 +26,31 @@ fn lit_len(s : *const i8) -> i32 {
 /// Whether `a` holds the bytes of the literal `s`, with ASCII letters in either case, as
 /// `eq_nocase(a, &lit(s))` with no copy of `s`.
 pub fn eq_lit_nocase(a : &Vec<u8>, s : *const i8) -> bool {
-  return eq_lit_folded(a, s, true);
+  return eq_lit_folded(a, 0, a.len(), s, true);
 }
 
 /// Whether `a` holds the bytes of the literal `s`, as `same_bytes(a, &lit(s))` with no copy of
 /// `s`.
 pub fn eq_lit_exact(a : &Vec<u8>, s : *const i8) -> bool {
-  return eq_lit_folded(a, s, false);
+  return eq_lit_folded(a, 0, a.len(), s, false);
 }
 
-/// Whether `a` holds the bytes of the literal `s`, with ASCII letters in either case when `fold`.
-fn eq_lit_folded(a : &Vec<u8>, s : *const i8, fold : bool) -> bool {
+/// Whether the bytes of `a` from `start` up to `end` are those of the literal `s`, with ASCII
+/// letters in either case.
+pub fn eq_lit_nocase_in(a : &Vec<u8>, start : i32, end : i32, s : *const i8) -> bool {
+  return eq_lit_folded(a, start, end, s, true);
+}
+
+/// Whether the bytes of `a` from `start` up to `end` are those of the literal `s`, with ASCII
+/// letters in either case when `fold`.
+fn eq_lit_folded(a : &Vec<u8>, start : i32, end : i32, s : *const i8, fold : bool) -> bool {
   let mut i = 0;
-  while i < a.len() {
+  while start + i < end {
     let b = unsafe { s[i] } as u8;
     if b == 0u8 {
       return false;
     }
-    let c = a.get(i);
+    let c = a.get(start + i);
     if c != b && (!fold || lower(c) != lower(b)) {
       return false;
     }

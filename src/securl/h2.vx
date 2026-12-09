@@ -834,36 +834,43 @@ fn allowed_in_h2(name : &Vec<u8>, value : &Vec<u8>) -> bool {
 
 /// The HTTP/2 fields of the HTTP/1.1 request `request` for `scheme`.
 pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField> {
-  let mut lines = Vec<Vec<u8>>::with_capacity(0);
+  // The lines, as their places in `request` without their CR and LF, so that a field copies
+  // only its name and its value.
+  let mut starts = Vec<i32>::with_capacity(16);
+  let mut ends = Vec<i32>::with_capacity(16);
   let mut start = 0;
   while start < request.len() {
     let mut end = find_byte(request, 10u8, start);
     if end < 0 {
       end = request.len();
     }
-    let line = trim_newline(&range_of(request, start, end + 1));
-    if line.len() > 0 {
-      lines.push(line);
+    let mut stop = end;
+    while stop > start && (request.get(stop - 1) == 13u8 || request.get(stop - 1) == 10u8) {
+      stop = stop - 1;
+    }
+    if stop > start {
+      starts.push(start);
+      ends.push(stop);
     }
     start = end + 1;
   }
-  let first = lines.get_ref(0);
-  let sp1 = find_byte(first, 32u8, 0);
-  let sp2 = rfind_byte(first, 32u8);
+  let first = range_of(request, starts.get(0), ends.get(0));
+  let sp1 = find_byte(&first, 32u8, 0);
+  let sp2 = rfind_byte(&first, 32u8);
   let mut authority = Vec<u8>::with_capacity(0);
   let mut i = 1;
-  while i < lines.len() {
-    let line = lines.get_ref(i);
-    let colon = find_byte(line, 58u8, 0);
-    if colon > 0 && eq_lit_nocase(&range_of(line, 0, colon), "Host") {
-      authority = trim_blanks(&rest_from(line, colon + 1));
+  while i < starts.len() {
+    let a = starts.get(i);
+    let colon = find_byte_in(request, 58u8, a, ends.get(i));
+    if colon > a && is_host_name(request, a, colon) {
+      authority = trimmed_range(request, colon + 1, ends.get(i));
     }
     i = i + 1;
   }
-  let mut fields = Vec<HeaderField>::with_capacity(0);
+  let mut fields = Vec<HeaderField>::with_capacity(starts.len() + 3);
   fields.push(HeaderField {
     name : lit(":method"),
-    value : range_of(first, 0, sp1)
+    value : range_of(&first, 0, sp1)
   });
   fields.push(HeaderField {
     name : lit(":scheme"),
@@ -875,15 +882,28 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
   });
   fields.push(HeaderField {
     name : lit(":path"),
-    value : range_of(first, sp1 + 1, sp2)
+    value : range_of(&first, sp1 + 1, sp2)
   });
   i = 1;
-  while i < lines.len() {
-    let line = lines.get_ref(i);
-    let colon = find_byte(line, 58u8, 0);
-    if colon > 0 {
-      let name = to_lower(&trim_blanks(&range_of(line, 0, colon)));
-      let value = trim_blanks(&rest_from(line, colon + 1));
+  while i < starts.len() {
+    let a = starts.get(i);
+    let b = ends.get(i);
+    let colon = find_byte_in(request, 58u8, a, b);
+    if colon > a {
+      let mut na = a;
+      let mut nb = colon;
+      while na < nb && is_blank(request.get(na)) {
+        na = na + 1;
+      }
+      while nb > na && is_blank(request.get(nb - 1)) {
+        nb = nb - 1;
+      }
+      let mut name = Vec<u8>::with_capacity(nb - na);
+      while na < nb {
+        name.push(ascii_lower(request.get(na)));
+        na = na + 1;
+      }
+      let value = trimmed_range(request, colon + 1, b);
       if allowed_in_h2(&name, &value) {
         fields.push(HeaderField {
           name : name,
@@ -894,6 +914,13 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
     i = i + 1;
   }
   return fields;
+}
+
+/// Whether the bytes of `a` from `start` up to `end` are "Host", in either case.
+fn is_host_name(a : &Vec<u8>, start : i32, end : i32) -> bool {
+  return end - start == 4 && ascii_lower(a.get(start)) == 104u8
+    && ascii_lower(a.get(start + 1)) == 111u8 && ascii_lower(a.get(start + 2)) == 115u8
+    && ascii_lower(a.get(start + 3)) == 116u8;
 }
 
 /// Send the header block `block` on `stream`: a HEADERS frame, and CONTINUATION frames when the
@@ -1133,7 +1160,8 @@ fn head_of(fields : &Vec<HeaderField>, stream : i32) -> Result<ResponseHead, Fai
       continue;
     }
     if f.name.len() > 0 && f.name.get(0) != 58u8 {
-      let mut line = clone_bytes(&f.name);
+      let mut line = Vec<u8>::with_capacity(f.name.len() + f.value.len() + 4);
+      append(&mut line, &f.name);
       push_lit(&mut line, ": ");
       append(&mut line, &f.value);
       push_lit(&mut line, "\r\n");
