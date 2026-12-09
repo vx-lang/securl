@@ -22,6 +22,18 @@
   share an HTTP/2 connection, each on a stream of its own, and a transfer waits for the
   connection that another one opens, unless `--parallel-immediate`. A task of its own owns each
   connection. 1000 requests, 50 at a time: 70 ms in the place of 105 (curl: 20) (#31).
+- **`-Z` over HTTP/2 allocates less:** a stream gives its header fields to its transfer as one
+  block of bytes, its events go in vectors that the task of the connection and the transfer
+  swap, and HPACK takes each Huffman code from a table. So the task seldom frees what a
+  transfer allocated, which waited for the lock of glibc's arena. 1000 requests, 50 at a time:
+  34 ms in the place of 57 (curl: 20).
+- **`-Z` without `-s`:** a transfer takes the lock of the screen when it starts and when it
+  ends, and gives its counts to the meter at most each 100 ms, where it took the lock about ten
+  times. 1000 requests, 50 at a time: 59 ms in the place of 329 over HTTP/2, 69 in the place of
+  332 over HTTP/1.1 (curl: 22, 43).
+- **HTTPS reads ahead:** OpenSSL takes up to 64 KB of records in a read, where it read the
+  header of each record and then its body: 100 MB takes 3,300 reads in the place of 13,800
+  (curl: 2,600).
 - **A request goes again up to 5 times,** as in libcurl, when its connection died in the pool
   or the server refused its stream, not once.
 - **`-Z` reuses its threads:** at most `--parallel-max` workers run the transfers, one after
@@ -29,10 +41,11 @@
   transfer takes. 1000 requests, 50 at a time: 91 ms in the place of 106 over HTTP/1.1 and 64
   in the place of 72 over HTTP/2, in half the memory.
 - **Faster decoders:** zstd reads its bits from one 8-byte window, keeps its tables in
-  registers, runs the sequences of a block in one step, and takes each Huffman literal from one
-  entry of a table; brotli decodes each command in one straight path, with a 64-bit window and
-  flat tables; gzip copies a match in one step. 100 MB of text: zstd 164 ms in the place of
-  236, brotli 218 in the place of 319, gzip 217 in the place of 296 (curl: 95, 159, 260).
+  registers, decodes most sequences with no call, runs the sequences of a block in one step,
+  and takes each Huffman literal from one entry of a table; brotli decodes each command in one
+  straight path, with a 64-bit window and flat tables; gzip copies a match in one step. 100 MB
+  of text: zstd 131 ms in the place of 236, brotli 189 in the place of 319, gzip 216 in the
+  place of 296 (curl: 93, 153, 258).
 - **HTTPS starts sooner:** as in curl, the client hello goes before the certificate
   authorities load, and `localhost` connects with no task of its own. One request: 4.6 ms in
   the place of 5.3 (curl: 4.3).
