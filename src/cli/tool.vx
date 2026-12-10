@@ -2157,7 +2157,11 @@ fn parallel_jobs(console : &mut Console, cfg : &Config) -> Result<Vec<ParallelJo
           }
         }
         url_round = url_round + 1;
-        let host = host_key(&url_text, cfg);
+        // Only `--parallel-max-host` counts the transfers by host.
+        let mut host = Vec<u8>::with_capacity(0);
+        if cfg.parallel_host > 0 {
+          host = host_key(&url_text, cfg);
+        }
         jobs.push(ParallelJob {
           node : index,
           url : url_text,
