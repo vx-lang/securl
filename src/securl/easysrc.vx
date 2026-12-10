@@ -51,6 +51,21 @@ struct SourceTransfer {
 }
 
 /// A source with no transfer yet (curl's `easysrc_init`).
+/// A source that holds nothing, for a session that writes none (`--parallel`).
+pub fn idle_source() -> Source {
+  return Source {
+    decl : Vec<Vec<u8>>::with_capacity(0),
+    data : Vec<Vec<u8>>::with_capacity(0),
+    code : Vec<Vec<u8>>::with_capacity(0),
+    toohard : Vec<Vec<u8>>::with_capacity(0),
+    clean : Vec<Vec<u8>>::with_capacity(0),
+    performed : false,
+    pending_reset : false,
+    mime_count : 0,
+    slist_count : 0
+  };
+}
+
 pub fn new_source() -> Source {
   let mut src = Source {
     decl : Vec<Vec<u8>>::with_capacity(0),

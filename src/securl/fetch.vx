@@ -310,7 +310,7 @@ pub fn session_of(seed : SessionSeed) -> Session {
     ran_any : false,
     last_start : Instant::now(),
     writes_source : false,
-    source : new_source(),
+    source : idle_source(),
     looked_up : looked_up,
     alt_svc : new_alt_svc()
   };
