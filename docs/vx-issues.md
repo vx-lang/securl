@@ -34,6 +34,7 @@ Open:
 - [#4827](https://github.com/vx-lang/Vx/issues/4827): on vxc's AST path, which a large program falls back to, a `match` binding named like an earlier `let mut` fails the MLIR check, so `run_jobs` of `src/cli/tool.vx` reads the last idle worker without a `match`.
 - [#4913](https://github.com/vx-lang/Vx/issues/4913): flat codegen inlines less, and the decoders run 2 to 15% slower on it. securl builds on the AST path only because flat codegen declines `read_seq_table` in `src/securl/zstd.vx`, so the build log must still say "using the AST path".
 - [#4914](https://github.com/vx-lang/Vx/issues/4914): each wait of a `std::net::TcpStream` goes through the vx-io thread, two switches of thread, so a read polls the socket itself first. A connect to localhost still takes 0.35 ms, where curl takes 0.08.
+- [#4954](https://github.com/vx-lang/Vx/issues/4954): a wake wakes every thread of its wait bucket, and channels that tasks make in their own threads share one bucket, so `run_jobs` of `src/cli/tool.vx` makes the mailboxes of all the workers.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
