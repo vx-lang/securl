@@ -110,7 +110,7 @@ fn no_speed_check() -> SpeedCheck {
     seconds : 0i64,
     started : Instant::now(),
     bytes : 0i64,
-    records : new_speed_records(),
+    records : no_speed_records(),
     slow : false,
     slow_since : Instant::now(),
     next_check : Instant::never()
@@ -1809,6 +1809,7 @@ impl Conn {
     }
     self.speed.limit = limit;
     self.speed.seconds = seconds;
+    self.speed.records = new_speed_records();
     // libcurl checks as the request goes, before any byte of the response.
     let _first = self.speed_check();
   }

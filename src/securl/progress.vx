@@ -803,6 +803,17 @@ struct SpeedRecords {
 }
 
 /// Records with none taken yet.
+/// Records that hold nothing, for a connection with no limit of speed: `take` needs
+/// `new_speed_records`.
+pub fn no_speed_records() -> SpeedRecords {
+  return SpeedRecords {
+    count : 0,
+    bytes : Vec<i64>::with_capacity(0),
+    us : Vec<i64>::with_capacity(0),
+    current : 0i64
+  };
+}
+
 pub fn new_speed_records() -> SpeedRecords {
   let mut r = SpeedRecords {
     count : 0,
