@@ -259,14 +259,19 @@ fn evict(h : &mut Hpack, needed : i32) -> void {
 
 /// Add an entry to the dynamic table (RFC 7541, 4.4). An entry larger than the table empties it.
 fn add_entry(h : &mut Hpack, name : &Vec<u8>, value : &Vec<u8>) -> void {
-  let size = entry_size(name, value);
+  add_entry_owned(h, clone_bytes(name), clone_bytes(value));
+}
+
+/// `add_entry` of a name and a value that the table keeps as they are.
+fn add_entry_owned(h : &mut Hpack, name : Vec<u8>, value : Vec<u8>) -> void {
+  let size = entry_size(&name, &value);
   if size > h.max_size {
     evict(h, h.max_size + 1);
     return;
   }
   evict(h, size);
-  h.dyn_names.push(clone_bytes(name));
-  h.dyn_values.push(clone_bytes(value));
+  h.dyn_names.push(name);
+  h.dyn_values.push(value);
   h.dyn_size = h.dyn_size + size;
 }
 
@@ -289,6 +294,19 @@ fn table_entry(h : &Hpack, index : i64) -> Option<HeaderField> {
     });
   }
   return Option<HeaderField>::None;
+}
+
+/// A copy of the name of the entry `index` of the tables, as `table_entry` finds it.
+fn table_name(h : &Hpack, index : i64) -> Option<Vec<u8>> {
+  if index >= 1i64 && index <= 61i64 {
+    return Option<Vec<u8>>::Some(clone_bytes(h.static_names.get_ref((index - 1i64) as i32)));
+  }
+  let d = index - 62i64;
+  if d >= 0i64 && d < (dyn_count(h) as i64) {
+    let i = h.dyn_names.len() - 1 - (d as i32);
+    return Option<Vec<u8>>::Some(clone_bytes(h.dyn_names.get_ref(i)));
+  }
+  return Option<Vec<u8>>::None;
 }
 
 /// A decoded integer and the index after it, or `next` -1 on an error.
@@ -524,11 +542,11 @@ pub fn decode_block_packed(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<u8>, Fail
       pos = n.next;
       let mut name = Vec<u8>::with_capacity(0);
       if n.value > 0i64 {
-        match table_entry(h, n.value) {
-          Option<HeaderField>::Some(f) => {
-            name = f.name;
+        match table_name(h, n.value) {
+          Option<Vec<u8>>::Some(found) => {
+            name = found;
           },
-          Option<HeaderField>::None() => {
+          Option<Vec<u8>>::None() => {
             return Result<Vec<u8>, Failure>::Err(hpack_error("name index out of range"));
           }
         }
@@ -545,11 +563,12 @@ pub fn decode_block_packed(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<u8>, Fail
         return Result<Vec<u8>, Failure>::Err(hpack_error("bad value"));
       }
       pos = vs.next;
-      if indexing {
-        add_entry(h, &name, &vs.bytes);
-      }
       total = total + entry_size(&name, &vs.bytes);
       push_field(&mut out, &name, &vs.bytes);
+      // The packed field is a copy: the table keeps the name and the value as they are.
+      if indexing {
+        add_entry_owned(h, name, vs.bytes);
+      }
       fields_seen = true;
     }
     if total > HPACK_MAX_LIST {
