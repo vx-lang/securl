@@ -2398,7 +2398,9 @@ hub_given : &Mutex<Option<Receiver<MuxCmd>>>, hub_pool : &Mutex<Option<Pool>>) -
   if count < workers {
     workers = count;
   }
-  let (tx, rx) = channel<ParallelDone>((count + workers) as i64 + 1i64);
+  // A worker gets a job only when the loop took the end of its last one, so at most one end of
+  // each worker waits in the channel.
+  let (tx, rx) = channel<ParallelDone>(workers as i64 + 1i64);
   let numbers = Mutex<Numbers>::new(Numbers {
     next : 0
   });
