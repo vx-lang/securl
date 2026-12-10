@@ -2336,16 +2336,46 @@ fail_first : bool) -> i32 {
       return code;
     }
   }
-  // The HTTP/2 connections that the transfers share belong to a task of their own
-  // (securl::mux), which the pool tells the transfers of. The pool forgets it after the run.
+  // The loop that gives the jobs runs in a task, as the transfers do: on Vx's shared runtime it
+  // is then a fiber among theirs, and its messages to them wake no thread.
+  let ended = Mutex<Ended>::new(Ended {
+    code : 0
+  });
+  let kind = other_kind;
+  let first = fail_first;
+  tasks {
+    spawn {
+      dispatch(&ended, network, files, console, tls, cfg, headers, request_body, query, &kind,
+        form_boundary, forms, session, &first, &jobs)
+    };
+  };
+  let mut g = ended.lock();
+  return g.get().code;
+}
+
+/// The exit code of `run_jobs`, from its task.
+struct Ended {
+  code : i32,
+}
+
+/// `run_jobs` in a task of its own, which keeps its exit code in `ended`. The HTTP/2 connections
+/// that the transfers share belong to a task of their own (securl::mux), which the pool tells
+/// the transfers of. The pool forgets it after the run.
+fn dispatch(ended : &Mutex<Ended>, network : &Network, files : &Files, console : &mut Console,
+tls : &TlsSettings, cfg : &Config, headers : &Vec<Vec<u8>>, request_body : &Vec<u8>,
+query : &Vec<u8>, other_kind : &i32, form_boundary : &Vec<u8>, forms : &Vec<FormPart>,
+session : &mut Session, fail_first : &bool, jobs : &Vec<ParallelJob>) -> void {
   let (hub_tx, hub_rx) = channel<MuxCmd>(4096i64);
   session.pool.share_through(Option<Sender<MuxCmd>>::Some(hub_tx.clone()));
   let hub_pool = Mutex<Option<Pool>>::new(Option<Pool>::Some(session.pool.share()));
   let hub_given = Mutex<Option<Receiver<MuxCmd>>>::new(Option<Receiver<MuxCmd>>::Some(hub_rx));
   let code = run_jobs(network, files, console, tls, cfg, headers, request_body, query,
-    other_kind, form_boundary, forms, session, fail_first, &jobs, &hub_tx, &hub_given, &hub_pool);
+    *other_kind, form_boundary, forms, session, *fail_first, jobs, &hub_tx, &hub_given,
+    &hub_pool);
   session.pool.share_through(Option<Sender<MuxCmd>>::None());
-  return code;
+  let mut g = ended.lock();
+  let e = g.get();
+  e.code = code;
 }
 
 /// The transfers `jobs` of `run_parallel`, with the task of the shared connections, which
