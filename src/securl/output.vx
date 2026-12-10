@@ -181,7 +181,9 @@ pub fn console_of(seed : ConsoleSeed) -> Console {
     data_notes : seed.data_notes,
     noted_data : false,
     line_open : false,
-    tls : TlsTrace::new(),
+    // A log of its own only when the transfer records: OpenSSL's memory of a log is not freed,
+    // as a connection in the pool may still report to it.
+    tls : TlsTrace::none(),
     tls_anchors : Vec<Vec<u8>>::with_capacity(0),
     anchors_loaded : Vec<Vec<u8>>::with_capacity(0),
     trace_ids : seed.trace_ids,
@@ -333,6 +335,9 @@ impl Console {
   -> void {
     self.trace_started = true;
     self.trace_time = time;
+    if parts != 0i64 || kind == DUMP_ASCII || kind == DUMP_BIN {
+      self.tls_log();
+    }
     self.tls.set_parts(parts);
     if kind == DUMP_ASCII || kind == DUMP_BIN {
       self.dump_type = kind;
@@ -570,8 +575,19 @@ impl Console {
 
   /// Whether the TLS connections of the transfer that starts report their messages to `-v`.
   pub fn trace_tls(self : &mut Console, wanted : bool) -> void {
+    if wanted {
+      self.tls_log();
+    }
     self.tls.record(wanted);
     self.anchors_loaded = Vec<Vec<u8>>::with_capacity(0);
+  }
+
+  /// A log for the TLS trace, which the console of a transfer of `--parallel` makes when it
+  /// first records.
+  fn tls_log(self : &mut Console) -> void {
+    if !self.tls.has_log() {
+      self.tls = TlsTrace::new();
+    }
   }
 
   /// The trace that a TLS connection that starts now reports its messages to.

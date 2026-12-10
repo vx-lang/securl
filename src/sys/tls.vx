@@ -2958,6 +2958,11 @@ impl TlsTrace {
     };
   }
 
+  /// Whether the trace has a log, which `none` has not.
+  pub fn has_log(self : &TlsTrace) -> bool {
+    return self.log != 0u64;
+  }
+
   /// Whether the connections that start TLS from now on report their messages.
   pub fn record(self : &mut TlsTrace, wanted : bool) -> void {
     self.recording = wanted && self.log != 0u64;
