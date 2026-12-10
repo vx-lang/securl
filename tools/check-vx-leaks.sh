@@ -14,3 +14,15 @@ if grep -rnE '&[A-Za-z_][A-Za-z0-9_.:<>]*\([^;]*\)\?\)' src --include='*.vx' | g
   echo "error: the lines above lend the value of f()?, which vxc can leak; name it first." >&2
   exit 1
 fi
+# The same for a call that goes on over more lines, which the grep above does not see.
+if find src -name '*.vx' -exec perl -0777 -ne '
+    while (/&[A-Za-z_][\w.:<>]*(\((?:[^()"]++|"(?:[^"\\]|\\.)*"|(?1))*\))\?/g) {
+      my ($m, $at) = ($&, $-[0]);
+      next unless $m =~ /\n/;
+      my $line = 1 + (substr($_, 0, $at) =~ tr/\n//);
+      $m =~ s/\s+/ /g;
+      print "$ARGV:$line: $m\n";
+    }' {} + | grep .; then
+  echo "error: the calls above lend the value of f()?, which vxc can leak; name it first." >&2
+  exit 1
+fi

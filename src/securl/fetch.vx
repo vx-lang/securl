@@ -558,8 +558,8 @@ fn connect_address(network : &Network, cfg : &Config, u : &Url, proxy : &Proxy,
 lookups : &mut Lookups, deadline : Instant) -> Result<Vec<u8>, Failure> {
   let target = route_target(cfg, u, proxy)?;
   let host = resolve_rule(cfg, &target.host, target.port)?;
-  return Result<Vec<u8>, Failure>::Ok(address_of(&family_host(network, cfg, &host, target.port,
-    false, lookups, deadline)?, target.port));
+  let found = family_host(network, cfg, &host, target.port, false, lookups, deadline)?;
+  return Result<Vec<u8>, Failure>::Ok(address_of(&found, target.port));
 }
 
 /// The host to connect to with `-4` or `-6`: the first address of that family that the name
@@ -1913,13 +1913,15 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   if proxy.used && proxy.has_pre {
     // `--preproxy`: the connection goes to the SOCKS proxy, which connects to the proxy.
     let pre_host = resolve_rule(cfg, &proxy.pre_url.host, proxy.pre_url.port)?;
-    address = address_of(&family_host(network, cfg, &pre_host, proxy.pre_url.port, true,
-      &mut session.looked_up, deadline)?, proxy.pre_url.port);
+    let found = family_host(network, cfg, &pre_host, proxy.pre_url.port, true,
+      &mut session.looked_up, deadline)?;
+    address = address_of(&found, proxy.pre_url.port);
   } else if proxy.used {
     // `--connect-to` is for the server, not for the proxy, as in curl.
     let proxy_host = resolve_rule(cfg, &proxy.url.host, proxy.url.port)?;
-    address = address_of(&family_host(network, cfg, &proxy_host, proxy.url.port, true,
-      &mut session.looked_up, deadline)?, proxy.url.port);
+    let found = family_host(network, cfg, &proxy_host, proxy.url.port, true,
+      &mut session.looked_up, deadline)?;
+    address = address_of(&found, proxy.url.port);
   } else if !cfg.has_unix_socket {
     address = connect_address(network, cfg, u, &proxy, &mut session.looked_up, deadline)?;
   }
