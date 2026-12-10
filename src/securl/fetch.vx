@@ -2083,9 +2083,12 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     info.received_http10 = true;
   }
   info.num_headers = head.headers.len();
-  info.headers = clone_lines(&head.headers);
-  for h in head.headers.iter() {
-    info.all_headers.push(clone_bytes(h));
+  // Only `-w` reads the lines (`%{header_json}`, `%header{name}`).
+  if cfg.has_write_out && uses_headers(&cfg.write_out) {
+    info.headers = clone_lines(&head.headers);
+    for h in head.headers.iter() {
+      info.all_headers.push(clone_bytes(h));
+    }
   }
   info.content_type = clone_bytes(&head.content_type);
   info.size_header = info.size_header + (head.raw.len() as i64);
@@ -6345,6 +6348,19 @@ fn content_encodings(head : &ResponseHead) -> Vec<u8> {
     }
   }
   return out;
+}
+
+/// Whether `format` may write the header lines of a response, with `%{header_json}` or
+/// `%header{name}`: whether it has `header` in it, in any case.
+fn uses_headers(format : &Vec<u8>) -> bool {
+  let mut i = 0;
+  while i + 6 <= format.len() {
+    if eq_lit_nocase_in(format, i, i + 6, "header") {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
 }
 
 /// A copy of each line of `lines`.
