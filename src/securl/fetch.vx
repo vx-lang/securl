@@ -1885,7 +1885,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     has_cookie_option : cfg.has_cookie,
     cookie_option : clone_bytes(&cfg.cookie),
     via_proxy : via_proxy,
-    proxy : clone_url(&proxy.url),
+    proxy : proxy_url_if(via_proxy, &proxy.url),
     proxy_auth : proxy_header,
     chunked : sends_body_now && chunked_upload,
     add_chunked_header : sends_body_now && chunked_upload
@@ -5622,7 +5622,8 @@ fn proxy_for(console : &mut Console, cfg : &Config, u : &Url) -> Result<Proxy, F
     unix_path : Vec<u8>::with_capacity(0),
     has_pre : false,
     pre_kind : PROXY_SOCKS4,
-    pre_url : clone_url(u),
+    // Read only with `has_pre`.
+    pre_url : empty_url(),
     pre_credential : no_credential(u),
     pre_unix_path : Vec<u8>::with_capacity(0),
     alt_used : false,
@@ -6361,6 +6362,15 @@ fn uses_headers(format : &Vec<u8>) -> bool {
     i = i + 1;
   }
   return false;
+}
+
+/// A copy of `u` when `used`, else an empty URL: a request reads the URL of the proxy only when
+/// it goes through the proxy.
+fn proxy_url_if(used : bool, u : &Url) -> Url {
+  if used {
+    return clone_url(u);
+  }
+  return empty_url();
 }
 
 /// A copy of each line of `lines`.

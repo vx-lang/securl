@@ -28,6 +28,23 @@ struct Url {
   path : Vec<u8>,
 }
 
+/// A URL with nothing in it, for one that is not used.
+pub fn empty_url() -> Url {
+  return Url {
+    scheme : Vec<u8>::with_capacity(0),
+    has_user : false,
+    user : Vec<u8>::with_capacity(0),
+    has_password : false,
+    password : Vec<u8>::with_capacity(0),
+    host : Vec<u8>::with_capacity(0),
+    ipv6 : false,
+    zone : Vec<u8>::with_capacity(0),
+    port : 0,
+    port_given : false,
+    path : Vec<u8>::with_capacity(0)
+  };
+}
+
 /// A copy of `u`.
 pub fn clone_url(u : &Url) -> Url {
   return Url {
