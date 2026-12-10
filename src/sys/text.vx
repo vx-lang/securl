@@ -41,6 +41,11 @@ pub fn starts_with_lit(a : &Vec<u8>, s : *const i8, fold : bool) -> bool {
   return eq_lit_folded(a, 0, a.len(), s, fold, true);
 }
 
+/// Whether the bytes of `a` from `start` up to `end` are those of the literal `s`.
+pub fn eq_lit_in(a : &Vec<u8>, start : i32, end : i32, s : *const i8) -> bool {
+  return eq_lit_folded(a, start, end, s, false, false);
+}
+
 /// Whether the bytes of `a` from `start` up to `end` are those of the literal `s`, with ASCII
 /// letters in either case.
 pub fn eq_lit_nocase_in(a : &Vec<u8>, start : i32, end : i32, s : *const i8) -> bool {

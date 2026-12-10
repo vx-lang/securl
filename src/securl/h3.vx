@@ -939,11 +939,14 @@ fn h3_head_of(fields : &Vec<HeaderField>) -> Option<ResponseHead> {
       append(&mut line, &f.value);
       push_lit(&mut line, "\r\n");
       index = index + 1;
-      parse_header_line(&line, index, false, &mut head);
+      // The line goes to the raw head first, and comes off again on an error.
+      let raw_len = head.raw.len();
+      append(&mut head.raw, &line);
+      take_header_line(line, index, false, &mut head);
       if head.error_code != 0 {
+        head.raw.truncate(raw_len);
         return Option<ResponseHead>::Some(head);
       }
-      append(&mut head.raw, &line);
     }
   }
   push_lit(&mut head.raw, "\r\n");

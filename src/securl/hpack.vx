@@ -50,6 +50,42 @@ fn push_len(out : &mut Vec<u8>, n : i32) -> void {
   out.push(((n >> 24) & 255) as u8);
 }
 
+/// A field of `pack_fields`, as the places of its name and of its value in the packed bytes,
+/// and the place of the next field: -1 when no whole field starts at the place that was given.
+struct PackedField {
+  name_at : i32,
+  name_end : i32,
+  value_at : i32,
+  value_end : i32,
+  next : i32,
+}
+
+/// The field of `pack_fields` that starts at `at` of `packed`, read in place.
+pub fn packed_field(packed : &Vec<u8>, at : i32) -> PackedField {
+  let mut f = PackedField {
+    name_at : 0,
+    name_end : 0,
+    value_at : 0,
+    value_end : 0,
+    next : -1
+  };
+  let name_len = len_at(packed, at);
+  if name_len < 0 || name_len > packed.len() - at - 4 {
+    return f;
+  }
+  let v = at + 4 + name_len;
+  let value_len = len_at(packed, v);
+  if value_len < 0 || value_len > packed.len() - v - 4 {
+    return f;
+  }
+  f.name_at = at + 4;
+  f.name_end = v;
+  f.value_at = v + 4;
+  f.value_end = v + 4 + value_len;
+  f.next = v + 4 + value_len;
+  return f;
+}
+
 /// The fields of `pack_fields`. Stops at bytes that do not make a whole field.
 pub fn unpack_fields(packed : &Vec<u8>) -> Vec<HeaderField> {
   let mut fields = Vec<HeaderField>::with_capacity(0);

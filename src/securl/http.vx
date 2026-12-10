@@ -797,22 +797,52 @@ fn parse_transfer_encoding(value : &Vec<u8>, raw : bool, head : &mut ResponseHea
 /// 1. A bad header sets the error of `head`, as libcurl's checks do.
 pub fn parse_header_line(line : &Vec<u8>, index : i32, raw : bool, head : &mut ResponseHead)
 -> void {
-  if !line_is_clean(line, head) {
+  let tl = header_line_end(line, index, head);
+  if tl < 0 {
     return;
   }
-  // The line without its CR and LF, up to `tl`. Only the line kept in `headers` is a copy, and
-  // the value of a field that the head takes.
+  head.headers.push(range_of(line, 0, tl));
+  take_field(line, tl, index, raw, head);
+}
+
+/// `parse_header_line` of a line that the head keeps as it is, with no copy: the caller made it.
+pub fn take_header_line(line : Vec<u8>, index : i32, raw : bool, head : &mut ResponseHead)
+-> void {
+  let tl = header_line_end(&line, index, head);
+  if tl < 0 {
+    return;
+  }
+  // The field does not read the lines of the head, so it can come first.
+  take_field(&line, tl, index, raw, head);
+  let mut kept = line;
+  kept.truncate(tl);
+  head.headers.push(kept);
+}
+
+/// The end of the header line `line` without its CR and LF, or -1 when the head takes no such
+/// line, with its error.
+fn header_line_end(line : &Vec<u8>, index : i32, head : &mut ResponseHead) -> i32 {
+  if !line_is_clean(line, head) {
+    return -1;
+  }
   let mut tl = line.len();
   while tl > 0 && (line.get(tl - 1) == 13u8 || line.get(tl - 1) == 10u8) {
     tl = tl - 1;
   }
   let folded = index > 2 && tl > 0 && is_blank(line.get(0));
-  let colon = find_byte_in(line, 58u8, 0, tl);
-  if colon < 0 && !folded {
+  if find_byte_in(line, 58u8, 0, tl) < 0 && !folded {
     set_error(head, WEIRD_SERVER_REPLY, lit("Header without colon"));
-    return;
+    return -1;
   }
-  head.headers.push(range_of(line, 0, tl));
+  return tl;
+}
+
+/// What the field of the header line `line[0..tl)` tells the head. Only a value that the head
+/// takes is a copy.
+fn take_field(line : &Vec<u8>, tl : i32, index : i32, raw : bool, head : &mut ResponseHead)
+-> void {
+  let folded = index > 2 && tl > 0 && is_blank(line.get(0));
+  let colon = find_byte_in(line, 58u8, 0, tl);
   if colon <= 0 || folded {
     return;
   }

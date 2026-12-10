@@ -1051,7 +1051,7 @@ pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
       if (f.flags & FLAG_END_STREAM) != 0 {
         stream_ended(h, c);
       }
-      return head_from(h, c, &fields);
+      return head_from(h, c, &pack_fields(&fields));
     }
     if f.kind == FRAME_DATA && f.stream == h.stream {
       return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
@@ -1062,8 +1062,8 @@ pub fn h2_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
 
 /// The `ResponseHead` of the fields of a response head on the stream of the request, with
 /// curl's trace of them.
-fn head_from(h : &mut H2, c : &Conn, fields : &Vec<HeaderField>) -> Result<ResponseHead, Failure> {
-  let mut head = head_of(fields, h.stream)?;
+fn head_from(h : &mut H2, c : &Conn, packed : &Vec<u8>) -> Result<ResponseHead, Failure> {
+  let mut head = head_of(packed, h.stream)?;
   if c.traces(TRC_HTTP2) {
     let mut m = lit("[");
     push_i64(&mut m, h.stream as i64);
@@ -1074,6 +1074,7 @@ fn head_from(h : &mut H2, c : &Conn, fields : &Vec<HeaderField>) -> Result<Respo
     push_i64(&mut m, head.status as i64);
     c.trc(TRC_HTTP2, &m);
     // Then each field that is no pseudo-header, as nghttp2 gives them to curl.
+    let fields = unpack_fields(packed);
     for field in fields.iter() {
       if field.name.len() > 0 && field.name.get(0) != 58u8 {
         let mut line = lit("[");
@@ -1104,22 +1105,25 @@ fn head_from(h : &mut H2, c : &Conn, fields : &Vec<HeaderField>) -> Result<Respo
   return Result<ResponseHead, Failure>::Ok(head);
 }
 
-/// Whether nghttp2 ignores a field of a response with the name `name`: one that is empty or has
-/// a byte that is no letter, digit or other character of a token, as nghttp2_check_header_name
-/// says. An upper case letter and a pseudo-header are errors of their own.
-fn ignored_name(name : &Vec<u8>) -> bool {
-  if name.len() == 0 {
+/// Whether nghttp2 ignores a field of a response with the name `a[start..end)`: one that is
+/// empty or has a byte that is no letter, digit or other character of a token, as
+/// nghttp2_check_header_name says. An upper case letter and a pseudo-header are errors of their
+/// own.
+fn ignored_name(a : &Vec<u8>, start : i32, end : i32) -> bool {
+  if end <= start {
     return true;
   }
-  if name.get(0) == 58u8 {
+  if a.get(start) == 58u8 {
     return false;
   }
-  for b in name.iter() {
-    let c = *b;
+  let mut i = start;
+  while i < end {
+    let c = a.get(i);
     let letter = (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8);
     if !letter && !(c >= 48u8 && c <= 57u8) && !is_token_symbol(c) {
       return true;
     }
+    i = i + 1;
   }
   return false;
 }
@@ -1130,17 +1134,25 @@ fn is_token_symbol(c : u8) -> bool {
     || c == 46u8 || (c >= 94u8 && c <= 96u8) || c == 124u8 || c == 126u8;
 }
 
-/// A `ResponseHead` from the fields of a response head.
-fn head_of(fields : &Vec<HeaderField>, stream : i32) -> Result<ResponseHead, Failure> {
+/// A `ResponseHead` from the fields of a response head, packed as `pack_fields` packs them: each
+/// is read in place, and each line that the head keeps is made once.
+fn head_of(packed : &Vec<u8>, stream : i32) -> Result<ResponseHead, Failure> {
   let mut head = empty_head();
   head.version = 20;
   let mut status = -1;
-  for f in fields.iter() {
-    if eq_lit(&f.name, ":status") && f.value.len() == 3 && is_digit(f.value.get(0))
-       && is_digit(f.value.get(1)) && is_digit(f.value.get(2)) {
-      status = ((f.value.get(0) - 48u8) as i32) * 100 + ((f.value.get(1) - 48u8) as i32) * 10
-        + ((f.value.get(2) - 48u8) as i32);
+  let mut at = 0;
+  loop {
+    let f = packed_field(packed, at);
+    if f.next < 0 {
+      break;
     }
+    let v = f.value_at;
+    if eq_lit_in(packed, f.name_at, f.name_end, ":status") && f.value_end - v == 3
+       && is_digit(packed.get(v)) && is_digit(packed.get(v + 1)) && is_digit(packed.get(v + 2)) {
+      status = ((packed.get(v) - 48u8) as i32) * 100 + ((packed.get(v + 1) - 48u8) as i32) * 10
+        + ((packed.get(v + 2) - 48u8) as i32);
+    }
+    at = f.next;
   }
   if status < 0 {
     return Result<ResponseHead, Failure>::Err(fail_with(HTTP2_STREAM_ERROR,
@@ -1151,31 +1163,42 @@ fn head_of(fields : &Vec<HeaderField>, stream : i32) -> Result<ResponseHead, Fai
   push_i64(&mut head.raw, status as i64);
   push_lit(&mut head.raw, " \r\n");
   let mut index = 1;
-  for f in fields.iter() {
-    if ignored_name(&f.name) {
+  at = 0;
+  loop {
+    let f = packed_field(packed, at);
+    if f.next < 0 {
+      break;
+    }
+    at = f.next;
+    if ignored_name(packed, f.name_at, f.name_end) {
       let mut m = lit("Ignoring received invalid HTTP header field: frame type: 1, stream: ");
       push_i64(&mut m, stream as i64);
       push_lit(&mut m, ", name: [");
-      append(&mut m, &f.name);
+      append_range(&mut m, packed, f.name_at, f.name_end);
       push_lit(&mut m, "], value: [");
-      append(&mut m, &f.value);
+      append_range(&mut m, packed, f.value_at, f.value_end);
       push_lit(&mut m, "]");
       head.field_note_at.push(index);
       head.field_notes.push(m);
       continue;
     }
-    if f.name.len() > 0 && f.name.get(0) != 58u8 {
-      let mut line = Vec<u8>::with_capacity(f.name.len() + f.value.len() + 4);
-      append(&mut line, &f.name);
+    if packed.get(f.name_at) != 58u8 {
+      // 16 bytes more: a short copy from the middle of `packed` goes in chunks of 16.
+      let size = f.name_end - f.name_at + f.value_end - f.value_at + 4;
+      let mut line = Vec<u8>::with_capacity(size + 16);
+      append_range(&mut line, packed, f.name_at, f.name_end);
       push_lit(&mut line, ": ");
-      append(&mut line, &f.value);
+      append_range(&mut line, packed, f.value_at, f.value_end);
       push_lit(&mut line, "\r\n");
       index = index + 1;
-      parse_header_line(&line, index, false, &mut head);
+      // The line goes to the raw head first, and comes off again on an error.
+      let raw_len = head.raw.len();
+      append(&mut head.raw, &line);
+      take_header_line(line, index, false, &mut head);
       if head.error_code != 0 {
+        head.raw.truncate(raw_len);
         return Result<ResponseHead, Failure>::Ok(head);
       }
-      append(&mut head.raw, &line);
     }
   }
   push_lit(&mut head.raw, "\r\n");
@@ -1810,7 +1833,7 @@ fn shared_read_head(h : &mut H2, c : &mut Conn) -> Result<ResponseHead, Failure>
       if ev.end {
         stream_ended(h, c);
       }
-      return head_from(h, c, &unpack_fields(&ev.head));
+      return head_from(h, c, &ev.head);
     }
     if ev.kind == EV_DATA {
       return Result<ResponseHead, Failure>::Err(h2_fail("HTTP/2: DATA before the response head"));
