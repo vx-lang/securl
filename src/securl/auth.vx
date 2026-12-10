@@ -351,10 +351,12 @@ struct AuthHeader {
   invariant true,
 }
 
-fn no_header(to : &Url) -> AuthHeader {
+fn no_header() -> AuthHeader {
+  // The origin comes with a header that is present (`output_auth`): `header_fits` reads it
+  // only then.
   return AuthHeader {
     present : false,
-    origin : origin_of(to),
+    origin : no_origin(),
     value : Vec<u8>::with_capacity(0),
     extra : Vec<u8>::with_capacity(0),
     method : Vec<u8>::with_capacity(0),
@@ -1040,7 +1042,7 @@ fn aws_header(c : &Credential, r : &AwsRequest, header : &mut AuthHeader) -> voi
 /// nothing for a proxy.
 pub fn output_auth(a : &mut AuthState, d : &mut DigestState, c : &Credential, to : &Url,
 uri : &Vec<u8>, custom : bool, method : &Vec<u8>, aws : &AwsRequest) -> AuthHeader {
-  let mut header = no_header(to);
+  let mut header = no_header();
   if !may_send(c, to) {
     a.done = true;
     a.multipass = false;
@@ -1067,6 +1069,7 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>, aws : &AwsRequest) -> AuthHead
     d.creds_password = clone_bytes(&c.password);
     if d.has_nonce {
       header.present = true;
+      header.origin = origin_of(to);
       header.value = lit("Digest ");
       append(&mut header.value, &digest_response(d, &c.user, &c.password, method, uri));
       a.done = true;
@@ -1080,6 +1083,7 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>, aws : &AwsRequest) -> AuthHead
       used = true;
       header.method = lit("Bearer");
       header.present = true;
+      header.origin = origin_of(to);
       header.value = lit_then("Bearer ", &c.bearer);
     }
     a.done = true;
@@ -1089,6 +1093,7 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>, aws : &AwsRequest) -> AuthHead
       used = true;
       header.method = lit("Basic");
       header.present = true;
+      header.origin = origin_of(to);
       header.value = basic_value(c);
     }
     a.done = true;
@@ -1106,6 +1111,9 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>, aws : &AwsRequest) -> AuthHead
         header.fail_message = refused;
       } else if !custom {
         aws_header(c, aws, &mut header);
+        if header.present {
+          header.origin = origin_of(to);
+        }
         a.done = !header.failed;
       }
     } else {
