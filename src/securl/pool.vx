@@ -16,6 +16,7 @@ import core::mem;
 import core::option;
 import core::sync::atomic;
 import core::time;
+import std::box;
 import std::sync::arc;
 import std::sync::channel;
 import std::sync::mutex;
@@ -1073,7 +1074,9 @@ struct Pool {
   // of its own for its next transfer, out of the pool: it takes it and keeps it with no lock.
   // The workers then seldom wait for the lock, and each wait wakes them all.
   keeps_own : bool,
-  own : Option<OwnLink>,
+  // In a box: a link holds a connection and the state of HTTP/2 and HTTP/3, some KB, which each
+  // move of a pool, a session or the input of a worker would copy.
+  own : Option<Box<OwnLink>>,
   // The tickets of the streams (`PoolState::tickets`), and where the handle took its last
   // stream on a shared connection.
   tickets : Arc<AtomicI64>,
@@ -1092,7 +1095,7 @@ pub fn new_pool() -> Pool {
   return Pool {
     shared : Arc<Mutex<PoolState>>::new(Mutex<PoolState>::new(state)),
     keeps_own : false,
-    own : Option<OwnLink>::None(),
+    own : Option<Box<OwnLink>>::None(),
     tickets : tickets,
     hint : Option<SharedHint>::None()
   };
@@ -1104,7 +1107,7 @@ impl Pool {
     return Pool {
       shared : self.shared.clone(),
       keeps_own : false,
-      own : Option<OwnLink>::None(),
+      own : Option<Box<OwnLink>>::None(),
       tickets : self.tickets.clone(),
       hint : Option<SharedHint>::None()
     };
@@ -1115,7 +1118,7 @@ impl Pool {
     return Pool {
       shared : self.shared.clone(),
       keeps_own : true,
-      own : Option<OwnLink>::None(),
+      own : Option<Box<OwnLink>>::None(),
       tickets : self.tickets.clone(),
       hint : Option<SharedHint>::None()
     };
@@ -1124,11 +1127,12 @@ impl Pool {
   /// The connection of the worker, back to the pool, as it has no more transfers.
   pub fn give_back(self : &mut Pool) -> void {
     match self.own.take() {
-      Option<OwnLink>::Some(o) => {
+      Option<Box<OwnLink>>::Some(b) => {
+        let o = b.into_inner();
         let mut g = self.shared.get().lock();
         g.get().keep(o.key, o.link);
       },
-      Option<OwnLink>::None() => {}
+      Option<Box<OwnLink>>::None() => {}
     }
   }
 
@@ -1150,10 +1154,10 @@ impl Pool {
   /// `PoolState::keep`, or the connection of the worker.
   pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
     if self.keeps_own && self.own.is_none() {
-      self.own = Option<OwnLink>::Some(OwnLink {
+      self.own = Option<Box<OwnLink>>::Some(Box<OwnLink>::new(OwnLink {
         key : key,
         link : link
-      });
+      }));
       return;
     }
     let mut g = self.shared.get().lock();
@@ -1164,7 +1168,8 @@ impl Pool {
   /// of the hint, else `PoolState::find`. One that does not fit goes to the pool.
   pub fn find(self : &mut Pool, key : &ConnKey, mode : i32) -> Found {
     match self.own.take() {
-      Option<OwnLink>::Some(o) => {
+      Option<Box<OwnLink>>::Some(b) => {
+        let o = b.into_inner();
         if fits(&o.key, &o.link, key) {
           let mut out = found(FOUND_LINK, false);
           out.link = Option<Link>::Some(o.link);
@@ -1174,7 +1179,7 @@ impl Pool {
         self.note_shared(key, &out);
         return out;
       },
-      Option<OwnLink>::None() => {}
+      Option<Box<OwnLink>>::None() => {}
     }
     if mode != SHARE_NONE && key.allows_h2 {
       match self.hinted(key) {
