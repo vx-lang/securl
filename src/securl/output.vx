@@ -818,9 +818,13 @@ impl Console {
     s.to_stderr_if_any(&line);
   }
 
-  /// The right to redraw the meters while the connection waits, for the connection.
-  pub fn meter_clock(self : &Console) -> MeterClock {
-    return clock_of(&self.screen);
+  /// The right to redraw the meters while the connection waits, for the connection, or none
+  /// when no meter draws: then a wait needs no timer.
+  pub fn meter_clock(self : &Console) -> Option<MeterClock> {
+    if !self.drawing() {
+      return Option<MeterClock>::None();
+    }
+    return Option<MeterClock>::Some(clock_of(&self.screen));
   }
 
   /// `--parallel`: draw `meter` for the transfers of the run.

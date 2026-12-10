@@ -2137,9 +2137,10 @@ impl Conn {
     return Result<i32, Failure>::Ok(out.len());
   }
 
-  /// From now on, a wait redraws the meters each second with `clock`.
-  pub fn set_clock(self : &mut Conn, clock : MeterClock) -> void {
-    self.clock = Option<MeterClock>::Some(clock);
+  /// From now on, a wait redraws the meters each second with `clock`. With none, a wait with
+  /// no deadline needs no timer.
+  pub fn set_clock(self : &mut Conn, clock : Option<MeterClock>) -> void {
+    self.clock = clock;
   }
 
   /// The lines of curl's trace parts of the connection go to `trace` from now on.
