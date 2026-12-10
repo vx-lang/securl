@@ -139,7 +139,7 @@ pub fn guess_scheme(host_start : &Vec<u8>) -> Vec<u8> {
 /// `text` with each `%XX` replaced by the byte it stands for. A `%` that two hexadecimal digits
 /// do not follow stays as it is.
 pub fn percent_decode(text : &Vec<u8>) -> Vec<u8> {
-  let mut out = Vec<u8>::with_capacity(0);
+  let mut out = Vec<u8>::with_capacity(text.len());
   let mut i = 0;
   while i < text.len() {
     let b = text.get(i);
@@ -262,7 +262,7 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   let mut i = 0;
   let mut scheme = Vec<u8>::with_capacity(0);
   if scheme_len > 0 {
-    scheme = to_lower(&range_of(text, 0, scheme_len));
+    scheme = lower_range(text, 0, scheme_len);
     i = host_start(text, scheme_len);
     if i < 0 {
       return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT,
@@ -284,13 +284,13 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
   if query_at < 0 || query_at > end {
     query_at = end;
   }
-  if has_bad_octet(&rest_from(text, end)) {
+  if has_bad_octet_in(text, end, text.len()) {
     return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad fragment"));
   }
-  if has_bad_octet(&range_of(text, query_at, end)) {
+  if has_bad_octet_in(text, query_at, end) {
     return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad query"));
   }
-  if has_bad_octet(&range_of(text, auth_end, query_at)) {
+  if has_bad_octet_in(text, auth_end, query_at) {
     return Result<Url, Failure>::Err(fail_lit(URL_MALFORMAT, "URL rejected: Bad path"));
   }
 
@@ -410,7 +410,8 @@ pub fn parse_url(text : &Vec<u8>, path_as_is : bool) -> Result<Url, Failure> {
     append(&mut p, &path);
     path = p;
   }
-  if !path_as_is {
+  // A path with no `.` and no `%` (as in `%2e`) has no dot segment.
+  if !path_as_is && (find_byte(&path, 46u8, 0) >= 0 || find_byte(&path, 37u8, 0) >= 0) {
     path = normalize_path(&path);
   }
   return Result<Url, Failure>::Ok(Url {
@@ -542,12 +543,31 @@ fn ipv4_normalize(host : &Vec<u8>) -> Option<Vec<u8>> {
 
 /// Whether `part` holds a byte that libcurl's `badoctets` refuses: one up to space, or DEL.
 fn has_bad_octet(part : &Vec<u8>) -> bool {
-  for b in part.iter() {
-    if *b <= 32u8 || *b == 127u8 {
+  return has_bad_octet_in(part, 0, part.len());
+}
+
+/// `has_bad_octet` of the bytes of `text` from `start` up to `end`, in place.
+fn has_bad_octet_in(text : &Vec<u8>, start : i32, end : i32) -> bool {
+  let mut i = start;
+  while i < end {
+    let b = text.get(i);
+    if b <= 32u8 || b == 127u8 {
       return true;
     }
+    i = i + 1;
   }
   return false;
+}
+
+/// The lowercase form of the bytes of `a` from `start` up to `end`.
+fn lower_range(a : &Vec<u8>, start : i32, end : i32) -> Vec<u8> {
+  let mut out = Vec<u8>::with_capacity(end - start);
+  let mut i = start;
+  while i < end {
+    out.push(ascii_lower(a.get(i)));
+    i = i + 1;
+  }
+  return out;
 }
 
 fn bad_port() -> Failure {
