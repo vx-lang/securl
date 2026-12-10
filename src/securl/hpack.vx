@@ -5,6 +5,7 @@
 // dynamic table follows the size limits of section 4. The encoder writes the headers of a
 // request with the static table and plain literals, without indexing, which every decoder
 // takes.
+import core::mem;
 import core::option;
 import core::result;
 import std::vec;
@@ -254,7 +255,41 @@ fn evict(h : &mut Hpack, needed : i32) -> void {
     h.dyn_names = Vec<Vec<u8>>::with_capacity(0);
     h.dyn_values = Vec<Vec<u8>>::with_capacity(0);
     h.dyn_start = 0;
+    return;
   }
+  if h.dyn_start >= DEAD_ENTRIES && h.dyn_start >= dyn_count(h) {
+    drop_evicted(h);
+  }
+}
+
+// The evicted entries that the vectors of the table keep before `drop_evicted` frees them. The
+// table of a connection holds at most HPACK_TABLE_SIZE / 32 entries, and a server adds entries
+// for as long as the connection lives.
+const DEAD_ENTRIES : i32 = 64;
+
+/// Free the evicted entries before `dyn_start`: the live ones move to new vectors.
+fn drop_evicted(h : &mut Hpack) -> void {
+  let start = h.dyn_start;
+  let live = dyn_count(h);
+  let mut names = Vec<Vec<u8>>::with_capacity(live + DEAD_ENTRIES);
+  let mut values = Vec<Vec<u8>>::with_capacity(live + DEAD_ENTRIES);
+  let mut i = 0;
+  for n in h.dyn_names.iter_mut() {
+    if i >= start {
+      names.push(replace(n, Vec<u8>::with_capacity(0)));
+    }
+    i = i + 1;
+  }
+  i = 0;
+  for v in h.dyn_values.iter_mut() {
+    if i >= start {
+      values.push(replace(v, Vec<u8>::with_capacity(0)));
+    }
+    i = i + 1;
+  }
+  h.dyn_names = names;
+  h.dyn_values = values;
+  h.dyn_start = 0;
 }
 
 /// Add an entry to the dynamic table (RFC 7541, 4.4). An entry larger than the table empties it.
