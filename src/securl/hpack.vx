@@ -308,8 +308,13 @@ pub fn decode_int(s : &Vec<u8>, pos : i32, n : i32) -> Decoded {
 /// (`huffman_long`). Near the end, the bits that are left count as followed by ones, the bits of
 /// the padding, and a code must end within them.
 pub fn huffman_decode(h : &Hpack, data : &Vec<u8>) -> Option<Vec<u8>> {
+  return huffman_decode_in(h, data, 0, data.len());
+}
+
+/// `huffman_decode` of the bytes of `data` from `start` up to `end`, with no copy of them.
+pub fn huffman_decode_in(h : &Hpack, data : &Vec<u8>, start : i32, end : i32) -> Option<Vec<u8>> {
   // Each code has 5 bits or more, so the room for all comes first, in one allocation.
-  let mut out = Vec<u8>::with_capacity((data.len() * 8 + 4) / 5);
+  let mut out = Vec<u8>::with_capacity(((end - start) * 8 + 4) / 5);
   let fast = &h.huff_fast;
   if fast.len() < (1 << FAST_HUFF) {
     return Option<Vec<u8>>::None;
@@ -317,8 +322,8 @@ pub fn huffman_decode(h : &Hpack, data : &Vec<u8>) -> Option<Vec<u8>> {
   let mask = (1u64 << (FAST_HUFF as u64)) - 1u64;
   let mut acc = 0u64;
   let mut nbits = 0;
-  let mut i = 0;
-  let n = data.len();
+  let mut i = start;
+  let n = end;
   loop {
     while nbits <= 56 && i < n {
       acc = (acc << 8u64) | (data.get(i) as u64);
@@ -409,15 +414,14 @@ fn decode_string(h : &Hpack, s : &Vec<u8>, pos : i32) -> DecodedString {
     return bad_string();
   }
   let end = n.next + (n.value as i32);
-  let raw = range_of(s, n.next, end);
   if !huffman {
     return DecodedString {
       ok : true,
-      bytes : raw,
+      bytes : range_of(s, n.next, end),
       next : end
     };
   }
-  match huffman_decode(h, &raw) {
+  match huffman_decode_in(h, s, n.next, end) {
     Option<Vec<u8>>::Some(text) => {
       return DecodedString {
         ok : true,

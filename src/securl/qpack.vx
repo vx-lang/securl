@@ -73,15 +73,14 @@ fn qpack_string(q : &Qpack, s : &Vec<u8>, pos : i32, n : i32) -> DecodedString {
     return bad_string();
   }
   let end = len.next + (len.value as i32);
-  let raw = range_of(s, len.next, end);
   if !huffman {
     return DecodedString {
       ok : true,
-      bytes : raw,
+      bytes : range_of(s, len.next, end),
       next : end
     };
   }
-  match huffman_decode(&q.huffman, &raw) {
+  match huffman_decode_in(&q.huffman, s, len.next, end) {
     Option<Vec<u8>>::Some(text) => {
       return DecodedString {
         ok : true,
