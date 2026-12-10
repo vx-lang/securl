@@ -410,7 +410,7 @@ payload : &Vec<u8>) -> void {
 
 /// The stream of the request ended: curl's trace says that it closed, once.
 fn stream_ended(h : &mut H2, c : &Conn) -> void {
-  if !h.end_stream {
+  if !h.end_stream && c.traces(TRC_HTTP2) {
     let mut m = lit("[");
     push_i64(&mut m, h.stream as i64);
     push_lit(&mut m, "] CLOSED");
@@ -1768,14 +1768,18 @@ impl SharedStream {
 /// The next event of the shared stream of `h`. A failure of the stream, or a reset by the
 /// server, is the failure of the request.
 fn shared_event(h : &mut H2, c : &mut Conn) -> Result<StreamEvent, Failure> {
-  let mut got = Result<StreamEvent, Failure>::Err(fail_lit(HTTP2_ERROR, "HTTP/2: no stream"));
+  // The failure is made only when there is no stream: it takes memory.
+  let mut got = Option<Result<StreamEvent, Failure>>::None();
   match &mut h.shared {
     Option<SharedStream>::Some(s) => {
-      got = s.next(c);
+      got = Option<Result<StreamEvent, Failure>>::Some(s.next(c));
     },
     Option<SharedStream>::None() => {}
   }
-  let ev = got?;
+  if got.is_none() {
+    return Result<StreamEvent, Failure>::Err(fail_lit(HTTP2_ERROR, "HTTP/2: no stream"));
+  }
+  let ev = got.unwrap()?;
   if ev.kind == EV_RESET {
     return Result<StreamEvent, Failure>::Err(stream_reset(h, c, ev.code));
   }
