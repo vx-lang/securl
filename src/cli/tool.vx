@@ -752,6 +752,12 @@ fn lit_then_lit(a : &Vec<u8>, s : *const i8) -> Vec<u8> {
   return out;
 }
 
+/// curl's line for a transfer of `-Z` that `--fail-early` stopped.
+fn report_aborted(console : &mut Console) -> void {
+  console.to_stderr(&lit(
+    "curl: (42) Transfer aborted due to critical error in another transfer\n"));
+}
+
 /// Print `curl: (code) message` unless `-s` asks for silence and `-S` does not bring errors
 /// back. A transfer of `-Z` that `--fail-early` stopped gets curl's line for that.
 fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
@@ -759,8 +765,7 @@ fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
     return;
   }
   if cancelled() {
-    console.to_stderr(&lit(
-      "curl: (42) Transfer aborted due to critical error in another transfer\n"));
+    report_aborted(console);
     return;
   }
   let mut m = lit("curl: (");
@@ -2338,6 +2343,23 @@ forms : &Vec<FormPart>, inboxes : &Mutex<Inboxes>, numbers : &Mutex<Numbers>) ->
             }
           },
           Result<Option<ParallelInput>, RecvError>::Err(_e) => {
+            // `--fail-early` can stop the run before the worker took the job in its mailbox, and
+            // a cancelled `recv` leaves it there. curl says that each transfer that it added
+            // was aborted, so this one gets the line too.
+            match inbox.try_recv() {
+              Result<Option<ParallelInput>, TryRecvError>::Ok(item) => {
+                match item {
+                  Option<ParallelInput>::Some(input) => {
+                    if !cfg.silent || cfg.show_error {
+                      let mut console = console_of(input.console_seed);
+                      report_aborted(&mut console);
+                    }
+                  },
+                  Option<ParallelInput>::None() => {}
+                }
+              },
+              Result<Option<ParallelInput>, TryRecvError>::Err(_t) => {}
+            }
             return;
           }
         }
