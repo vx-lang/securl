@@ -20,23 +20,25 @@ Fixed in Vx:
 - [#4450](https://github.com/vx-lang/Vx/issues/4450): `std::net` could not bind a socket to a network device before the connect, for `--interface`.
 - [#4470](https://github.com/vx-lang/Vx/issues/4470): a value freed twice when a loop moved a field of it in one turn and all of it in another.
 - [#4489](https://github.com/vx-lang/Vx/issues/4489): a call to a closure that captures a variable got a false error for a reference to a variable of an inner block.
+- [#4998](https://github.com/vx-lang/Vx/issues/4998): a program could not choose the shared task runtime.
+- [#5004](https://github.com/vx-lang/Vx/issues/5004): a wake made a system call even with no thread waiting.
+- [#5010](https://github.com/vx-lang/Vx/issues/5010): each drop got stack slots of its own, so `one_hop` took 30 KB of stack.
+- [#5014](https://github.com/vx-lang/Vx/issues/5014): `Vec::push` was no longer inlined, so zstd decoded 7% slower.
+- [#4777](https://github.com/vx-lang/Vx/issues/4777): each unlock of a `std::sync::Mutex` woke every waiting thread, so `-Z` spent most of its time on the locks that its transfers share.
+- [#4826](https://github.com/vx-lang/Vx/issues/4826): `lib/libvx_solver.so` of a Linux toolchain named the `libvx_std_core.so` of the build folder by its full path, so vxc on another machine failed with E8006.
 
 Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
-- [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed in the Vx that securl uses (59791f9): a channel end moved into a task in a loop could be the end of a later pass.
+- [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed in the Vx that securl uses (1f204a5): a channel end moved into a task in a loop could be the end of a later pass.
 - [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so the tasks of `-Z` take only references: each worker makes its own mailbox, the task of the shared connections takes its receiver from a `Mutex`, and `make task-blocks` checks each block.
 - [#4634](https://github.com/vx-lang/Vx/issues/4634): `std::net` sets no socket option before the connect, so `--ip-tos` and `--vlan-priority` come after it, and there is no `--tcp-fastopen` or `--mptcp`.
-- [#4777](https://github.com/vx-lang/Vx/issues/4777): each unlock of a `std::sync::Mutex` wakes every waiting thread, so `-Z` with many transfers at once spends most of its time on the locks that they share.
 - [#4814](https://github.com/vx-lang/Vx/issues/4814): inside an `if`, vxc does not free the value of `&f()?`, an argument that unwraps a `Result`, so `tools/check-vx-leaks.sh` refuses the form.
-- [#4826](https://github.com/vx-lang/Vx/issues/4826): on Linux, `scripts/release/package.sh` leaves `lib/libvx_solver.so` naming the `libvx_std_core.so` of the build folder by its full path, so vxc on another machine cannot load its solver and fails with E8006. `tools/fix-vx-solver.sh` names the one beside it, and `tools/build-vx.sh` and CI run it.
 - [#4827](https://github.com/vx-lang/Vx/issues/4827): on vxc's AST path, which a large program falls back to, a `match` binding named like an earlier `let mut` fails the MLIR check, so `run_jobs` of `src/cli/tool.vx` reads the last idle worker without a `match`.
 - [#4913](https://github.com/vx-lang/Vx/issues/4913): flat codegen inlines less, and the decoders run 2 to 15% slower on it. securl builds on the AST path only because flat codegen declines `read_seq_table` in `src/securl/zstd.vx`, so the build log must still say "using the AST path".
 - [#4914](https://github.com/vx-lang/Vx/issues/4914): each wait of a `std::net::TcpStream` goes through the vx-io thread, two switches of thread, so a read polls the socket itself first. A connect to localhost still takes 0.35 ms, where curl takes 0.08.
 - [#4954](https://github.com/vx-lang/Vx/issues/4954): a wake wakes every thread of its wait bucket, and channels that tasks make in their own threads share one bucket, so `run_jobs` of `src/cli/tool.vx` makes the mailboxes of all the workers.
-- [#4998](https://github.com/vx-lang/Vx/issues/4998) and [#5004](https://github.com/vx-lang/Vx/issues/5004): a program cannot choose the shared task runtime, and a wake makes a system call even with no thread waiting, so `-Z` runs a thread for each transfer, where curl runs one.
-- [#5010](https://github.com/vx-lang/Vx/issues/5010): each drop gets stack slots of its own with no lifetime, so `one_hop` takes 30 KB of stack and each transfer of `-Z` about 85 KB.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.

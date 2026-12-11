@@ -15,14 +15,14 @@ Vx.
 
 ## Build
 
-securl needs `std::fs` and `std::net` from Vx 59791f9, newer than the v0.0.6 release. Until a
+securl needs `std::fs` and `std::net` from Vx 1f204a5, newer than the v0.0.6 release. Until a
 release has them, build Vx with `tools/build-vx.sh`. That needs Rust, patchelf, and LLVM 22 with
 MLIR from apt.llvm.org.
 
 ```sh
 git clone --recurse-submodules --shallow-submodules https://github.com/vx-lang/securl
 cd securl
-tools/build-vx.sh 59791f94d26a52b3518934af6aff9507092f8259 ~/vx
+tools/build-vx.sh 1f204a58b648f2a511bcd4fd6cb1390005fe03c0 ~/vx
 printf 'VXC = %s\nVX_LIBDIR = %s\n' ~/vx/bin/vxc ~/vx/lib > config.mk
 make
 build/securl https://example.com/

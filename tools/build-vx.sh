@@ -4,11 +4,10 @@
 # tools/install-vx.sh. securl needs this while it uses a part of Vx that no release has yet.
 # It needs git, Rust, patchelf, and LLVM 22 with MLIR from apt.llvm.org (llvm-config-22).
 #
-#   tools/build-vx.sh 59791f94d26a52b3518934af6aff9507092f8259 ~/vx
+#   tools/build-vx.sh 1f204a58b648f2a511bcd4fd6cb1390005fe03c0 ~/vx
 set -euo pipefail
 commit=$1
 dir=$2
-tools=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 git clone -q --filter=blob:none https://github.com/vx-lang/Vx "$work/vx"
 cd "$work/vx"
@@ -24,6 +23,5 @@ mkdir -p "$dir"
 cp -R "dist/vx-$commit-x86_64-unknown-linux-gnu/." "$dir"
 # What Vx's installer writes: where this machine has LLVM.
 printf 'VX_LLVM_BIN="%s"\n' "$(llvm-config-22 --bindir)" > "$dir/etc/llvm-env.sh"
-"$tools/fix-vx-solver.sh" "$dir"
 "$dir/bin/vxc" --version
 echo "The build is in $work; it can go."

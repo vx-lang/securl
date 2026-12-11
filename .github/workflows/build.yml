@@ -9,7 +9,7 @@ on:
   push:
   pull_request:
 env:
-  VX_COMMIT: 59791f94d26a52b3518934af6aff9507092f8259
+  VX_COMMIT: 1f204a58b648f2a511bcd4fd6cb1390005fe03c0
   RUST_VERSION: 1.98.1
   CURL_COMMIT: 2f5c65743b4af7f8cc0bd0305740237bd054774c
 jobs:
@@ -40,9 +40,6 @@ jobs:
           rustup toolchain install "$RUST_VERSION" --profile minimal
           RUSTUP_TOOLCHAIN=$RUST_VERSION tools/build-vx.sh "$VX_COMMIT" ~/vx
           df -h /
-      # A Vx from the cache: its solver library may name the build folder of another machine.
-      - name: The solver library of Vx
-        run: tools/fix-vx-solver.sh ~/vx
       # Saved now, so that a test that fails does not build Vx again on the next run.
       - name: Save Vx
         if: steps.vx.outputs.cache-hit != 'true'

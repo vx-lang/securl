@@ -42,6 +42,15 @@
   its globs. The HPACK table frees the entries that it evicts, a worker keeps its idle
   connection in a box, and two leaks of each request are gone. 100,000 requests, 50 at a time
   over HTTP/2: 20 MB in the place of 122 (curl: 10).
+- **Vx 1f204a5:** a wake with no thread waiting makes no system call, and waits spread over
+  more buckets: `-Z` takes about 30% less system time. An unlock of a `Mutex` wakes only the
+  next waiters: over HTTP/1.1, `-Z` takes about 12% less CPU. A drop takes no stack slot of its own, so
+  a transfer takes 6 KB less stack. The build at `-O2` takes 3 minutes in the place of 2 hours.
+- **`-Z` takes fewer shared locks:** a transfer reads the HSTS cache, and a TLS connection
+  its context, with no lock once they are ready.
+  A connection makes its HPACK and QPACK tables at their first use, and its read buffer in one
+  call. 1000 requests, 50 at a time: over HTTP/1.1 28 ms in the place of 31 (curl: 41), and
+  over plain HTTP 12 ms in the place of 35 (curl: 18).
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).
