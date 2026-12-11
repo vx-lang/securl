@@ -4725,6 +4725,7 @@ fn trace_connected(c : &mut Conn, console : &mut Console) -> void {
   if !console.traces(part) {
     return;
   }
+  c.read_full_size();
   let mut opened = lit("cf_socket_open() -> 0, fd=");
   push_i64(&mut opened, c.fd() as i64);
   console.trc(part, &opened);
