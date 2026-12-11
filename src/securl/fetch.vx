@@ -205,7 +205,7 @@ struct Session {
   // The cookies and the HSTS cache, which the transfers of `--parallel` share, as curl's tool
   // shares them: each use takes the lock for its own time only.
   jar : Arc<Mutex<CookieJar>>,
-  hsts : Arc<Mutex<Hsts>>,
+  hsts : Arc<SharedHsts>,
   pool : Pool,
   // The TLS sessions that a later connection to the same server resumes.
   tls_sessions : TlsSessions,
@@ -231,7 +231,7 @@ struct Session {
 /// sessions), and a copy of the names looked up so far.
 struct SessionSeed {
   jar : Arc<Mutex<CookieJar>>,
-  hsts : Arc<Mutex<Hsts>>,
+  hsts : Arc<SharedHsts>,
   pool : Pool,
   tls_sessions : TlsSessions,
   looked_up : Vec<Vec<u8>>,
@@ -2658,13 +2658,14 @@ secure : bool, count : i32, notes : &mut HeadNotes) -> i32 {
 /// Give each `Strict-Transport-Security` header of `head` to the HSTS cache, when the response
 /// came over HTTPS. libcurl skips a header that it cannot read, and says so with `-v`, in
 /// `notes`.
-fn take_hsts(shared : &Arc<Mutex<Hsts>>, head : &ResponseHead, u : &Url, secure : bool,
+fn take_hsts(shared : &Arc<SharedHsts>, head : &ResponseHead, u : &Url, secure : bool,
 notes : &mut HeadNotes) -> void {
   // Most heads have no such header, and take no lock on the cache.
   if !secure || !has_sts_header(head) {
     return;
   }
-  let mut g = shared.get().lock();
+  shared.get().fill();
+  let mut g = shared.get().cache.lock();
   take_hsts_in(g.get(), head, u, secure, notes);
 }
 
@@ -2904,12 +2905,12 @@ fn limit_encodings(head : &mut ResponseHead) -> void {
 
 /// `u` over HTTPS when the HSTS cache says that its host must be reached that way, as
 /// libcurl's `hsts_upgrade`. A port that the URL gives stays.
-fn hsts_upgrade(console : &mut Console, cfg : &Config, shared : &Arc<Mutex<Hsts>>, u : Url)
+fn hsts_upgrade(console : &mut Console, cfg : &Config, shared : &Arc<SharedHsts>, u : Url)
 -> Url {
-  if !eq_lit(&u.scheme, "http") {
+  if !eq_lit(&u.scheme, "http") || !shared.get().filled() {
     return u;
   }
-  let mut g = shared.get().lock();
+  let mut g = shared.get().cache.lock();
   return hsts_upgrade_in(console, cfg, g.get(), u);
 }
 

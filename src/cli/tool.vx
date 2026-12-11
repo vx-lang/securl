@@ -1276,7 +1276,7 @@ groups : &Vec<Config>, gate : &Mutex<i32>) -> i32 {
   }
   let mut session = Session {
     jar : Arc<Mutex<CookieJar>>::new(Mutex<CookieJar>::new(new_jar(false))),
-    hsts : Arc<Mutex<Hsts>>::new(Mutex<Hsts>::new(new_hsts())),
+    hsts : shared_hsts(),
     pool : new_pool(),
     tls_sessions : no_sessions(),
     transfers : 0,
@@ -1619,7 +1619,8 @@ cfg : &Config, session : &mut Session, gate : &Mutex<i32>) -> i32 {
   if cfg.hsts.len() > 0 {
     match read_path(files, &cfg.hsts) {
       Result<Vec<u8>, Failure>::Ok(text) => {
-        let mut hsts_guard = session.hsts.get().lock();
+        session.hsts.get().fill();
+        let mut hsts_guard = session.hsts.get().cache.lock();
         hsts_too_long = !load_hsts_text(hsts_guard.get(), &text);
       },
       Result<Vec<u8>, Failure>::Err(_f) => {}
@@ -1850,8 +1851,8 @@ fn shared_jar_text(shared : &Arc<Mutex<CookieJar>>) -> Vec<u8> {
 }
 
 /// The text of the HSTS file of the shared cache.
-fn shared_hsts_text(shared : &Arc<Mutex<Hsts>>) -> Vec<u8> {
-  let mut g = shared.get().lock();
+fn shared_hsts_text(shared : &Arc<SharedHsts>) -> Vec<u8> {
+  let mut g = shared.get().cache.lock();
   return hsts_text(g.get());
 }
 
@@ -1868,7 +1869,7 @@ fn load_jar(shared : &Arc<Mutex<CookieJar>>, cfg : &Config, texts : &Vec<Vec<u8>
 }
 
 /// Write the HSTS cache to the file of `--hsts`. libcurl says nothing when it cannot.
-fn save_hsts(files : &Files, cfg : &Config, shared : &Arc<Mutex<Hsts>>) -> void {
+fn save_hsts(files : &Files, cfg : &Config, shared : &Arc<SharedHsts>) -> void {
   if cfg.hsts.len() == 0 {
     return;
   }

@@ -6,6 +6,9 @@
 // `hsts_applies` before it sends a request to an `http://` URL, and gives each
 // `Strict-Transport-Security` header of an HTTPS response to `hsts_header`.
 import core::option;
+import core::sync::atomic;
+import std::sync::arc;
+import std::sync::mutex;
 import std::time;
 import std::vec;
 import sys::text;
@@ -43,6 +46,34 @@ pub fn new_hsts() -> Hsts {
   return Hsts {
     entries : Vec<HstsEntry>::with_capacity(0)
   };
+}
+
+/// The cache that the transfers of a run share. `filled` says with no lock whether the cache
+/// ever had an entry: most runs have none, and with `-Z` the transfers would wait on each other
+/// for the lock only to find the cache empty.
+struct SharedHsts {
+  cache : Mutex<Hsts>,
+  filled : AtomicBool,
+}
+
+/// A shared empty cache.
+pub fn shared_hsts() -> Arc<SharedHsts> {
+  return Arc<SharedHsts>::new(SharedHsts {
+    cache : Mutex<Hsts>::new(new_hsts()),
+    filled : AtomicBool::new(false)
+  });
+}
+
+impl SharedHsts {
+  /// Whether the cache can have an entry.
+  pub fn filled(self : &SharedHsts) -> bool {
+    return self.filled.load(AtomicOrdering::SeqCst);
+  }
+
+  /// The cache can have an entry from now on. Call it before the entry goes in.
+  pub fn fill(self : &SharedHsts) -> void {
+    self.filled.store(true, AtomicOrdering::SeqCst);
+  }
 }
 
 /// The clock, in seconds since 1970.
