@@ -38,6 +38,10 @@
   place of 700 (curl: about 90). 1000 requests, 50 at a time over HTTP/2: 16 ms in the place
   of 32 (curl: 20); in a row: 60 ms in the place of 67 (curl: 67). The decoders of br and zstd
   use the same output buffer for each piece.
+- **`-Z` memory stays flat:** a job is made when it starts, as curl makes its transfers from
+  its globs. The HPACK table frees the entries that it evicts, a worker keeps its idle
+  connection in a box, and two leaks of each request are gone. 100,000 requests, 50 at a time
+  over HTTP/2: 20 MB in the place of 122 (curl: 10).
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).
