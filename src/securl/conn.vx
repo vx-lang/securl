@@ -10,6 +10,7 @@ import std::sync::channel;
 import std::sync::wait;
 import std::time;
 import std::vec;
+import sys::copy;
 import sys::ifaddr;
 import sys::socket;
 import sys::text;
@@ -1598,15 +1599,10 @@ deadline : Instant) -> Conn {
   return c;
 }
 
-/// A read buffer of the full size.
+/// A read buffer of the full size. calloc gives it, so the pages that no read fills stay
+/// untouched, as with curl's buffer of 100 KB.
 fn full_buffer() -> Vec<u8> {
-  let mut buffer = Vec<u8>::with_capacity(0);
-  let mut i = 0;
-  while i < READ_BUFFER_SIZE {
-    buffer.push(0u8);
-    i = i + 1;
-  }
-  return buffer;
+  return zeroed_bytes(READ_BUFFER_SIZE);
 }
 
 impl Conn {
