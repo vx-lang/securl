@@ -529,7 +529,8 @@ fn ipv4_normalize(host : &Vec<u8>) -> Option<Vec<u8>> {
       shift = shift - 8u64;
     }
   }
-  let mut out = Vec<u8>::with_capacity(0);
+  // `255.255.255.255` at most.
+  let mut out = Vec<u8>::with_capacity(15);
   let mut k = 0;
   while k < 4 {
     if k > 0 {
@@ -796,9 +797,24 @@ pub fn host_header_value(u : &Url) -> Vec<u8> {
 /// `scheme://host:port/path`, the URL that the transfer used, as curl's `%{url_effective}`
 /// writes it.
 pub fn url_text(u : &Url) -> Vec<u8> {
-  let mut out = clone_bytes(&u.scheme);
+  return url_text_with(u, true);
+}
+
+/// The text of `u` without its user name and password, as libcurl gives the URL of a redirect
+/// that it does not follow and the URL of `--referer ';auto'`.
+pub fn url_text_without_login(u : &Url) -> Vec<u8> {
+  return url_text_with(u, false);
+}
+
+/// `url_text`, with the user name and password of `u` when `login`, made in one allocation.
+fn url_text_with(u : &Url, login : bool) -> Vec<u8> {
+  // The parts, the `://`, `[`, `%25`, `]`, `:`, `@` and a port of five digits.
+  let size = u.scheme.len() + u.user.len() + u.password.len() + u.host.len() + u.zone.len()
+    + u.path.len() + 20;
+  let mut out = Vec<u8>::with_capacity(size);
+  append(&mut out, &u.scheme);
   push_lit(&mut out, "://");
-  if u.has_user {
+  if login && u.has_user {
     append(&mut out, &u.user);
     if u.has_password {
       push_lit(&mut out, ":");
@@ -806,15 +822,17 @@ pub fn url_text(u : &Url) -> Vec<u8> {
     }
     push_lit(&mut out, "@");
   }
-  if u.ipv6 && u.zone.len() > 0 {
-    // curl writes the zone back into the URL, encoded as `%25`. The `Host` header has none.
+  if u.ipv6 {
     push_lit(&mut out, "[");
     append(&mut out, &u.host);
-    push_lit(&mut out, "%25");
-    append(&mut out, &u.zone);
+    if u.zone.len() > 0 {
+      // curl writes the zone back into the URL, encoded as `%25`. The `Host` header has none.
+      push_lit(&mut out, "%25");
+      append(&mut out, &u.zone);
+    }
     push_lit(&mut out, "]");
   } else {
-    append(&mut out, &host_text(u));
+    append(&mut out, &u.host);
   }
   if u.port_given || u.port != default_port(&u.scheme) {
     push_lit(&mut out, ":");
@@ -822,15 +840,6 @@ pub fn url_text(u : &Url) -> Vec<u8> {
   }
   append(&mut out, &u.path);
   return out;
-}
-
-/// The text of `u` without its user name and password, as libcurl gives the URL of a redirect
-/// that it does not follow and the URL of `--referer ';auto'`.
-pub fn url_text_without_login(u : &Url) -> Vec<u8> {
-  let mut bare = clone_url(u);
-  bare.has_user = false;
-  bare.has_password = false;
-  return url_text(&bare);
 }
 
 /// The last segment of the path, without the query, for `-O`. It is empty when the path ends

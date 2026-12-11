@@ -1338,7 +1338,15 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
   if n > 5 {
     n = 5;
   }
-  if n > 0 && !eq_nocase(&range_of(&first, 0, n), &range_of(&prefix, 0, n)) {
+  let mut http = true;
+  let mut k = 0;
+  while k < n {
+    if ascii_lower(first.get(k)) != ascii_lower(prefix.get(k)) {
+      http = false;
+    }
+    k = k + 1;
+  }
+  if n > 0 && !http {
     if !allow09 {
       let mut refused = bad_status;
       refused.head_tail = clone_bytes(&first);
@@ -1349,6 +1357,9 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
     head.close = true;
     return Result<ResponseHead, Failure>::Ok(head);
   }
+  // Room for a usual head, which then grows no more.
+  head.raw = Vec<u8>::with_capacity(1024);
+  head.headers = Vec<Vec<u8>>::with_capacity(16);
   let mut line = Vec<u8>::with_capacity(0);
   // libcurl gives CURLE_TOO_LARGE for a line that is too long with no message of its own.
   let mut n = 0;
@@ -1411,12 +1422,15 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
       pending = unfold(&pending, &h);
     } else {
       if pending.len() > 0 {
-        parse_header_line(&pending, pending_index, raw, &mut head);
+        // The head keeps the line itself. A bad line does not go to `raw`.
+        let before_line = head.raw.len();
+        append(&mut head.raw, &pending);
+        take_header_line(replace(&mut pending, Vec<u8>::with_capacity(0)), pending_index, raw,
+          &mut head);
         if head.error_code != 0 {
+          head.raw.truncate(before_line);
           return Result<ResponseHead, Failure>::Ok(head);
         }
-        append(&mut head.raw, &pending);
-        pending = Vec<u8>::with_capacity(0);
       }
       if got == 0 {
         // The peer closed the connection inside the headers.
