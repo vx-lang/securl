@@ -122,8 +122,9 @@ struct H2 {
   shared : Option<SharedStream>,
 }
 
+/// The state of HTTP/2 of a connection. Its tables of HPACK wait for the first header block.
 pub fn new_h2() -> H2 {
-  return h2_with(new_hpack(), new_hpack());
+  return h2_with(lazy_hpack(), lazy_hpack());
 }
 
 fn h2_with(hpack_in : Hpack, hpack_out : Hpack) -> H2 {
@@ -776,6 +777,7 @@ fn headers_payload(f : &Frame) -> Result<Vec<u8>, Failure> {
 fn read_header_block(h : &mut H2, c : &mut Conn, first : &Frame)
 -> Result<Vec<HeaderField>, Failure> {
   let block = header_block_bytes(h, c, first)?;
+  hpack_ready(&mut h.hpack_in);
   if h.too_many_continuations {
     return Result<Vec<HeaderField>, Failure>::Ok(decode_partial(&mut h.hpack_in, &block));
   }
@@ -786,6 +788,7 @@ fn read_header_block(h : &mut H2, c : &mut Conn, first : &Frame)
 /// shared connections.
 fn read_header_packed(h : &mut H2, c : &mut Conn, first : &Frame) -> Result<Vec<u8>, Failure> {
   let block = header_block_bytes(h, c, first)?;
+  hpack_ready(&mut h.hpack_in);
   if h.too_many_continuations {
     return Result<Vec<u8>, Failure>::Ok(pack_fields(&decode_partial(&mut h.hpack_in, &block)));
   }
@@ -961,6 +964,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
     return shared_send(h, c, request, scheme, body, has_body);
   }
   let fields = request_fields(request, scheme);
+  hpack_ready(&mut h.hpack_out);
   let block = encode_fields(&h.hpack_out, &fields);
   let sends_data = has_body && body.len() > 0i64;
   let _h = write_headers(c, h.peer_max_frame, h.stream, &block, !sends_data)?;

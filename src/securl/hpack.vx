@@ -139,6 +139,8 @@ struct Hpack {
   // For each value of the next FAST_HUFF bits, the symbol whose code starts them and the length
   // of the code, `length << 16 | symbol`, or 0 when the code is longer (`fast_huffman`).
   huff_fast : Vec<i32>,
+  // The tables are not made yet: `hpack_ready` makes them before the first use.
+  lazy : bool,
 }
 
 // The bits that `huff_fast` decodes in one step: the codes of the letters, digits and most
@@ -158,8 +160,24 @@ pub fn no_hpack() -> Hpack {
     max_size : HPACK_TABLE_SIZE,
     huff_symbols : Vec<i32>::with_capacity(0),
     huff_lengths : Vec<i64>::with_capacity(0),
-    huff_fast : Vec<i32>::with_capacity(0)
+    huff_fast : Vec<i32>::with_capacity(0),
+    lazy : false
   };
+}
+
+/// An HPACK state whose tables `hpack_ready` makes at the first use. A connection that never
+/// speaks HTTP/2 then makes none: they take a few hundred allocations.
+pub fn lazy_hpack() -> Hpack {
+  let mut h = no_hpack();
+  h.lazy = true;
+  return h;
+}
+
+/// Make the tables of a lazy state.
+pub fn hpack_ready(h : &mut Hpack) -> void {
+  if h.lazy {
+    *h = new_hpack();
+  }
 }
 
 /// An HPACK state with empty dynamic tables.
@@ -197,7 +215,8 @@ pub fn new_hpack() -> Hpack {
     max_size : HPACK_TABLE_SIZE,
     huff_symbols : symbols,
     huff_lengths : lengths,
-    huff_fast : fast
+    huff_fast : fast,
+    lazy : false
   };
 }
 

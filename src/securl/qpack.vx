@@ -19,6 +19,8 @@ struct Qpack {
   names : Vec<Vec<u8>>,
   values : Vec<Vec<u8>>,
   huffman : Hpack,
+  // The tables are not made yet: `qpack_ready` makes them before the first use.
+  lazy : bool,
 }
 
 /// A QPACK state with no tables, for an `H3` that never codes a field section.
@@ -26,8 +28,24 @@ pub fn no_qpack() -> Qpack {
   return Qpack {
     names : Vec<Vec<u8>>::with_capacity(0),
     values : Vec<Vec<u8>>::with_capacity(0),
-    huffman : no_hpack()
+    huffman : no_hpack(),
+    lazy : false
   };
+}
+
+/// A QPACK state whose tables `qpack_ready` makes at the first use, so that a connection that
+/// never speaks HTTP/3 makes none.
+pub fn lazy_qpack() -> Qpack {
+  let mut q = no_qpack();
+  q.lazy = true;
+  return q;
+}
+
+/// Make the tables of a lazy state.
+pub fn qpack_ready(q : &mut Qpack) -> void {
+  if q.lazy {
+    *q = new_qpack();
+  }
 }
 
 pub fn new_qpack() -> Qpack {
@@ -45,7 +63,8 @@ pub fn new_qpack() -> Qpack {
   return Qpack {
     names : names,
     values : values,
-    huffman : new_hpack()
+    huffman : new_hpack(),
+    lazy : false
   };
 }
 

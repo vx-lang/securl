@@ -358,8 +358,9 @@ struct H3 {
   body_sent : i64,
 }
 
+/// The state of HTTP/3 of a connection. Its tables of QPACK wait for the first field section.
 pub fn new_h3() -> H3 {
-  return h3_with(new_qpack());
+  return h3_with(lazy_qpack());
 }
 
 /// The `H3` of a connection that is no QUIC connection, which never codes a field section.
@@ -824,6 +825,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   h.body_bytes = 0i64;
   h.trailers = Vec<u8>::with_capacity(0);
   h.body_sent = 0i64;
+  qpack_ready(&mut h.qpack);
   let headers = h3_headers_frame(&h.qpack, &fields);
   let sends_data = has_body && body.len() > 0i64;
   if !sends_data {
@@ -960,6 +962,7 @@ fn h3_head_of(fields : &Vec<HeaderField>) -> Option<ResponseHead> {
 /// The fields of the field section `block`, or the error that ends the connection.
 fn decode_block(h : &mut H3, c : &mut Conn, block : &Vec<u8>)
 -> Result<Vec<HeaderField>, Failure> {
+  qpack_ready(&mut h.qpack);
   match qpack_decode(&h.qpack, block) {
     Result<Vec<HeaderField>, Failure>::Ok(fields) => {
       return Result<Vec<HeaderField>, Failure>::Ok(fields);
