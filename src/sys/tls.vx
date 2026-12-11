@@ -28,6 +28,7 @@
 import core::option;
 import core::ptr;
 import core::result;
+import core::sync::atomic;
 import core::time;
 import std::fs;
 import std::net;
@@ -734,6 +735,12 @@ struct TlsConfig {
   // makes none, which saves more than a millisecond.
   wants : TlsWants,
   made : Mutex<TlsMade>,
+  // Once a connection made the context with no error, `ctx_made` holds it, and once one also
+  // loaded the certificate authorities with no error, `trusted` is set: then the next
+  // connections read them with no lock. With `-Z`, 50 handshakes start at once, and they waited
+  // on each other for the lock, as a Vx Mutex wakes every waiter at each unlock.
+  ctx_made : AtomicPtr<i8>,
+  trusted : AtomicBool,
 
   invariant true,
 }
@@ -947,7 +954,9 @@ impl TlsConfig {
         crl_file : Vec<u8>::new(),
         has_crl_error : false,
         crl_error : Vec<u8>::new()
-      })
+      }),
+      ctx_made : AtomicPtr<i8>::new(null_mut<i8>()),
+      trusted : AtomicBool::new(false)
     });
   }
 
@@ -1067,9 +1076,14 @@ impl TlsConfig {
   /// client hello went (`trust_check`), as libcurl does: the bundle of the system takes
   /// milliseconds, while the server answers. QUIC loads them here.
   fn ready(self : &TlsConfig, quic : bool) -> Result<*mut i8, TlsError> {
+    let made = self.ctx_made.load(AtomicOrdering::SeqCst);
+    if !quic && !is_null(made as *const i8) {
+      return Result<*mut i8, TlsError>::Ok(made);
+    }
     let mut g = self.made.lock();
     let s = g.get();
     self.make(s);
+    self.publish(s);
     if s.has_cert_error {
       return Result<*mut i8, TlsError>::Err(tls_error(s.cert_error.code,
         clone_of(&s.cert_error.message)));
@@ -1096,6 +1110,9 @@ impl TlsConfig {
   /// Load the certificate authorities, once, for a handshake whose client hello went. Gives the
   /// error that each connection that checks the server fails with when they did not load.
   fn trust_check(self : &TlsConfig) -> Result<i32, TlsError> {
+    if self.trusted.load(AtomicOrdering::SeqCst) {
+      return Result<i32, TlsError>::Ok(0);
+    }
     let mut g = self.made.lock();
     let s = g.get();
     self.make(s);
@@ -1104,15 +1121,27 @@ impl TlsConfig {
       return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CACERT_BADFILE,
         clone_of(&s.ca.ca_error)));
     }
+    self.trusted.store(true, AtomicOrdering::SeqCst);
     return Result<i32, TlsError>::Ok(0);
   }
 
   /// Whether a setting could not be applied, so that each TLS connection fails.
   pub fn cert_failed(self : &TlsConfig) -> bool {
+    if !is_null(self.ctx_made.load(AtomicOrdering::SeqCst) as *const i8) {
+      return false;
+    }
     let mut g = self.made.lock();
     let s = g.get();
     self.make(s);
+    self.publish(s);
     return s.has_cert_error;
+  }
+
+  /// Keep the context in `ctx_made` once it is made with no error, under the lock of `s`.
+  fn publish(self : &TlsConfig, s : &TlsMade) -> void {
+    if s.made && !s.has_cert_error && !is_null(s.ctx as *const i8) {
+      self.ctx_made.store(s.ctx, AtomicOrdering::SeqCst);
+    }
   }
 
 }
