@@ -729,7 +729,8 @@ fn copy_slot(s : &SharedSlot, ticket : i64) -> SharedSlot {
 }
 
 /// The shared connection where a handle of the pool took its last stream, for `key`: the next
-/// stream of the handle for `key` comes from its count, with no lock of the pool.
+/// stream of the handle for `key` comes from its count, with no lock of the pool. A pool keeps
+/// it in a box, as the hint is about 1 KB and a transfer moves the handle more than once.
 struct SharedHint {
   key : ConnKey,
   slot : SharedSlot,
@@ -1082,7 +1083,7 @@ struct Pool {
   // The tickets of the streams (`PoolState::tickets`), and where the handle took its last
   // stream on a shared connection.
   tickets : Arc<AtomicI64>,
-  hint : Option<SharedHint>,
+  hint : Option<Box<SharedHint>>,
 }
 
 /// The idle connection of a worker, and its key.
@@ -1099,7 +1100,7 @@ pub fn new_pool() -> Pool {
     keeps_own : false,
     own : Option<Box<OwnLink>>::None(),
     tickets : tickets,
-    hint : Option<SharedHint>::None()
+    hint : Option<Box<SharedHint>>::None()
   };
 }
 
@@ -1111,7 +1112,7 @@ impl Pool {
       keeps_own : false,
       own : Option<Box<OwnLink>>::None(),
       tickets : self.tickets.clone(),
-      hint : Option<SharedHint>::None()
+      hint : Option<Box<SharedHint>>::None()
     };
   }
 
@@ -1122,7 +1123,7 @@ impl Pool {
       keeps_own : true,
       own : Option<Box<OwnLink>>::None(),
       tickets : self.tickets.clone(),
-      hint : Option<SharedHint>::None()
+      hint : Option<Box<SharedHint>>::None()
     };
   }
 
@@ -1219,20 +1220,21 @@ impl Pool {
   fn hinted(self : &mut Pool, key : &ConnKey) -> Option<SharedSlot> {
     let mut room = false;
     match &self.hint {
-      Option<SharedHint>::Some(h) => {
-        room = same_key(&h.key, key) && h.slot.count.get().reserve();
+      Option<Box<SharedHint>>::Some(h) => {
+        let hint = h.get();
+        room = same_key(&hint.key, key) && hint.slot.count.get().reserve();
       },
-      Option<SharedHint>::None() => {}
+      Option<Box<SharedHint>>::None() => {}
     }
     if !room {
       return Option<SharedSlot>::None();
     }
     let ticket = self.tickets.get().fetch_add(1i64, AtomicOrdering::SeqCst);
     match &self.hint {
-      Option<SharedHint>::Some(h) => {
-        return Option<SharedSlot>::Some(copy_slot(&h.slot, ticket));
+      Option<Box<SharedHint>>::Some(h) => {
+        return Option<SharedSlot>::Some(copy_slot(&h.get().slot, ticket));
       },
-      Option<SharedHint>::None() => {}
+      Option<Box<SharedHint>>::None() => {}
     }
     return Option<SharedSlot>::None();
   }
@@ -1253,10 +1255,10 @@ impl Pool {
 
   /// The stream `slot` for `key`, which another transfer gave, is the hint for the next one.
   pub fn remember_slot(self : &mut Pool, key : &ConnKey, slot : &SharedSlot) -> void {
-    self.hint = Option<SharedHint>::Some(SharedHint {
+    self.hint = Option<Box<SharedHint>>::Some(Box<SharedHint>::new(SharedHint {
       key : clone_key(key),
       slot : copy_slot(slot, slot.ticket)
-    });
+    }));
   }
 
   /// Share the HTTP/2 connections of `--parallel` through the task that `hub` reaches, or no

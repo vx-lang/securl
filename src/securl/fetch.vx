@@ -752,10 +752,11 @@ struct DohSetup {
 
 /// What the run knows of names: the `host:port` of each one that it looked up, which libcurl
 /// keeps in its DNS cache, and with `--doh-url` how to look one up, and the addresses that each
-/// lookup with DNS over HTTPS gave, as libcurl caches them for the run.
+/// lookup with DNS over HTTPS gave, as libcurl caches them for the run. The setup of DoH is in a
+/// box, as it is most of a KB and each transfer of `--parallel` makes a session with lookups.
 struct Lookups {
   keys : Vec<Vec<u8>>,
-  doh : Option<DohSetup>,
+  doh : Option<Box<DohSetup>>,
   doh_keys : Vec<Vec<u8>>,
   doh_found : Vec<Vec<Vec<u8>>>,
 }
@@ -764,7 +765,7 @@ struct Lookups {
 pub fn new_lookups() -> Lookups {
   return Lookups {
     keys : Vec<Vec<u8>>::with_capacity(0),
-    doh : Option<DohSetup>::None(),
+    doh : Option<Box<DohSetup>>::None(),
     doh_keys : Vec<Vec<u8>>::with_capacity(0),
     doh_found : Vec<Vec<Vec<u8>>>::with_capacity(0)
   };
@@ -785,7 +786,7 @@ impl Lookups {
   /// https when it has no scheme), with the TLS settings `tls`, or with the resolver of the
   /// system when `url` is empty. A URL that does not parse makes each lookup fail, as in curl.
   pub fn use_doh(self : &mut Lookups, url : &Vec<u8>, tls : TlsConfig) -> void {
-    self.doh = Option<DohSetup>::None();
+    self.doh = Option<Box<DohSetup>>::None();
     if url.len() == 0 {
       return;
     }
@@ -808,10 +809,10 @@ impl Lookups {
       },
       Option<Url>::None() => {}
     }
-    self.doh = Option<DohSetup>::Some(DohSetup {
+    self.doh = Option<Box<DohSetup>>::Some(Box<DohSetup>::new(DohSetup {
       url : target,
       tls : tls
-    });
+    }));
   }
 
   /// Whether names go to DNS over HTTPS.
@@ -882,10 +883,11 @@ key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Fa
   }
   let mut found = Vec<Vec<u8>>::with_capacity(0);
   match &lookups.doh {
-    Option<DohSetup>::Some(setup) => {
-      found = doh_probes(network, cfg, setup, &types, &queries, deadline);
+    Option<Box<DohSetup>>::Some(setup) => {
+      let doh = setup.get();
+      found = doh_probes(network, cfg, doh, &types, &queries, deadline);
     },
-    Option<DohSetup>::None() => {}
+    Option<Box<DohSetup>>::None() => {}
   }
   lookups.doh_keys.push(clone_bytes(key));
   lookups.doh_found.push(clone_addresses(&found));
