@@ -612,6 +612,8 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
 }
 
 /// An open connection, and the state of HTTP/2 on it. `h2.started` says that it speaks HTTP/2.
+/// It goes from the pool to a transfer and back in a box: it is some KB, and each move would copy
+/// it to another place of the stack of the transfer.
 struct Link {
   conn : Conn,
   h2 : H2,
@@ -676,7 +678,7 @@ const FOUND_WAIT : i32 = 3;
 
 struct Found {
   kind : i32,
-  link : Option<Link>,
+  link : Option<Box<Link>>,
   slot : Option<SharedSlot>,
   // FOUND_WAIT: where the stream on the connection comes when it is up, or none.
   wait : Option<Receiver<Option<SharedSlot>>>,
@@ -690,7 +692,7 @@ struct Found {
 fn found(kind : i32, shares : bool) -> Found {
   return Found {
     kind : kind,
-    link : Option<Link>::None(),
+    link : Option<Box<Link>>::None(),
     slot : Option<SharedSlot>::None(),
     wait : Option<Receiver<Option<SharedSlot>>>::None(),
     opens : false,
@@ -757,7 +759,7 @@ struct Opening {
 /// that it moves no others, and the ages keep the order.
 struct PoolState {
   keys : Vec<ConnKey>,
-  links : Vec<Link>,
+  links : Vec<Box<Link>>,
   ages : Vec<i64>,
   next_age : i64,
   // curl's number for the next new connection, for `-v`.
@@ -782,7 +784,7 @@ struct PoolState {
 fn new_pool_state() -> PoolState {
   return PoolState {
     keys : Vec<ConnKey>::with_capacity(0),
-    links : Vec<Link>::with_capacity(0),
+    links : Vec<Box<Link>>::with_capacity(0),
     ages : Vec<i64>::with_capacity(0),
     next_age : 0i64,
     next_id : 0,
@@ -833,7 +835,7 @@ impl PoolState {
     let mut i = 0;
     for link in self.links.iter_mut() {
       if i == at {
-        return link_alive(link);
+        return link_alive(link.get_mut());
       }
       i = i + 1;
     }
@@ -848,25 +850,25 @@ impl PoolState {
   }
 
   /// Take the oldest connection for `key` out of the pool.
-  pub fn take(self : &mut PoolState, key : &ConnKey) -> Option<Link> {
+  pub fn take(self : &mut PoolState, key : &ConnKey) -> Option<Box<Link>> {
     let mut at = -1;
     let mut i = 0;
     while i < self.keys.len() {
       if (at < 0 || self.ages.get(i) < self.ages.get(at))
-         && fits(self.keys.get_ref(i), self.links.get_ref(i), key) {
+         && fits(self.keys.get_ref(i), self.links.get_ref(i).get(), key) {
         at = i;
       }
       i = i + 1;
     }
     if at < 0 {
-      return Option<Link>::None();
+      return Option<Box<Link>>::None();
     }
     return self.remove(at);
   }
 
   /// Keep `link`, which was opened for `key`, for a later request. When the pool is full, the
   /// oldest connection closes.
-  pub fn keep(self : &mut PoolState, key : ConnKey, link : Link) -> void {
+  pub fn keep(self : &mut PoolState, key : ConnKey, link : Box<Link>) -> void {
     self.keys.push(key);
     self.links.push(link);
     self.ages.push(self.next_age);
@@ -885,7 +887,7 @@ impl PoolState {
   }
 
   /// Remove the connection at `at`, and its key and age. The last one takes its place.
-  fn remove(self : &mut PoolState, at : i32) -> Option<Link> {
+  fn remove(self : &mut PoolState, at : i32) -> Option<Box<Link>> {
     let _key = swap_take(&mut self.keys, at);
     let _age = swap_take(&mut self.ages, at);
     return swap_take(&mut self.links, at);
@@ -909,12 +911,12 @@ impl PoolState {
       }
     }
     match self.take(key) {
-      Option<Link>::Some(link) => {
+      Option<Box<Link>>::Some(link) => {
         let mut out = found(FOUND_LINK, shares);
-        out.link = Option<Link>::Some(link);
+        out.link = Option<Box<Link>>::Some(link);
         return out;
       },
-      Option<Link>::None() => {}
+      Option<Box<Link>>::None() => {}
     }
     if !shares || mode != SHARE_WAIT {
       return found(FOUND_NONE, shares);
@@ -1086,7 +1088,7 @@ struct Pool {
 /// The idle connection of a worker, and its key.
 struct OwnLink {
   key : ConnKey,
-  link : Link,
+  link : Box<Link>,
 }
 
 pub fn new_pool() -> Pool {
@@ -1149,7 +1151,7 @@ impl Pool {
 
   /// `PoolState::prune_dead` and `PoolState::take`, with one lock: libcurl prunes the dead
   /// connections before it looks for one.
-  pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Link> {
+  pub fn take(self : &mut Pool, key : &ConnKey) -> Option<Box<Link>> {
     let mut g = self.shared.get().lock();
     let state = g.get();
     state.prune_dead();
@@ -1157,7 +1159,7 @@ impl Pool {
   }
 
   /// `PoolState::keep`, or the connection of the worker.
-  pub fn keep(self : &mut Pool, key : ConnKey, link : Link) -> void {
+  pub fn keep(self : &mut Pool, key : ConnKey, link : Box<Link>) -> void {
     if self.keeps_own && self.own.is_none() {
       self.own = Option<Box<OwnLink>>::Some(Box<OwnLink>::new(OwnLink {
         key : key,
@@ -1175,9 +1177,9 @@ impl Pool {
     match self.own.take() {
       Option<Box<OwnLink>>::Some(b) => {
         let o = b.into_inner();
-        if fits(&o.key, &o.link, key) {
+        if fits(&o.key, o.link.get(), key) {
           let mut out = found(FOUND_LINK, false);
-          out.link = Option<Link>::Some(o.link);
+          out.link = Option<Box<Link>>::Some(o.link);
           return out;
         }
         let mut out = self.keep_and_find(o, key, mode);

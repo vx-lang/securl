@@ -76,6 +76,10 @@
   keep goes into the block with no copy of its own. A block that another worker frees, and a
   vector that grows, wait for the lock of glibc's arena. 1000 requests, 50 at a time: 50 ms of
   CPU in the place of 59 (curl: 19), and 17 ms in the place of 20 (curl: 19).
+- **`-Z` moves a connection in a box:** a transfer took its connection from the pool and gave
+  it back through five or more places of its stack, each a copy of 1.5 KB, and at 50 transfers
+  at a time their stacks do not fit in the cache of a core. 1000 requests, 50 at a time: 39 ms
+  of CPU in the place of 43 over plain HTTP, 78 in the place of 81 over HTTPS (curl: 18, 42).
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).
