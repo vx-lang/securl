@@ -71,6 +71,11 @@
   the place of 67 over plain HTTP (curl: 18), and 60 in the place of 78 over HTTP/2 (curl: 19).
   The wall time stays below curl's, or the same over HTTP/2: 25, 12 and 20 ms (curl: 41, 18,
   20). `VX_TASK_RUNTIME=threads` gives each worker its thread again.
+- **`-Z` over HTTP/2 frees where it allocates:** a transfer frees the fields of its request
+  before it waits, the head of a response takes its room once, and a field that HPACK does not
+  keep goes into the block with no copy of its own. A block that another worker frees, and a
+  vector that grows, wait for the lock of glibc's arena. 1000 requests, 50 at a time: 50 ms of
+  CPU in the place of 59 (curl: 19), and 17 ms in the place of 20 (curl: 19).
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).

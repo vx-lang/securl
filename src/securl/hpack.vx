@@ -421,11 +421,25 @@ pub fn huffman_decode(h : &Hpack, data : &Vec<u8>) -> Option<Vec<u8>> {
 
 /// `huffman_decode` of the bytes of `data` from `start` up to `end`, with no copy of them.
 pub fn huffman_decode_in(h : &Hpack, data : &Vec<u8>, start : i32, end : i32) -> Option<Vec<u8>> {
-  // Each code has 5 bits or more, so the room for all comes first, in one allocation.
-  let mut out = Vec<u8>::with_capacity(((end - start) * 8 + 4) / 5);
+  let mut out = Vec<u8>::with_capacity(0);
+  if !huffman_append(h, data, start, end, &mut out) {
+    return Option<Vec<u8>>::None;
+  }
+  return Option<Vec<u8>>::Some(out);
+}
+
+/// `huffman_decode_in` with the decoded bytes at the end of `out`. False on an error; then `out`
+/// may have some of them.
+fn huffman_append(h : &Hpack, data : &Vec<u8>, start : i32, end : i32, out : &mut Vec<u8>)
+-> bool {
   let fast = &h.huff_fast;
   if fast.len() < (1 << FAST_HUFF) {
-    return Option<Vec<u8>>::None;
+    return false;
+  }
+  // Each code has 5 bits or more, so the room for all comes first, in one allocation.
+  let room = ((end - start) * 8 + 4) / 5;
+  if out.capacity() - out.len() < room {
+    out.reserve(room);
   }
   let mask = (1u64 << (FAST_HUFF as u64)) - 1u64;
   let mut acc = 0u64;
@@ -445,9 +459,9 @@ pub fn huffman_decode_in(h : &Hpack, data : &Vec<u8>, start : i32, end : i32) ->
         nbits = nbits - (e >> 16);
         continue;
       }
-      let len = huffman_long(h, acc, nbits, &mut out);
+      let len = huffman_long(h, acc, nbits, out);
       if len <= 0 {
-        return Option<Vec<u8>>::None;
+        return false;
       }
       nbits = nbits - len;
       continue;
@@ -467,9 +481,9 @@ pub fn huffman_decode_in(h : &Hpack, data : &Vec<u8>, start : i32, end : i32) ->
   // The padding: the high bits of EOS, so all ones, and shorter than a byte.
   let ones = (1u64 << (nbits as u64)) - 1u64;
   if nbits > 7 || (acc & ones) != ones {
-    return Option<Vec<u8>>::None;
+    return false;
   }
-  return Option<Vec<u8>>::Some(out);
+  return true;
 }
 
 /// The code of more than FAST_HUFF bits at the top of the low `nbits` bits of `acc`, one bit
@@ -594,6 +608,32 @@ pub fn decode_block_packed(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<u8>, Fail
         return Result<Vec<u8>, Failure>::Err(hpack_error("bad literal"));
       }
       pos = n.next;
+      if !indexing {
+        // The table does not keep the field, so its name and value go to `out` with no copy of
+        // their own.
+        let at = out.len();
+        if n.value > 0i64 {
+          if !push_table_name(h, n.value, &mut out) {
+            return Result<Vec<u8>, Failure>::Err(hpack_error("name index out of range"));
+          }
+        } else {
+          pos = push_string(h, s, pos, &mut out);
+          if pos < 0 {
+            return Result<Vec<u8>, Failure>::Err(hpack_error("bad name"));
+          }
+        }
+        pos = push_string(h, s, pos, &mut out);
+        if pos < 0 {
+          return Result<Vec<u8>, Failure>::Err(hpack_error("bad value"));
+        }
+        // `entry_size`: the name and the value, without their two lengths, and 32.
+        total = total + out.len() - at - 8 + 32;
+        fields_seen = true;
+        if total > HPACK_MAX_LIST {
+          return Result<Vec<u8>, Failure>::Err(hpack_error("header list too large"));
+        }
+        continue;
+      }
       let mut name = Vec<u8>::with_capacity(0);
       if n.value > 0i64 {
         match table_name(h, n.value) {
@@ -620,9 +660,7 @@ pub fn decode_block_packed(h : &mut Hpack, s : &Vec<u8>) -> Result<Vec<u8>, Fail
       total = total + entry_size(&name, &vs.bytes);
       push_field(&mut out, &name, &vs.bytes);
       // The packed field is a copy: the table keeps the name and the value as they are.
-      if indexing {
-        add_entry_owned(h, name, vs.bytes);
-      }
+      add_entry_owned(h, name, vs.bytes);
       fields_seen = true;
     }
     if total > HPACK_MAX_LIST {
@@ -655,6 +693,55 @@ fn push_entry(h : &Hpack, index : i64, out : &mut Vec<u8>) -> i32 {
     return entry_size(h.dyn_names.get_ref(i), h.dyn_values.get_ref(i));
   }
   return -1;
+}
+
+/// Pack the name of the entry `index` of the tables at the end of `out` with its length, as
+/// `table_name` finds it, or give false when there is no such entry.
+fn push_table_name(h : &Hpack, index : i64, out : &mut Vec<u8>) -> bool {
+  if index >= 1i64 && index <= 61i64 {
+    let name = h.static_names.get_ref((index - 1i64) as i32);
+    push_len(out, name.len());
+    append(out, name);
+    return true;
+  }
+  let d = index - 62i64;
+  if d >= 0i64 && d < (dyn_count(h) as i64) {
+    let name = h.dyn_names.get_ref(h.dyn_names.len() - 1 - (d as i32));
+    push_len(out, name.len());
+    append(out, name);
+    return true;
+  }
+  return false;
+}
+
+/// Pack the string literal at `pos` (RFC 7541, 5.2) at the end of `out` with its length, as
+/// `decode_string` decodes it. Gives the index after it, or -1 on an error.
+fn push_string(h : &Hpack, s : &Vec<u8>, pos : i32, out : &mut Vec<u8>) -> i32 {
+  if pos >= s.len() {
+    return -1;
+  }
+  let huffman = ((s.get(pos) as i32) & 128) != 0;
+  let n = decode_int(s, pos, 7);
+  if n.next < 0 || n.value > ((s.len() - n.next) as i64) {
+    return -1;
+  }
+  let end = n.next + (n.value as i32);
+  // The length goes first, and is set when the bytes are in.
+  let at = out.len();
+  push_len(out, 0);
+  if huffman {
+    if !huffman_append(h, s, n.next, end, out) {
+      return -1;
+    }
+  } else {
+    append_range(out, s, n.next, end);
+  }
+  let len = out.len() - at - 4;
+  out.set(at, (len & 255) as u8);
+  out.set(at + 1, ((len >> 8) & 255) as u8);
+  out.set(at + 2, ((len >> 16) & 255) as u8);
+  out.set(at + 3, ((len >> 24) & 255) as u8);
+  return end;
 }
 
 /// The whole fields at the start of `s`, the first part of a header block that will not

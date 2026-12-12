@@ -1144,12 +1144,18 @@ fn head_of(packed : &Vec<u8>, stream : i32) -> Result<ResponseHead, Failure> {
   let mut head = empty_head();
   head.version = 20;
   let mut status = -1;
+  // The room of the lines that the head keeps, made once: a vector that grows takes the lock of
+  // its arena of malloc, which the other workers take to free the blocks of this one.
+  let mut room = 15;
+  let mut lines = 0;
   let mut at = 0;
   loop {
     let f = packed_field(packed, at);
     if f.next < 0 {
       break;
     }
+    room = room + f.name_end - f.name_at + f.value_end - f.value_at + 4;
+    lines = lines + 1;
     let v = f.value_at;
     if eq_lit_in(packed, f.name_at, f.name_end, ":status") && f.value_end - v == 3
        && is_digit(packed.get(v)) && is_digit(packed.get(v + 1)) && is_digit(packed.get(v + 2)) {
@@ -1163,6 +1169,8 @@ fn head_of(packed : &Vec<u8>, stream : i32) -> Result<ResponseHead, Failure> {
       stream_text(stream, " was reset: no :status in the response")));
   }
   head.status = status;
+  head.raw = Vec<u8>::with_capacity(room);
+  head.headers = Vec<Vec<u8>>::with_capacity(lines);
   push_lit(&mut head.raw, "HTTP/2 ");
   push_i64(&mut head.raw, status as i64);
   push_lit(&mut head.raw, " \r\n");
@@ -1802,9 +1810,8 @@ fn shared_event(h : &mut H2, c : &mut Conn) -> Result<StreamEvent, Failure> {
 /// so. A response that comes first stops the body, as on a connection of the transfer's own.
 fn shared_send(h : &mut H2, c : &mut Conn, request : &Vec<u8>, scheme : &Vec<u8>,
 body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
-  let fields = request_fields(request, scheme);
   // The transfer encodes the block, not the task that all the transfers wait on.
-  let block = encode_fields(&h.hpack_out, &fields);
+  let block = request_block(&h.hpack_out, request, scheme);
   // The task frees it: with no body it takes no memory.
   let mut bytes = Vec<u8>::with_capacity(0);
   if has_body && body.len() > 0i64 {
@@ -1830,6 +1837,14 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
       return Result<i32, Failure>::Ok(0);
     }
   }
+}
+
+/// The HPACK block of `request`. Its fields are freed here, before the transfer waits: after a
+/// wait the task may run on another worker, and a block freed there takes the lock of the arena
+/// of malloc of this one.
+fn request_block(hpack : &Hpack, request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<u8> {
+  let fields = request_fields(request, scheme);
+  return encode_fields(hpack, &fields);
 }
 
 /// `h2_read_head` on a shared connection.
