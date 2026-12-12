@@ -2126,6 +2126,21 @@ impl Conn {
     return Result<Vec<u8>, Failure>::Ok(range_of(&self.buffer, self.start, self.end));
   }
 
+  /// `peek` of at most the first `max` bytes.
+  pub fn peek_first(self : &mut Conn, max : i32) -> Result<Vec<u8>, Failure> {
+    if self.start == self.end {
+      let more = self.fill()?;
+      if !more {
+        return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
+      }
+    }
+    let mut end = self.end;
+    if end - self.start > max {
+      end = self.start + max;
+    }
+    return Result<Vec<u8>, Failure>::Ok(range_of(&self.buffer, self.start, end));
+  }
+
   /// Give up to `max` bytes, the buffered ones first. An empty result means that the peer
   /// closed the connection.
   pub fn read_some(self : &mut Conn, max : i64) -> Result<Vec<u8>, Failure> {

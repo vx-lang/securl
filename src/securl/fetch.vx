@@ -1108,9 +1108,9 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
   append(&mut request, query);
   let _sent = c.send(&request)?;
   let mut total = 0i64;
-  let mut head = read_head(c, false, false, &mut total, 0i64, doh_failure(), false)?;
+  let mut head = read_head(c, false, false, &mut total, 0i64, BAD_DOH_REPLY, false)?;
   while head.error_code == 0 && head.status >= 100 && head.status < 200 {
-    head = read_head(c, false, false, &mut total, 0i64, doh_failure(), false)?;
+    head = read_head(c, false, false, &mut total, 0i64, BAD_DOH_REPLY, false)?;
   }
   if head.error_code != 0 || head.status < 200 || head.status >= 300 {
     return Result<Vec<u8>, Failure>::Err(failed);
@@ -1316,41 +1316,71 @@ fn header_limit(request : i64, total : i64) -> Result<i32, Failure> {
   return Result<i32, Failure>::Err(fail_with(RECV_ERROR, m));
 }
 
+// What `read_head` fails with when the first line is no status line: made only then, as each
+// response would make its message.
+const NOT_09 : i32 = 0;
+const BAD_STATUS_LINE : i32 = 1;
+const BAD_CONNECT_REPLY : i32 = 2;
+const BAD_DOH_REPLY : i32 = 3;
+
+/// The byte `k` (0 to 4) of "http/", which starts a status line in any case.
+fn http_prefix_byte(k : i32) -> u8 {
+  if k == 0 {
+    return 104u8;
+  }
+  if k == 1 || k == 2 {
+    return 116u8;
+  }
+  if k == 3 {
+    return 112u8;
+  }
+  return 47u8;
+}
+
+fn bad_status_failure(kind : i32) -> Failure {
+  if kind == BAD_STATUS_LINE {
+    return fail_lit(WEIRD_SERVER_REPLY, "Invalid status line");
+  }
+  if kind == BAD_CONNECT_REPLY {
+    return fail_lit(WEIRD_SERVER_REPLY, "Invalid response header");
+  }
+  if kind == BAD_DOH_REPLY {
+    return doh_failure();
+  }
+  return fail_lit(UNSUPPORTED_PROTOCOL, "Received HTTP/0.9 when not allowed");
+}
+
 /// Read one response head: the status line and the headers, up to the empty line. `before`
 /// counts the bytes of the heads that the request got already, and `total` those of all
 /// responses of the transfer, which libcurl both limits.
 ///
 /// A status line or header line longer than 100 KiB fails with the text of CURLE_TOO_LARGE, as
-/// in curl, where libcurl gives that error with no message of its own. `bad_status` is the
-/// failure when the first line is no status line.
+/// in curl, where libcurl gives that error with no message of its own. `bad_status` says which
+/// failure comes when the first line is no status line (`bad_status_failure`).
 ///
 /// As in libcurl, a line that starts with a blank continues the header line before it, and
 /// each whole header line is checked before it counts: `head.raw` holds the lines before a bad
 /// one, which curl writes with `-i` before it stops.
 fn read_head(c : &mut Conn, raw : bool, tr_encoding : bool, total : &mut i64, before : i64,
-bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
+bad_status : i32, allow09 : bool) -> Result<ResponseHead, Failure> {
   let mut head = empty_head();
   head.tr_encoding = tr_encoding;
   // As libcurl's `checkprotoprefix`, the first bytes tell an HTTP response from HTTP/0.9, before
   // a whole line comes.
-  let first = c.peek()?;
-  let prefix = lit("HTTP/");
-  let mut n = first.len();
-  if n > 5 {
-    n = 5;
-  }
+  let first = c.peek_first(5)?;
+  let n = first.len();
   let mut http = true;
   let mut k = 0;
   while k < n {
-    if ascii_lower(first.get(k)) != ascii_lower(prefix.get(k)) {
+    if ascii_lower(first.get(k)) != http_prefix_byte(k) {
       http = false;
     }
     k = k + 1;
   }
   if n > 0 && !http {
     if !allow09 {
-      let mut refused = bad_status;
-      refused.head_tail = clone_bytes(&first);
+      let mut refused = bad_status_failure(bad_status);
+      refused.head_tail = c.peek()?;
       return Result<ResponseHead, Failure>::Err(refused);
     }
     head.http09 = true;
@@ -1379,7 +1409,7 @@ bad_status : Failure, allow09 : bool) -> Result<ResponseHead, Failure> {
     return Result<ResponseHead, Failure>::Err(fail_lit(GOT_NOTHING, "Empty reply from server"));
   }
   if !parse_status_line(&line, &mut head) {
-    return Result<ResponseHead, Failure>::Err(bad_status);
+    return Result<ResponseHead, Failure>::Err(bad_status_failure(bad_status));
   }
   if head.error_code != 0 || !line_is_clean(&line, &mut head) {
     return Result<ResponseHead, Failure>::Ok(head);
@@ -5901,8 +5931,8 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     // A reply that is no HTTP/1 status line is curl's "Invalid response header" (test 750). As
     // libcurl's CONNECT, a Transfer-Encoding only says whether the body is chunked: the head is
     // read as with `--raw`.
-    let head = read_head(c, true, false, &mut info.size_header_total, 0i64,
-      fail_lit(WEIRD_SERVER_REPLY, "Invalid response header"), false)?;
+    let head = read_head(c, true, false, &mut info.size_header_total, 0i64, BAD_CONNECT_REPLY,
+      false)?;
     if cfg.verbose {
       // curl's trace names the status after the status line.
       let mut first_end = find_byte(&head.raw, 10u8, 0) + 1;
@@ -6273,9 +6303,9 @@ tr_encoding : bool, total : &mut i64, before : i64, informational : bool, http09
   // A response that is no HTTP/1 response may be HTTP/0.9, which curl refuses. After a 1xx
   // response, or on a reused connection, it cannot be, so it is a bad response (curl's tests
   // 1479 and 1480).
-  let mut bad_status = fail_lit(UNSUPPORTED_PROTOCOL, "Received HTTP/0.9 when not allowed");
+  let mut bad_status = NOT_09;
   if informational || c.reused {
-    bad_status = fail_lit(WEIRD_SERVER_REPLY, "Invalid status line");
+    bad_status = BAD_STATUS_LINE;
   }
   // `--http0.9` allows a response with no status line where one could be.
   let allow09 = http09 && !informational && !c.reused;
