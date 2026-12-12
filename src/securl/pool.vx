@@ -1124,6 +1124,11 @@ impl Pool {
     };
   }
 
+  /// Close the connection of the worker, which no later transfer uses.
+  pub fn close_own(self : &mut Pool) -> void {
+    let _closed = self.own.take();
+  }
+
   /// The connection of the worker, back to the pool, as it has no more transfers.
   pub fn give_back(self : &mut Pool) -> void {
     match self.own.take() {

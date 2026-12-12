@@ -55,6 +55,10 @@
   and the head of an HTTP/1 response and the effective URL take fewer copies. 1000 requests, 50
   at a time over HTTP/1.1: 26 MB in the place of 29 (curl: 15), and 171 allocations for each
   request in the place of 193 (curl: 133).
+- **The end of `-Z` is shorter:** in the last group, each worker closes its own connection as
+  the run ends, where the exit closed them one after another. 1000 requests, 50 at a time:
+  over HTTP/1.1, 26.6 ms and 116 ms of CPU in the place of 28.7 and 127 (curl: 42 and 42);
+  over plain HTTP, 67 ms of CPU in the place of 77 (curl: 18).
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).

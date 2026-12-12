@@ -274,10 +274,14 @@ console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>) -> i32 
   }
   let env_vars = proxy_env(env);
   let links = vte_links(env);
+  let group_count = groups.len();
+  let mut group_index = 0;
   for cfg in groups.iter_mut() {
     cfg.proxy_env = clone_env(&env_vars);
     cfg.columns = columns;
     cfg.vte_links = links;
+    group_index = group_index + 1;
+    cfg.last_group = group_index == group_count;
     if cfg.has_time_cond_file {
       time_of_file(console, files, cfg);
     }
@@ -2334,7 +2338,14 @@ forms : &Vec<FormPart>, inboxes : &Mutex<Inboxes>, numbers : &Mutex<Numbers>) ->
                 match pool.take() {
                   Option<Pool>::Some(p) => {
                     let mut mine = p;
-                    mine.give_back();
+                    // After the last group, no transfer uses the connection again. The worker
+                    // closes it now, at the same time as the other workers close theirs, where
+                    // the exit would close them one after another.
+                    if cfg.last_group {
+                      mine.close_own();
+                    } else {
+                      mine.give_back();
+                    }
                   },
                   Option<Pool>::None() => {}
                 }
