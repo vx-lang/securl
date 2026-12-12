@@ -1975,9 +1975,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   let via = via_target(cfg, u, &proxy)?;
   let key = conn_key(cfg, u, &proxy, tunnel, &via, same_host);
   info.expected_size = -1i64;
-  let share = share_mode(cfg, &key, secure, body);
+  let key_now = key.get();
+  let share = share_mode(cfg, key_now, secure, body);
   let mut link = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host,
-    &key, share, deadline, auth, session, info, console, sinks)?;
+    key_now, share, deadline, auth, session, info, console, sinks)?;
   console.request_connected();
   link.get_mut().conn.set_clock(console.meter_clock());
   if req_info.auth.failed {
@@ -2046,16 +2047,13 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     if share == SHARE_NONE {
       let fresh = new_conn(network, tls, cfg, u, &proxy, &address, secure, tunnel, same_host,
         deadline, auth, session, info, console, sinks)?;
-      link = Box<Link>::new(Link {
-        conn : fresh,
-        h2 : new_h2(),
-        h3 : new_h3()
-      });
+      link = link_of(fresh);
     } else {
       // A transfer that shares connections goes to another shared one, or waits for one, as
       // curl's transfers go back to the multi handle.
+      let key_again = key.get();
       let again = pooled_or_new(network, tls, cfg, u, &proxy, &address, secure, tunnel,
-        same_host, &key, share, deadline, auth, session, info, console, sinks)?;
+        same_host, key_again, share, deadline, auth, session, info, console, sinks)?;
       link = again;
       link.get_mut().conn.set_clock(console.meter_clock());
     }
@@ -2563,7 +2561,7 @@ fn show_h2_notes(console : &mut Console, verbose : bool, h2 : &mut H2) -> void {
 /// `f`, the failure of a request on `c`. When only its HTTP/2 stream failed, as when the server
 /// reset it, the connection stays for a later request, as in libcurl: `-v` shows the failure
 /// and then the connection.
-fn stream_failure(f : Failure, link : Box<Link>, key : ConnKey,
+fn stream_failure(f : Failure, link : Box<Link>, key : Box<ConnKey>,
 session : &mut Session, cfg : &Config, u : &Url, proxy : &Proxy, via_proxy : bool,
 console : &mut Console) -> Failure {
   let mut kept = link;
@@ -4939,15 +4937,20 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks)
           if found.opens {
             session.pool.opened(key);
           }
-          return Result<Box<Link>, Failure>::Ok(Box<Link>::new(Link {
-            conn : c,
-            h2 : new_h2(),
-            h3 : new_h3()
-          }));
+          return Result<Box<Link>, Failure>::Ok(link_of(c));
         }
       }
     }
   }
+}
+
+/// A link of the new connection `c`, with no HTTP/2 or HTTP/3 on it yet.
+fn link_of(c : Conn) -> Box<Link> {
+  return Box<Link>::new(Link {
+    conn : c,
+    h2 : new_h2(),
+    h3 : new_h3()
+  });
 }
 
 /// Whether the pooled connection `boxed` still works, so that the request reuses it. Else it
