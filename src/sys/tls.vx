@@ -34,6 +34,7 @@ import std::fs;
 import std::net;
 import std::string;
 import std::sync::mutex;
+import std::sync::select;
 import std::sync::wait;
 import std::time;
 import std::vec;
@@ -567,8 +568,12 @@ fn read_error(detail : &Vec<u8>) -> TlsError {
 }
 
 /// Wait until `fd` is ready for a read (`POLLIN`) or a write (`POLLOUT`). Gives false when
-/// `deadline` passed first.
-fn wait_for(fd : i32, events : i32, deadline : Instant) -> bool {
+/// `deadline` passed first. With `parks`, on the shared runtime, a wait for a read parks the
+/// task, and its worker thread runs other tasks.
+fn wait_for(fd : i32, events : i32, deadline : Instant, parks : bool) -> bool {
+  if parks && events == POLLIN {
+    return park_for_input(fd, deadline);
+  }
   let mut pollfd = Vec<i32>::new();
   pollfd.push(fd);
   pollfd.push(events);
@@ -590,6 +595,17 @@ fn wait_for(fd : i32, events : i32, deadline : Instant) -> bool {
       return true;
     }
   }
+}
+
+/// Park the task until a read of `fd` does not wait. A worker thread of the runtime polls the
+/// socket, so a poll here would hold the worker that the other tasks need. Gives false when
+/// `deadline` passed first, or when the `tasks` block of the task was cancelled.
+fn park_for_input(fd : i32, deadline : Instant) -> bool {
+  let word = AtomicI64::new(0i64);
+  unsafe { vx_watch_fd(fd, word.as_ptr()); }
+  wait_while_until(&word, 0i64, deadline, true);
+  unsafe { vx_unwatch_fd(fd, word.as_ptr()); }
+  return word.load(AtomicOrdering::SeqCst) != 0i64;
 }
 
 /// The socket of a `NetStream`: TCP, a Unix-domain socket for `--unix-socket`, or UDP for
@@ -1679,6 +1695,8 @@ struct NetStream {
   inner_out : *mut i8,
   // Each wait gives up at this time. `Instant::never()` means no time limit.
   deadline : Instant,
+  // The tasks run on the shared runtime: a wait for input parks the task (`park_for_input`).
+  parks : bool,
   // ALPN chose HTTP/2 in the TLS handshake.
   alpn_h2 : bool,
   // curl's line of `-v` about the OCSP status of the certificate of the last handshake, or
@@ -1807,6 +1825,7 @@ impl NetStream {
       inner_in : unsafe { 0 as *mut i8 },
       inner_out : unsafe { 0 as *mut i8 },
       deadline : Instant::never(),
+      parks : false,
       alpn_h2 : false,
       status_note : Vec<u8>::new(),
       trace : TlsTrace::none(),
@@ -1873,6 +1892,12 @@ impl NetStream {
   /// Make each wait of the stream from now on give up at `at`.
   pub fn set_deadline(self : &mut NetStream, at : Instant) -> void {
     self.deadline = at;
+  }
+
+  /// With `parks`, each wait for input from now on parks the task: the tasks run on the shared
+  /// runtime.
+  pub fn set_parks(self : &mut NetStream, parks : bool) -> void {
+    self.parks = parks;
   }
 
   /// Whether input waits on the connection: bytes, its end or an error. As libcurl's check of
@@ -2070,13 +2095,13 @@ impl NetStream {
       }
       self.note_connect_error(part, r, e);
       if e == SSL_ERROR_WANT_READ {
-        if !wait_for(fd, POLLIN, self.deadline) {
+        if !wait_for(fd, POLLIN, self.deadline, self.parks) {
           return Result<i32, TlsError>::Err(timed_out());
         }
         continue;
       }
       if e == SSL_ERROR_WANT_WRITE {
-        if !wait_for(fd, POLLOUT, self.deadline) {
+        if !wait_for(fd, POLLOUT, self.deadline, self.parks) {
           return Result<i32, TlsError>::Err(timed_out());
         }
         continue;
@@ -2341,7 +2366,7 @@ impl NetStream {
       // The read waits here, as TLS does: the wait of the runtime for the socket goes through a
       // thread of its own, with two switches of thread more, which each request of a run pays.
       let fd = socket_fd(&self.sock);
-      if fd >= 0 && !wait_for(fd, POLLIN, self.deadline) {
+      if fd >= 0 && !wait_for(fd, POLLIN, self.deadline, self.parks) {
         return Result<u64, TlsError>::Err(timed_out());
       }
       match read_by(&mut self.sock, buffer, self.deadline) {
@@ -2362,13 +2387,13 @@ impl NetStream {
       }
       let e = unsafe { SSL_get_error(self.ssl, r) };
       if e == SSL_ERROR_WANT_READ {
-        if !wait_for(fd, POLLIN, self.deadline) {
+        if !wait_for(fd, POLLIN, self.deadline, self.parks) {
           return Result<u64, TlsError>::Err(timed_out());
         }
         continue;
       }
       if e == SSL_ERROR_WANT_WRITE {
-        if !wait_for(fd, POLLOUT, self.deadline) {
+        if !wait_for(fd, POLLOUT, self.deadline, self.parks) {
           return Result<u64, TlsError>::Err(timed_out());
         }
         continue;
@@ -2413,13 +2438,13 @@ impl NetStream {
       }
       let e = unsafe { SSL_get_error(self.ssl, r) };
       if e == SSL_ERROR_WANT_READ {
-        if !wait_for(fd, POLLIN, self.deadline) {
+        if !wait_for(fd, POLLIN, self.deadline, self.parks) {
           return Result<u64, TlsError>::Err(timed_out());
         }
         continue;
       }
       if e == SSL_ERROR_WANT_WRITE {
-        if !wait_for(fd, POLLOUT, self.deadline) {
+        if !wait_for(fd, POLLOUT, self.deadline, self.parks) {
           return Result<u64, TlsError>::Err(timed_out());
         }
         continue;
@@ -3580,7 +3605,7 @@ impl NetStream {
         if timer < wake {
           wake = timer;
         }
-        if !wait_for(u.fd(), POLLIN, wake) && (past_deadline(until) || cancelled()) {
+        if !wait_for(u.fd(), POLLIN, wake, false) && (past_deadline(until) || cancelled()) {
           return Result<bool, TlsError>::Err(timed_out());
         }
       },

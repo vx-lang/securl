@@ -1797,6 +1797,12 @@ impl Conn {
     }
   }
 
+  /// With `parks`, each wait for input from now on parks the task: the tasks run on the shared
+  /// runtime.
+  pub fn set_parks(self : &mut Conn, parks : bool) -> void {
+    self.stream.set_parks(parks);
+  }
+
   /// Make each wait of the connection from now on give up at `at`.
   pub fn set_deadline(self : &mut Conn, at : Instant) -> void {
     self.deadline = at;

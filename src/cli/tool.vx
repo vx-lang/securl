@@ -19,6 +19,7 @@ import std::sync::arc;
 import std::sync::channel;
 import std::sync::mutex;
 import std::sync::wait;
+import std::task_runtime;
 import std::time;
 import std::vec;
 import sys::console;
@@ -198,6 +199,7 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
   // that load the same algorithms at once each do all the work, and wait on each other.
   let gate = Mutex<i32>::new(0);
   let mut code = 0;
+  let parks = choose_runtime(&root.env, &command_line);
   tasks {
     if names_https(&command_line) {
       let files = &root.files;
@@ -207,9 +209,44 @@ pub fn tool_main(root : Root, command_line : Vec<String>) -> i32 {
       };
     }
     code = read_and_run(&root.network, &root.files, &root.env, &mut stdin, &mut console,
-      &command_line, &gate);
+      &command_line, &gate, parks);
   };
   return code;
+}
+
+// The worker threads of the shared runtime of `-Z`.
+const PARALLEL_WORKERS : i64 = 4i64;
+
+/// Choose how the tasks run, and give whether they run on the shared runtime. `-Z` runs its
+/// transfers as tasks on PARALLEL_WORKERS threads, in the place of a thread for each, as curl
+/// runs them all in one loop. The first `tasks` block fixes the runtime, so the command line
+/// decides before it. VX_TASK_RUNTIME and VX_TASK_WORKERS still win.
+fn choose_runtime(env : &Environment, command_line : &Vec<String>) -> bool {
+  let chosen = env_var(env, "VX_TASK_RUNTIME");
+  if chosen.len() > 0 {
+    return eq_lit(&chosen, "shared");
+  }
+  return asks_parallel(command_line) && use_shared_runtime(PARALLEL_WORKERS).is_ok();
+}
+
+/// Whether the command line has `--parallel`, or `Z` in a word of short options. A config file
+/// can ask for it too, and a `Z` can be the argument of an option: the guess only chooses how
+/// the tasks run.
+fn asks_parallel(command_line : &Vec<String>) -> bool {
+  for word in command_line.iter() {
+    let w = word.to_bytes();
+    if eq_lit(&w, "--parallel") {
+      return true;
+    }
+    if w.len() >= 2 && w.get(0) == 45u8 && w.get(1) != 45u8 {
+      for b in w.iter() {
+        if *b == 90u8 {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /// Whether a word of the command line starts with `https://`, in any case.
@@ -249,9 +286,9 @@ fn preload_tls(files : &Files, gate : &Mutex<i32>) -> void {
 }
 
 /// Read the command line, and run its transfers. The contexts of TLS wait at `gate` for the
-/// preload of `tool_main`.
+/// preload of `tool_main`. With `parks`, the tasks run on the shared runtime (`choose_runtime`).
 fn read_and_run(network : &Network, files : &Files, env : &Environment, stdin : &mut Stdin,
-console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>) -> i32 {
+console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>, parks : bool) -> i32 {
   let args = words_of(command_line);
   let columns = columns_of(env);
   let mut parser = new_arg_parser();
@@ -282,6 +319,7 @@ console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>) -> i32 
     cfg.vte_links = links;
     group_index = group_index + 1;
     cfg.last_group = group_index == group_count;
+    cfg.parks_waits = parks;
     if cfg.has_time_cond_file {
       time_of_file(console, files, cfg);
     }

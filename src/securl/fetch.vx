@@ -999,6 +999,7 @@ fn doh_connect(network : &Network, cfg : &Config, setup : &DohSetup, deadline : 
   };
   let mut conn = race_quietly(network, &candidates, &names, &options, cfg.happy_eyeballs_ms,
     deadline)?;
+  conn.set_parks(cfg.parks_waits);
   let _t = conn.start_tls(&setup.tls, &u.host, u.ipv6 || parse_ipv4(&u.host).is_some(),
     OFFER_H2_HTTP1, &TlsTrace::none(), &Vec<u8>::with_capacity(0), false)?;
   return Result<Conn, Failure>::Ok(conn);
@@ -3473,6 +3474,7 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
   info.time_namelookup = info.time_namelookup + request_us(info);
   let mut c = open_peer(network, cfg, u, proxy, address, tunnel, deadline, info, console,
     looked_up)?;
+  c.set_parks(cfg.parks_waits);
   info.time_connect = info.time_connect + request_us(info);
   info.num_connects = info.num_connects + 1;
   // `--preproxy`: the SOCKS proxy connects to the HTTP proxy.
@@ -4254,8 +4256,9 @@ fn tcp_to_origin(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url
 proxy : &Proxy, candidates : &Vec<Vec<u8>>, names : &ConnNames, options : &SocketOptions,
 first_origin : bool, deadline : Instant, info : &mut TransferInfo, console : &mut Console,
 looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
-  let c = race_connect(network, cfg, candidates, names, options, deadline, info, console,
+  let mut c = race_connect(network, cfg, candidates, names, options, deadline, info, console,
     looked_up)?;
+  c.set_parks(cfg.parks_waits);
   info.time_connect = info.time_connect + request_us(info);
   info.num_connects = info.num_connects + 1;
   return origin_tls(c, tls, cfg, u, proxy, true, false, first_origin, alpn_offer(cfg, proxy),

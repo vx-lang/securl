@@ -350,6 +350,9 @@ struct Config {
   vte_links : bool,
   // The last group of the command line: no later transfer uses its connections.
   last_group : bool,
+  // The tasks run on the shared runtime: a wait for input parks its task, where a poll would
+  // hold the worker thread.
+  parks_waits : bool,
   // `--parallel`: the transfers run at the same time, at most `parallel_max` of them, and with
   // `parallel_host` at most that many to one host. `parallel_immediate`: each opens its
   // connection at once, rather than wait for one that another opens and that it may share.
@@ -612,6 +615,7 @@ pub fn default_config() -> Config {
     styled_output : true,
     vte_links : true,
     last_group : false,
+    parks_waits : false,
     parallel : false,
     parallel_max : 50,
     parallel_host : 0,
