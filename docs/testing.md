@@ -40,24 +40,26 @@ of 5 runs of each. Use a release build of curl (a CMake build with no `CMAKE_BUI
 `-O`) and a machine with nothing else running.
 
 Two runs against curl 8.23 built with `-O3`, both with OpenSSL 3.5.9, on 16 cores of x86-64:
-0.7.0 (8fd4008, 2026-12-06), and accaae4 with Vx 1f204a5 (2026-12-11). Times are the median
+0.7.0 (8fd4008, 2026-12-06), and e815d56 with Vx 1079a6d (2026-12-12). Times are the median
 wall time:
 
 | Case | 0.7.0 | now | curl | now / curl |
 |---|---|---|---|---|
 | 1 request, HTTP | 8.0 ms | 1.7 ms | 2.5 ms | 0.7 |
-| 1 request, HTTPS | 5.9 ms | 4.5 ms | 4.1 ms | 1.1 |
+| 1 request, HTTPS | 5.9 ms | 4.3 ms | 4.2 ms | 1.0 |
 | 100 MB, HTTP/1.1 | 499 ms | 54 ms | 53 ms | 1.0 |
-| 100 MB, HTTP/2 | 974 ms | 59 ms | 55 ms | 1.1 |
-| 100 MB, HTTP/3 | 884 ms | 248 ms | 194 ms | 1.3 |
-| 100 MB of text, gzip | 3013 ms | 208 ms | 257 ms | 0.8 |
-| 100 MB of text, brotli | 3616 ms | 178 ms | 155 ms | 1.1 |
-| 100 MB of text, zstd | 2373 ms | 116 ms | 93 ms | 1.2 |
+| 100 MB, HTTP/2 | 974 ms | 59 ms | 56 ms | 1.1 |
+| 100 MB, HTTP/3 | 884 ms | 247 ms | 194 ms | 1.3 |
+| 100 MB of text, gzip | 3013 ms | 208 ms | 256 ms | 0.8 |
+| 100 MB of text, brotli | 3616 ms | 174 ms | 152 ms | 1.1 |
+| 100 MB of text, zstd | 2373 ms | 115 ms | 92 ms | 1.3 |
 | 1000 requests, HTTP/1.1 | 140 ms | 52 ms | 59 ms | 0.9 |
 | 1000 requests, HTTP/2 | 21003 ms | 56 ms | 65 ms | 0.9 |
-| 1000 requests, HTTP/3 | 198 ms | 73 ms | 75 ms | 1.0 |
-| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 27 ms | 41 ms | 0.7 |
-| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 13 ms | 19 ms | 0.7 |
+| 1000 requests, HTTP/3 | 198 ms | 74 ms | 75 ms | 1.0 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 26 ms | 41 ms | 0.6 |
+| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 20 ms | 19 ms | 1.1 |
+
+With 50 at a time, securl takes 2 to 3 times curl's CPU: 79 and 59 ms (curl: 40 and 19).
 
 An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 15 MB of memory, as
 curl's (#36).
