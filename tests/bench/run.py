@@ -12,6 +12,8 @@ reference curl should be a release build: a build with no CMAKE_BUILD_TYPE has n
 It needs nginx with HTTP/3 (1.25 or newer) and DAV, and gzip, zstd and brotli to make the
 compressed files. SECURL, CURL, NGINX, BROTLI and RUNS name the programs and the number of
 runs. CASES=text runs only the cases whose name has that text, such as CASES=upload.
+
+With --once, it runs each case once with securl alone, for the profile of `make profile`.
 """
 import os
 import random
@@ -197,6 +199,8 @@ def main():
         ("1000 requests, HTTP/1.1", ca + ["--http1.1", small, "--out-null"]),
         ("1000 requests, HTTP/2", ca + ["--http2", small, "--out-null"]),
         ("1000 requests, HTTP/3", ca + ["--http3-only", small, "--out-null"]),
+        ("1000 requests, 50 at a time, HTTP with no TLS",
+         ["-Z", "--parallel-max", "50", "%s/1k?[1-1000]" % http, "--out-null"]),
         ("1000 requests, 50 at a time, HTTP/1.1",
          ca + ["--http1.1", "-Z", "--parallel-max", "50", small, "--out-null"]),
         ("1000 requests, 50 at a time, HTTP/2",
@@ -204,6 +208,15 @@ def main():
     ]
     only = os.environ.get("CASES", "")
     cases = [c for c in cases if only.lower() in c[0].lower()]
+    if "--once" in sys.argv[1:]:
+        start_nginx(plain, tls)
+        try:
+            for name, args in cases:
+                if not run_once(securl, args):
+                    sys.exit("%s failed" % name)
+        finally:
+            stop_nginx()
+        return
     curl_h3 = has_http3(curl)
     print("securl: %s" % subprocess.run([securl, "-V"], capture_output=True,
                                        text=True).stdout.splitlines()[0])

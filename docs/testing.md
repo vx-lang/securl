@@ -39,27 +39,33 @@ time. `CASES=upload` runs the cases whose name has that text. It gives the media
 of 5 runs of each. Use a release build of curl (a CMake build with no `CMAKE_BUILD_TYPE` has no
 `-O`) and a machine with nothing else running.
 
+`make` optimizes with the profile in `pgo/securl.profdata`. `make profile` makes it again: a
+build that counts runs each case of the bench once. Make it again when vxc warns that many
+functions changed after it; `make PROFILE=` builds without one.
+
 Two runs against curl 8.23 built with `-O3`, both with OpenSSL 3.5.9, on 16 cores of x86-64:
-0.7.0 (8fd4008, 2026-12-06), and e815d56 with Vx 1079a6d (2026-12-12). Times are the median
-wall time:
+0.7.0 (8fd4008, 2026-12-06), and 9f306d8 with Vx 41cb269 and its profile (2026-12-13). Times are
+the median wall time:
 
 | Case | 0.7.0 | now | curl | now / curl |
 |---|---|---|---|---|
-| 1 request, HTTP | 8.0 ms | 1.7 ms | 2.5 ms | 0.7 |
-| 1 request, HTTPS | 5.9 ms | 4.3 ms | 4.2 ms | 1.0 |
-| 100 MB, HTTP/1.1 | 499 ms | 54 ms | 53 ms | 1.0 |
-| 100 MB, HTTP/2 | 974 ms | 59 ms | 56 ms | 1.1 |
-| 100 MB, HTTP/3 | 884 ms | 247 ms | 194 ms | 1.3 |
-| 100 MB of text, gzip | 3013 ms | 208 ms | 256 ms | 0.8 |
-| 100 MB of text, brotli | 3616 ms | 174 ms | 152 ms | 1.1 |
-| 100 MB of text, zstd | 2373 ms | 115 ms | 92 ms | 1.3 |
-| 1000 requests, HTTP/1.1 | 140 ms | 52 ms | 59 ms | 0.9 |
-| 1000 requests, HTTP/2 | 21003 ms | 56 ms | 65 ms | 0.9 |
-| 1000 requests, HTTP/3 | 198 ms | 74 ms | 75 ms | 1.0 |
-| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 26 ms | 41 ms | 0.6 |
-| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 20 ms | 19 ms | 1.1 |
+| 1 request, HTTP | 8.0 ms | 1.5 ms | 2.4 ms | 0.6 |
+| 1 request, HTTPS | 5.9 ms | 4.6 ms | 4.5 ms | 1.0 |
+| 100 MB, HTTP/1.1 | 499 ms | 65 ms | 62 ms | 1.0 |
+| 100 MB, HTTP/2 | 974 ms | 68 ms | 68 ms | 1.0 |
+| 100 MB, HTTP/3 | 884 ms | 263 ms | 197 ms | 1.3 |
+| 100 MB of text, gzip | 3013 ms | 209 ms | 261 ms | 0.8 |
+| 100 MB of text, brotli | 3616 ms | 190 ms | 159 ms | 1.2 |
+| 100 MB of text, zstd | 2373 ms | 124 ms | 95 ms | 1.3 |
+| 1000 requests, HTTP/1.1 | 140 ms | 50 ms | 61 ms | 0.8 |
+| 1000 requests, HTTP/2 | 21003 ms | 53 ms | 66 ms | 0.8 |
+| 1000 requests, HTTP/3 | 198 ms | 58 ms | 78 ms | 0.7 |
+| 1000 requests, 50 at a time, HTTP with no TLS | -- | 8.2 ms | 18 ms | 0.5 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 25 ms | 42 ms | 0.6 |
+| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 12 ms | 20 ms | 0.6 |
 
-With 50 at a time, securl takes 2 to 3 times curl's CPU: 79 and 59 ms (curl: 40 and 19).
+With 50 at a time, securl takes 1.6 to 1.7 times curl's CPU: 28, 68 and 34 ms over plain
+HTTP, HTTP/1.1 and HTTP/2 (curl: 18, 42 and 20).
 
 An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 15 MB of memory, as
 curl's (#36).

@@ -11,8 +11,9 @@
 #   make test-h3    the HTTP/3 tests against a local server (needs python3 and aioquic)
 #   make fuzz       run the libFuzzer targets of tests/fuzz (needs clang with libFuzzer)
 #   make bench      time securl against curl (CURL=a release build of curl; needs nginx)
+#   make profile    a new pgo/securl.profdata from the cases of `make bench` (needs nginx)
 #
-# securl builds with Vx at commit 1079a6d, which tools/build-vx.sh builds (README.md). The
+# securl builds with Vx at commit 41cb269, which tools/build-vx.sh builds (README.md). The
 # defaults below find a Vx that Vx's installer put in ~/.vx. Put the settings of your machine in
 # config.mk, which git ignores. For example:
 #
@@ -31,6 +32,12 @@ VX_LIBDIR ?= $(HOME)/.vx/current/lib
 LLVM_BIN  ?= /usr/lib/llvm-22/bin
 CURL_SRC  ?= $(HOME)/curl-src
 JOBS      ?= 4
+# The profile of securl at work, which tells LLVM the hot paths (`make profile`). A profile of
+# older code still works: vxc names the functions that changed since, which get no counts.
+# PROFILE= builds with no profile.
+PROFILE   ?= pgo/securl.profdata
+# The runtime of LLVM that writes the profile, for `make profile`.
+PROFILE_RT ?= $(LLVM_BIN)/../lib/clang/22/lib/linux/libclang_rt.profile-x86_64.a
 
 # TLS comes from OpenSSL. By default the Makefile builds the OpenSSL of the submodule
 # third_party/openssl as static libraries. Set SYSTEM_OPENSSL = 1 in config.mk to link the
@@ -57,12 +64,26 @@ LIBS = -L $(VX_LIBDIR) -lvx_std_core -Wl,-rpath,$(VX_LIBDIR)
 
 all: build/securl
 
-build/securl: $(SRCS) $(TLS_DEPS)
+build/securl: $(SRCS) $(TLS_DEPS) $(PROFILE)
 	@mkdir -p build
 	tools/check-no-pointers.sh
 	tools/check-secrets.sh
-	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(VXFLAGS) $(PKGS) -c src/main.vx -o build/securl.o
+	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(VXFLAGS) $(if $(PROFILE),--profile-use=$(PROFILE)) \
+	  $(PKGS) -c src/main.vx -o build/securl.o
 	cc build/securl.o $(TLS_LIBS) $(LIBS) -o $@
+
+# A build that counts where it goes runs each case of the bench once, and llvm-profdata merges
+# the counts into pgo/securl.profdata.
+profile: $(SRCS) $(TLS_DEPS)
+	@mkdir -p build/pgo
+	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(VXFLAGS) --profile-generate $(PKGS) -c src/main.vx \
+	  -o build/pgo/securl.o
+	cc build/pgo/securl.o $(TLS_LIBS) $(LIBS) -Wl,-u,__llvm_profile_runtime $(PROFILE_RT) \
+	  -o build/pgo/securl
+	rm -f build/pgo/*.profraw
+	SECURL=build/pgo/securl LLVM_PROFILE_FILE=$(CURDIR)/build/pgo/securl-%m.profraw \
+	  python3 -I tests/bench/run.py --once
+	$(LLVM_BIN)/llvm-profdata merge -o pgo/securl.profdata build/pgo/*.profraw
 
 # The trusted code of the program, the check that the code with no trusted code makes no raw
 # pointer (tools/check-no-pointers.sh), and the check that only auth.vx sends a password
@@ -132,9 +153,9 @@ openssl-dev: $(OPENSSL_STAMP)
 
 # `clean` keeps the OpenSSL build, which takes minutes. `distclean` removes it too.
 clean:
-	rm -rf build/securl build/securl.o build/unit
+	rm -rf build/securl build/securl.o build/unit build/pgo
 
 distclean:
 	rm -rf build
 
-.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz bench clean distclean openssl openssl-dev
+.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz bench profile clean distclean openssl openssl-dev

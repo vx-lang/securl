@@ -15,13 +15,13 @@ Vx.
 
 ## Build
 
-securl needs Vx 1079a6d, newer than the v0.0.7 release. Until a release has it, build Vx with
+securl needs Vx 41cb269, newer than the v0.0.7 release. Until a release has it, build Vx with
 `tools/build-vx.sh`. That needs Rust, patchelf, and LLVM 22 with MLIR from apt.llvm.org.
 
 ```sh
 git clone --recurse-submodules --shallow-submodules https://github.com/vx-lang/securl
 cd securl
-tools/build-vx.sh 1079a6d6e7353238370b86073356cd1703cdcfec ~/vx
+tools/build-vx.sh 41cb269fb2b1f896f3c7e816b144961350281538 ~/vx
 printf 'VXC = %s\nVX_LIBDIR = %s\n' ~/vx/bin/vxc ~/vx/lib > config.mk
 make
 build/securl https://example.com/

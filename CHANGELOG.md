@@ -82,6 +82,13 @@
   time, the stacks did not fit in the cache of a core. 1000 requests, 50 at a time: 36 ms of
   CPU in the place of 43 over plain HTTP, 72 in the place of 81 over HTTPS and 48 in the place
   of 52 over HTTP/2 (curl: 18, 42, 20).
+- **Vx 41cb269 and a profile:** each worker of Vx's shared runtime has a queue of its own (Vx
+  #5101), so a task that waited goes on where it was, and vxc optimizes with a profile of the
+  program at work (Vx #4429). `make` builds with `pgo/securl.profdata`, which `make profile`
+  makes again from the cases of `make bench`. 1000 requests, 50 at a time: 28 ms of CPU in the
+  place of 36 over plain HTTP, 66 in the place of 72 over HTTPS and 34 in the place of 48 over
+  HTTP/2 (curl: 18, 42, 19). The profile also takes 8% off 1000 requests in a row and 4% off
+  brotli, but zstd takes 4% longer: its loop keeps a call that the profile sees as rare.
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).
