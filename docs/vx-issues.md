@@ -44,6 +44,7 @@ Open:
 - [#4914](https://github.com/vx-lang/Vx/issues/4914): each wait of a `std::net::TcpStream` goes through the vx-io thread, two switches of thread, so a read polls the socket itself first. A connect to localhost still takes 0.35 ms, where curl takes 0.08.
 - [#4954](https://github.com/vx-lang/Vx/issues/4954): a wake wakes every thread of its wait bucket, and channels that tasks make in their own threads share one bucket, so `run_jobs` of `src/cli/tool.vx` makes the mailboxes of all the workers.
 - [#5056](https://github.com/vx-lang/Vx/issues/5056): a thread of the threads runtime whose task ended spins for up to 1 ms. Since #5057 it spins only when a CPU is free, but it still spins at the end of a run.
+- [#5151](https://github.com/vx-lang/Vx/issues/5151): what vxc inlines under `--profile-use`. LLVM leaves a call in a branch that the profile sees as rare, so the loop of zstd's sequences keeps fewer values in registers, and zstd takes 4% longer with the profile.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
