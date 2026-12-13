@@ -44,28 +44,28 @@ build that counts runs each case of the bench once. Make it again when vxc warns
 functions changed after it; `make PROFILE=` builds without one.
 
 Two runs against curl 8.23 built with `-O3`, both with OpenSSL 3.5.9, on 16 cores of x86-64:
-0.7.0 (8fd4008, 2026-12-06), and 9f306d8 with Vx 41cb269 and its profile (2026-12-13). Times are
+0.7.0 (8fd4008, 2026-12-06), and 228cf5e with Vx 0f2d71c and its profile (2026-12-13). Times are
 the median wall time:
 
 | Case | 0.7.0 | now | curl | now / curl |
 |---|---|---|---|---|
-| 1 request, HTTP | 8.0 ms | 1.5 ms | 2.4 ms | 0.6 |
-| 1 request, HTTPS | 5.9 ms | 4.6 ms | 4.5 ms | 1.0 |
-| 100 MB, HTTP/1.1 | 499 ms | 65 ms | 62 ms | 1.0 |
-| 100 MB, HTTP/2 | 974 ms | 68 ms | 68 ms | 1.0 |
-| 100 MB, HTTP/3 | 884 ms | 263 ms | 197 ms | 1.3 |
-| 100 MB of text, gzip | 3013 ms | 209 ms | 261 ms | 0.8 |
-| 100 MB of text, brotli | 3616 ms | 190 ms | 159 ms | 1.2 |
-| 100 MB of text, zstd | 2373 ms | 124 ms | 95 ms | 1.3 |
-| 1000 requests, HTTP/1.1 | 140 ms | 50 ms | 61 ms | 0.8 |
-| 1000 requests, HTTP/2 | 21003 ms | 53 ms | 66 ms | 0.8 |
-| 1000 requests, HTTP/3 | 198 ms | 58 ms | 78 ms | 0.7 |
-| 1000 requests, 50 at a time, HTTP with no TLS | -- | 8.2 ms | 18 ms | 0.5 |
-| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 25 ms | 42 ms | 0.6 |
-| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 12 ms | 20 ms | 0.6 |
+| 1 request, HTTP | 8.0 ms | 1.4 ms | 2.4 ms | 0.6 |
+| 1 request, HTTPS | 5.9 ms | 4.5 ms | 4.4 ms | 1.0 |
+| 100 MB, HTTP/1.1 | 499 ms | 60 ms | 58 ms | 1.1 |
+| 100 MB, HTTP/2 | 974 ms | 66 ms | 63 ms | 1.0 |
+| 100 MB, HTTP/3 | 884 ms | 258 ms | 196 ms | 1.3 |
+| 100 MB of text, gzip | 3013 ms | 215 ms | 261 ms | 0.8 |
+| 100 MB of text, brotli | 3616 ms | 201 ms | 169 ms | 1.2 |
+| 100 MB of text, zstd | 2373 ms | 125 ms | 95 ms | 1.3 |
+| 1000 requests, HTTP/1.1 | 140 ms | 49 ms | 62 ms | 0.8 |
+| 1000 requests, HTTP/2 | 21003 ms | 53 ms | 67 ms | 0.8 |
+| 1000 requests, HTTP/3 | 198 ms | 57 ms | 78 ms | 0.7 |
+| 1000 requests, 50 at a time, HTTP with no TLS | -- | 8.3 ms | 18 ms | 0.5 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 28 ms | 43 ms | 0.6 |
+| 1000 requests, 50 at a time, HTTP/2 | 422 ms | 13 ms | 20 ms | 0.6 |
 
-With 50 at a time, securl takes 1.6 to 1.7 times curl's CPU: 28, 68 and 34 ms over plain
-HTTP, HTTP/1.1 and HTTP/2 (curl: 18, 42 and 20).
+With 50 at a time, securl takes 1.6 to 1.7 times curl's CPU: 28, 66 and 34 ms over plain
+HTTP, HTTP/1.1 and HTTP/2, the median of 11 runs (curl: 18, 42 and 20).
 
 An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 15 MB of memory, as
 curl's (#36).

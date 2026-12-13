@@ -29,11 +29,11 @@ Fixed in Vx:
 - [#4826](https://github.com/vx-lang/Vx/issues/4826): `lib/libvx_solver.so` of a Linux toolchain named the `libvx_std_core.so` of the build folder by its full path, so vxc on another machine failed with E8006.
 - [#5101](https://github.com/vx-lang/Vx/issues/5101): the shared runtime had one queue of tasks, so a task that waited went on on another worker 3 times in 4, and `-Z` took 9 to 28% more CPU.
 - [#4429](https://github.com/vx-lang/Vx/issues/4429): vxc had no profile-guided optimization. `make` now builds with `pgo/securl.profdata`.
+- [#3842](https://github.com/vx-lang/Vx/issues/3842): a `panic` was about 9 calls in its caller, so LLVM did not inline small functions of `std` such as `vec_bytes`. Since #5019, `-Z` takes 6 to 7% less CPU without the profile, and as much as before with it: the profile had them inlined already.
 
 Open:
 
 - [#532](https://github.com/vx-lang/Vx/issues/532): string literals have no type of their own, so `tools/check-no-pointers.sh` keeps raw pointers out of the safe code.
-- [#3842](https://github.com/vx-lang/Vx/issues/3842): a `panic` is about 9 calls in its caller, so LLVM does not inline small functions of `std` such as `vec_bytes`. #5019 fixes it: `-Z` on one worker then takes 6 to 12% less CPU.
 - [#4119](https://github.com/vx-lang/Vx/issues/4119): a command-line word must be UTF-8.
 - [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed in Vx 1f204a5: a channel end moved into a task in a loop could be the end of a later pass.
 - [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so the tasks of `-Z` take only references: each worker makes its own mailbox, the task of the shared connections takes its receiver from a `Mutex`, and `make task-blocks` checks each block.
@@ -44,7 +44,7 @@ Open:
 - [#4914](https://github.com/vx-lang/Vx/issues/4914): each wait of a `std::net::TcpStream` goes through the vx-io thread, two switches of thread, so a read polls the socket itself first. A connect to localhost still takes 0.35 ms, where curl takes 0.08.
 - [#4954](https://github.com/vx-lang/Vx/issues/4954): a wake wakes every thread of its wait bucket, and channels that tasks make in their own threads share one bucket, so `run_jobs` of `src/cli/tool.vx` makes the mailboxes of all the workers.
 - [#5056](https://github.com/vx-lang/Vx/issues/5056): a thread of the threads runtime whose task ended spins for up to 1 ms. Since #5057 it spins only when a CPU is free, but it still spins at the end of a run.
-- [#5151](https://github.com/vx-lang/Vx/issues/5151): what vxc inlines under `--profile-use`. LLVM leaves a call in a branch that the profile sees as rare, so the loop of zstd's sequences keeps fewer values in registers, and zstd takes 4% longer with the profile.
+- [#5151](https://github.com/vx-lang/Vx/issues/5151): what vxc inlines in the loop of zstd's sequences. On Vx 41cb269, zstd took 118 ms without the profile and 124 with it, where LLVM left a call in a branch that the profile sees as rare. Since #5019 that call is inlined, but zstd takes 128 ms without the profile and 125 with it.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.

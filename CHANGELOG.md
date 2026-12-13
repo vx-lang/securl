@@ -89,6 +89,10 @@
   place of 36 over plain HTTP, 66 in the place of 72 over HTTPS and 34 in the place of 48 over
   HTTP/2 (curl: 18, 42, 19). The profile also takes 8% off 1000 requests in a row and 4% off
   brotli, but zstd takes 4% longer: its loop keeps a call that the profile sees as rare.
+- **Vx 0f2d71c:** a `panic` is one call in its caller (Vx #3842), so LLVM inlines the small
+  functions of `std` that check a range. With the profile, `-Z` takes as much CPU as before,
+  since the profile had them inlined already; without it, 6 to 7% less. 1 request over HTTP
+  takes 1.5 ms of CPU in the place of 1.8, but gzip takes 3% longer (215 ms; curl: 259).
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).

@@ -13,7 +13,7 @@
 #   make bench      time securl against curl (CURL=a release build of curl; needs nginx)
 #   make profile    a new pgo/securl.profdata from the cases of `make bench` (needs nginx)
 #
-# securl builds with Vx at commit 41cb269, which tools/build-vx.sh builds (README.md). The
+# securl builds with Vx at commit 0f2d71c, which tools/build-vx.sh builds (README.md). The
 # defaults below find a Vx that Vx's installer put in ~/.vx. Put the settings of your machine in
 # config.mk, which git ignores. For example:
 #
