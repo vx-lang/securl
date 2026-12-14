@@ -4,6 +4,10 @@ The curl command-line tool, rewritten in [Vx](https://github.com/vx-lang/Vx), fo
 HTTP/2, HTTP/3 and HTTPS. TLS and QUIC come from OpenSSL, a git submodule. Everything else is
 Vx.
 
+The documentation is at **[vx-lang.github.io/securl](https://vx-lang.github.io/securl/)**: how to
+use securl, its [threat model](https://vx-lang.github.io/securl/docs/threat-model.html), and its
+design. To report a security flaw, see [SECURITY.md](SECURITY.md).
+
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
