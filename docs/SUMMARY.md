@@ -18,8 +18,8 @@
 
 # Design
 
-- [Why Vx]()
-- [How a transfer runs]()
+- [Why Vx](why-vx.md)
+- [How a transfer runs](transfer.md)
 - [Decisions](decisions.md)
 
 # Development
