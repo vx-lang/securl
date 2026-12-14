@@ -267,10 +267,15 @@ async def proxy_client(reader, writer, need_auth):
             port = int(parts[5])
             close_after = headers.get("x-close-after")
             loop = asyncio.get_running_loop()
+            # The test server listens on 127.0.0.1 alone, and on some hosts, as GitHub's
+            # runners, localhost is ::1 first: take an IPv4 address when the name has one.
+            found = await loop.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+            found.sort(key=lambda info: info[0] != socket.AF_INET)
+            family, address = found[0][0], found[0][4]
             _transport, relay = await loop.create_datagram_endpoint(
                 lambda: Relay(writer, bool(headers.get("x-padding")),
                               int(close_after) if close_after else None),
-                remote_addr=(host, port))
+                remote_addr=address[:2], family=family)
             if headers.get("x-status") == "200":
                 answer = b"HTTP/1.1 200 OK\r\nCapsule-Protocol: ?1\r\n\r\n"
             else:
