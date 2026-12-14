@@ -1,0 +1,791 @@
+.\" Made by tools/gen-options.py from man/options.txt. Do not edit.
+.TH SECURL 1 "2026-12-14" "securl 0.8.0" "User Commands"
+.SH NAME
+securl \- transfer a URL, as curl does, in a memory-safe language
+.SH SYNOPSIS
+.B securl
+[options...] <url>...
+.SH DESCRIPTION
+securl is the curl command-line tool, rewritten in Vx, a memory-safe language. It fetches and sends data over HTTP/1.1, HTTP/2 and HTTP/3, with or without TLS, with curl's options, messages and exit codes. TLS and QUIC come from OpenSSL. It calls itself curl in its messages, so that scripts that read them work unchanged.
+.PP
+Each URL on the command line is one transfer, or several with globs. The body goes to standard output unless \-o or \-O names a file.
+.SH OPTIONS
+.SS Output
+.TP
+\fB\-o\fR, \fB\-\-output\fR \fIfile\fR
+Write the body to \fB<file>\fR in the place of standard output. With globs, \fB#1\fR stands for the text of the first glob, and \fB#<name>\fR for a named one. \fB\-o \-\fR writes to standard output, also binary bytes to a terminal.
+.TP
+\fB\-O\fR, \fB\-\-remote\-name\fR
+Write the body to a file named as the last part of the URL's path.
+.TP
+\fB\-\-remote\-name\-all\fR
+Act as if each URL had \fB\-O\fR.
+.TP
+\fB\-J\fR, \fB\-\-remote\-header\-name\fR
+With \fB\-O\fR, take the file name from the server's \fBContent\-Disposition\fR header, without any directory part. It cannot go with \fB\-C \-\fR.
+.TP
+\fB\-\-output\-dir\fR \fIdir\fR
+Put the files of \fB\-o\fR and \fB\-O\fR in \fB<dir>\fR.
+.TP
+\fB\-\-create\-dirs\fR
+Make the folders of an \fB\-o\fR path that do not exist.
+.TP
+\fB\-R\fR, \fB\-\-remote\-time\fR
+Give the file the time of the server's \fBLast\-Modified\fR header.
+.TP
+\fB\-C\fR, \fB\-\-continue\-at\fR \fIoffset\fR
+Resume a transfer at byte \fB<offset>\fR. \fB\-C \-\fR resumes where the output file ends.
+.TP
+\fB\-\-no\-clobber\fR
+Do not overwrite a file: write to \fBname\-1.ext\fR, \fBname\-2.ext\fR and so on in its place. \fB\-\-clobber\fR turns it back off.
+.TP
+\fB\-\-skip\-existing\fR
+Skip the transfer when its output file is already there.
+.TP
+\fB\-\-remove\-on\-error\fR
+Remove the output file when the transfer fails.
+.TP
+\fB\-\-out\-null\fR
+Throw the body away.
+.TP
+\fB\-D\fR, \fB\-\-dump\-header\fR \fIfile\fR
+Write the response headers to \fB<file>\fR; \fB\-\fR is standard output.
+.TP
+\fB\-i\fR, \fB\-\-show\-headers\fR, \fB\-\-include\fR
+Put the response headers before the body in the output.
+.TP
+\fB\-N\fR, \fB\-\-no\-buffer\fR
+Accepted, for curl's sake. It changes nothing in securl.
+.SS Requests
+.TP
+\fB\-\-url\fR \fIurl\fR
+The URL to fetch, as one with no option before it. \fB\-\-url @file\fR reads one URL from each line of the file.
+.TP
+\fB\-X\fR, \fB\-\-request\fR \fImethod\fR
+Send \fB<method>\fR in the place of GET, POST or PUT. A redirect keeps it with \fB\-L\fR.
+.TP
+\fB\-H\fR, \fB\-\-header\fR \fIheader\fR
+Add \fBName: value\fR to the request. \fBName:\fR removes a header that securl would send, and \fBName;\fR sends one with no value. \fB\-H @file\fR reads one header from each line.
+.TP
+\fB\-A\fR, \fB\-\-user\-agent\fR \fIname\fR
+Send \fBUser\-Agent: <name>\fR.
+.TP
+\fB\-e\fR, \fB\-\-referer\fR \fIurl\fR
+Send \fBReferer: <url>\fR. With \fB;auto\fR at the end, also set it on each redirect.
+.TP
+\fB\-G\fR, \fB\-\-get\fR
+Put the data of \fB\-d\fR in the URL's query, and send a GET.
+.TP
+\fB\-\-url\-query\fR \fIdata\fR
+Add \fB<data>\fR to the URL's query, encoded as with \fB\-\-data\-urlencode\fR.
+.TP
+\fB\-I\fR, \fB\-\-head\fR
+Send a HEAD request, and show the headers of the response.
+.TP
+\fB\-r\fR, \fB\-\-range\fR \fIrange\fR
+Ask for only the bytes in \fB<range>\fR, such as \fB0\-499\fR or \fB500\-\fR.
+.TP
+\fB\-z\fR, \fB\-\-time\-cond\fR \fItime\fR
+Ask for the body only when it changed after \fB<time>\fR: a date, or the time of a file. \fB\-\fR before it asks for the body only when it did not.
+.TP
+\fB\-\-etag\-save\fR \fIfile\fR
+Save the server's \fBETag\fR to \fB<file>\fR.
+.TP
+\fB\-\-etag\-compare\fR \fIfile\fR
+Send the ETag of \fB<file>\fR in \fBIf\-None\-Match\fR.
+.TP
+\fB\-\-request\-target\fR \fIpath\fR
+Send \fB<path>\fR as the target of the request line, in the place of the URL's path.
+.TP
+\fB\-\-path\-as\-is\fR
+Keep \fB/../\fR and \fB/./\fR in the path, unchanged.
+.TP
+\fB\-\-compressed\fR
+Ask for a compressed body, gzip, deflate, brotli or zstd, and decode it.
+.TP
+\fB\-\-tr\-encoding\fR
+Ask for a compressed transfer encoding, and decode it.
+.TP
+\fB\-\-raw\fR
+Decode no content or transfer encoding: write the body as it came.
+.TP
+\fB\-\-ignore\-content\-length\fR
+Read the body to the end of the connection, whatever \fBContent\-Length\fR says.
+.TP
+\fB\-\-http0.9\fR
+Allow a response with no status line and no headers.
+.TP
+\fB\-\-proto\fR \fIprotocols\fR
+The protocols that securl may use, such as \fB=https\fR. securl has only \fBhttp\fR and \fBhttps\fR.
+.TP
+\fB\-\-proto\-redir\fR \fIprotocols\fR
+The protocols that a redirect may go to.
+.TP
+\fB\-\-proto\-default\fR \fIprotocol\fR
+The protocol of a URL with no scheme, in the place of \fBhttp\fR.
+.SS Request bodies and uploads
+.TP
+\fB\-d\fR, \fB\-\-data\fR \fIdata\fR
+Send \fB<data>\fR in a POST request, as a form (\fBapplication/x\-www\-form\-urlencoded\fR). Several \fB\-d\fR join with \fB&\fR. \fB@file\fR reads the data from a file without its line ends, and \fB@\-\fR from standard input.
+.TP
+\fB\-\-data\-ascii\fR \fIdata\fR
+The same as \fB\-d\fR.
+.TP
+\fB\-\-data\-binary\fR \fIdata\fR
+As \fB\-d\fR, but \fB@file\fR keeps the bytes of the file as they are.
+.TP
+\fB\-\-data\-raw\fR \fIdata\fR
+As \fB\-d\fR, but \fB@\fR has no meaning.
+.TP
+\fB\-\-data\-urlencode\fR \fIdata\fR
+As \fB\-d\fR, but URL-encode the data: \fBcontent\fR, \fB=content\fR, \fBname=content\fR, \fB@file\fR or \fBname@file\fR.
+.TP
+\fB\-\-json\fR \fIdata\fR
+Send \fB<data>\fR as JSON in a POST request, with \fBContent\-Type\fR and \fBAccept\fR of \fBapplication/json\fR. Several \fB\-\-json\fR join, and \fB@file\fR reads a file.
+.TP
+\fB\-F\fR, \fB\-\-form\fR \fIname=content\fR
+Send a multipart form. \fBname=@file\fR sends a file, \fBname=<file\fR the text of a file, and \fB;type=\fR, \fB;filename=\fR, \fB;headers=\fR and \fB;encoder=\fR set the part's fields.
+.TP
+\fB\-\-form\-string\fR \fIname=string\fR
+As \fB\-F\fR, but \fB@\fR, \fB<\fR and \fB;\fR have no meaning.
+.TP
+\fB\-\-form\-escape\fR
+In the names of \fB\-F\fR parts, escape \fB"\fR and \fB\e\fR with a \fB\e\fR, in the place of turning \fB"\fR into \fB%22\fR.
+.TP
+\fB\-T\fR, \fB\-\-upload\-file\fR \fIfile\fR
+Upload \fB<file>\fR with PUT. \fB\-\fR reads standard input, and a URL that ends in \fB/\fR gets the file name added.
+.TP
+\fB\-\-crlf\fR
+Turn each line end of the upload or the POST body into CRLF.
+.TP
+\fB\-\-expect100\-timeout\fR \fIseconds\fR
+How long to wait for \fB100 Continue\fR before a large body goes anyway. The default is 1 second.
+.SS HTTP versions
+.TP
+\fB\-0\fR, \fB\-\-http1.0\fR
+Use HTTP/1.0.
+.TP
+\fB\-\-http1.1\fR
+Use HTTP/1.1, also over TLS.
+.TP
+\fB\-\-http2\fR
+Use HTTP/2 over TLS when the server agrees, and HTTP/1.1 for \fBhttp://\fR. This is the default.
+.TP
+\fB\-\-http2\-prior\-knowledge\fR
+Use HTTP/2 at once over \fBhttp://\fR, with no upgrade.
+.TP
+\fB\-\-http3\fR
+Try HTTP/3 first, over QUIC, and fall back to TCP when it fails.
+.TP
+\fB\-\-http3\-only\fR
+Use HTTP/3 only.
+.TP
+\fB\-\-no\-alpn\fR
+Do not offer ALPN in the TLS handshake, so the connection speaks HTTP/1.1.
+.TP
+\fB\-\-alt\-svc\fR \fIfile\fR
+Read and write the Alt-Svc cache in \fB<file>\fR, so that a server's \fBAlt\-Svc\fR header can move later requests to HTTP/3 or another place.
+.SS Redirects
+.TP
+\fB\-L\fR, \fB\-\-location\fR
+Follow redirects. A 301, 302 or 303 turns a POST into a GET; 307 and 308 keep it.
+.TP
+\fB\-\-follow\fR
+As \fB\-L\fR, but when a redirect turns the request into a GET, the method of \fB\-X\fR goes too.
+.TP
+\fB\-\-max\-redirs\fR \fInum\fR
+Follow at most \fB<num>\fR redirects. The default is 50, and \fB\-1\fR means no limit.
+.TP
+\fB\-\-location\-trusted\fR
+As \fB\-L\fR, and send the credentials and cookies of the command line to the hosts of the redirects too.
+.TP
+\fB\-\-post301\fR
+Keep a POST after a 301.
+.TP
+\fB\-\-post302\fR
+Keep a POST after a 302.
+.TP
+\fB\-\-post303\fR
+Keep a POST after a 303.
+.SS Authentication
+.TP
+\fB\-u\fR, \fB\-\-user\fR \fIuser:password\fR
+Log in to the server with \fB<user>\fR and \fB<password>\fR. With no password, securl sends an empty one: it does not ask for it.
+.TP
+\fB\-\-basic\fR
+Use Basic authentication. This is the default.
+.TP
+\fB\-\-digest\fR
+Use Digest authentication.
+.TP
+\fB\-\-anyauth\fR
+Use the method that the server asks for, Basic or Digest.
+.TP
+\fB\-\-oauth2\-bearer\fR \fItoken\fR
+Send \fBAuthorization: Bearer <token>\fR.
+.TP
+\fB\-\-aws\-sigv4\fR \fIprovider1[:provider2[:region[:service]]]\fR
+Sign the request with AWS Signature Version 4, with the key and secret of \fB\-u\fR.
+.TP
+\fB\-n\fR, \fB\-\-netrc\fR
+Take the user and password from \fB.netrc\fR: the file of \fBNETRC\fR, else \fB~/.netrc\fR.
+.TP
+\fB\-\-netrc\-optional\fR
+As \fB\-n\fR, but a missing file is not an error.
+.TP
+\fB\-\-netrc\-file\fR \fIfile\fR
+As \fB\-n\fR, with \fB<file>\fR.
+.TP
+\fB\-\-disallow\-username\-in\-url\fR
+Refuse a URL that has a user name in it.
+.TP
+\fB\-\-service\-name\fR \fIname\fR
+Accepted, for curl's sake: it is for GSS-API, which securl does not have.
+.SS Cookies and HSTS
+.TP
+\fB\-b\fR, \fB\-\-cookie\fR \fIdata|file\fR
+Send cookies: \fBNAME=VALUE; NAME2=VALUE2\fR, or the cookies of a file, which also turns the cookie engine on.
+.TP
+\fB\-c\fR, \fB\-\-cookie\-jar\fR \fIfile\fR
+Write the cookies to \fB<file>\fR when the run ends; \fB\-\fR is standard output.
+.TP
+\fB\-j\fR, \fB\-\-junk\-session\-cookies\fR
+Drop the session cookies of the \fB\-b\fR file.
+.TP
+\fB\-\-hsts\fR \fIfile\fR
+Read and write the HSTS cache in \fB<file>\fR. securl keeps HSTS for the run also without it.
+.SS TLS
+.TP
+\fB\-k\fR, \fB\-\-insecure\fR
+Do not check the server's certificate or name.
+.TP
+\fB\-\-cacert\fR \fIfile\fR
+Trust the certificate authorities in \fB<file>\fR.
+.TP
+\fB\-\-capath\fR \fIdir\fR
+Trust the certificate authorities in \fB<dir>\fR.
+.TP
+\fB\-E\fR, \fB\-\-cert\fR \fIcertificate[:password]\fR
+Send a client certificate.
+.TP
+\fB\-\-cert\-type\fR \fItype\fR
+The type of \fB\-\-cert\fR: \fBPEM\fR, the default, or \fBDER\fR. securl has no PKCS#12.
+.TP
+\fB\-\-key\fR \fIkey\fR
+The private key of \fB\-\-cert\fR, when it is not in the same file.
+.TP
+\fB\-\-key\-type\fR \fItype\fR
+The type of \fB\-\-key\fR: \fBPEM\fR or \fBDER\fR.
+.TP
+\fB\-\-pass\fR \fIphrase\fR
+The pass phrase of \fB\-\-key\fR.
+.TP
+\fB\-1\fR, \fB\-\-tlsv1\fR
+Use TLS 1.0 or newer.
+.TP
+\fB\-\-tlsv1.0\fR
+Use TLS 1.0 or newer.
+.TP
+\fB\-\-tlsv1.1\fR
+Use TLS 1.1 or newer.
+.TP
+\fB\-\-tlsv1.2\fR
+Use TLS 1.2 or newer. This is the default.
+.TP
+\fB\-\-tlsv1.3\fR
+Use TLS 1.3.
+.TP
+\fB\-\-tls\-max\fR \fIversion\fR
+Use TLS \fB<version>\fR at most, such as \fB1.2\fR.
+.TP
+\fB\-\-ciphers\fR \fIlist\fR
+The TLS 1.2 ciphers to offer, in OpenSSL's syntax.
+.TP
+\fB\-\-tls13\-ciphers\fR \fIlist\fR
+The TLS 1.3 cipher suites to offer.
+.TP
+\fB\-\-curves\fR \fIlist\fR
+The key exchange groups to offer, such as \fBX25519:P\-256\fR.
+.TP
+\fB\-\-sigalgs\fR \fIlist\fR
+The signature algorithms to offer.
+.TP
+\fB\-\-no\-sessionid\fR
+Do not use a TLS session again.
+.TP
+\fB\-\-ssl\-sessions\fR \fIfile\fR
+Not in securl: it fails with exit code 2, as a curl built without it.
+.TP
+\fB\-\-pinnedpubkey\fR \fIhashes\fR
+Fail unless the server's public key is one of \fB<hashes>\fR (\fBsha256//...\fR, separated by \fB;\fR), or the key in a file.
+.TP
+\fB\-\-crlfile\fR \fIfile\fR
+Check the certificates against the CRLs in \fB<file>\fR.
+.TP
+\fB\-\-cert\-status\fR
+Ask for the server's OCSP response, and fail unless it says the certificate is good.
+.SS Proxies
+.TP
+\fB\-x\fR, \fB\-\-proxy\fR \fI[protocol://]host[:port]\fR
+Use a proxy: \fBhttp://\fR, \fBhttps://\fR, \fBsocks4://\fR, \fBsocks4a://\fR, \fBsocks5://\fR or \fBsocks5h://\fR.
+.TP
+\fB\-U\fR, \fB\-\-proxy\-user\fR \fIuser:password\fR
+Log in to the proxy.
+.TP
+\fB\-\-proxy\-basic\fR
+Use Basic authentication with the proxy.
+.TP
+\fB\-\-proxy\-digest\fR
+Use Digest authentication with the proxy.
+.TP
+\fB\-\-proxy\-anyauth\fR
+Use the method that the proxy asks for.
+.TP
+\fB\-p\fR, \fB\-\-proxytunnel\fR
+Go through an HTTP proxy with \fBCONNECT\fR, also for \fBhttp://\fR.
+.TP
+\fB\-\-noproxy\fR \fIhosts\fR
+Go to these hosts without the proxy: names, domains and addresses, separated by commas. \fB*\fR means all.
+.TP
+\fB\-\-proxy\-header\fR \fIheader\fR
+Add a header to the requests to the proxy.
+.TP
+\fB\-\-proxy1.0\fR \fIhost[:port]\fR
+Use an HTTP proxy with HTTP/1.0.
+.TP
+\fB\-\-suppress\-connect\-headers\fR
+Do not show the response to \fBCONNECT\fR with \fB\-i\fR.
+.TP
+\fB\-\-preproxy\fR \fI[protocol://]host[:port]\fR
+Go to the proxy through this SOCKS proxy.
+.TP
+\fB\-\-socks4\fR \fIhost[:port]\fR
+Use this SOCKS4 proxy.
+.TP
+\fB\-\-socks4a\fR \fIhost[:port]\fR
+Use this SOCKS4a proxy.
+.TP
+\fB\-\-socks5\fR \fIhost[:port]\fR
+Use this SOCKS5 proxy, which gets the address.
+.TP
+\fB\-\-socks5\-hostname\fR \fIhost[:port]\fR
+Use this SOCKS5 proxy, which gets the host name.
+.TP
+\fB\-\-socks5\-basic\fR
+Log in to a SOCKS5 proxy with a user name and password only.
+.TP
+\fB\-\-proxy\-service\-name\fR, \fB\-\-socks5\-gssapi\-service\fR \fIname\fR
+Accepted, for curl's sake: it is for GSS-API, which securl does not have.
+.TP
+\fB\-\-haproxy\-protocol\fR
+Send a PROXY protocol v1 line before the request.
+.TP
+\fB\-\-haproxy\-clientip\fR \fIip\fR
+Send \fB<ip>\fR as the client's address in the PROXY line.
+.TP
+\fB\-\-proxy\-insecure\fR
+Do not check the certificate of an HTTPS proxy.
+.TP
+\fB\-\-proxy\-cacert\fR \fIfile\fR
+Trust these certificate authorities for the proxy.
+.TP
+\fB\-\-proxy\-capath\fR \fIdir\fR
+Trust the certificate authorities in \fB<dir>\fR for the proxy.
+.TP
+\fB\-\-proxy\-cert\fR \fIcertificate[:password]\fR
+A client certificate for the proxy.
+.TP
+\fB\-\-proxy\-cert\-type\fR \fItype\fR
+The type of \fB\-\-proxy\-cert\fR.
+.TP
+\fB\-\-proxy\-key\fR \fIkey\fR
+The private key of \fB\-\-proxy\-cert\fR.
+.TP
+\fB\-\-proxy\-key\-type\fR \fItype\fR
+The type of \fB\-\-proxy\-key\fR.
+.TP
+\fB\-\-proxy\-pass\fR \fIphrase\fR
+The pass phrase of \fB\-\-proxy\-key\fR.
+.TP
+\fB\-\-proxy\-tlsv1\fR
+Use TLS 1.0 or newer with the proxy.
+.TP
+\fB\-\-proxy\-ciphers\fR \fIlist\fR
+The TLS 1.2 ciphers for the proxy.
+.TP
+\fB\-\-proxy\-tls13\-ciphers\fR \fIlist\fR
+The TLS 1.3 cipher suites for the proxy.
+.TP
+\fB\-\-proxy\-crlfile\fR \fIfile\fR
+Check the proxy's certificates against these CRLs.
+.TP
+\fB\-\-proxy\-pinnedpubkey\fR \fIhashes\fR
+Fail unless the proxy's public key is one of these.
+.SS Names and connections
+.TP
+\fB\-\-resolve\fR \fI[+]host:port:address[,address]...\fR
+Use these addresses for \fBhost:port\fR, with no lookup.
+.TP
+\fB\-\-connect\-to\fR \fIhost1:port1:host2:port2\fR
+Connect to \fBhost2:port2\fR for requests to \fBhost1:port1\fR. The request and TLS keep the first name.
+.TP
+\fB\-\-unix\-socket\fR \fIpath\fR
+Connect through this Unix-domain socket.
+.TP
+\fB\-4\fR, \fB\-\-ipv4\fR
+Use IPv4 addresses only.
+.TP
+\fB\-6\fR, \fB\-\-ipv6\fR
+Use IPv6 addresses only.
+.TP
+\fB\-\-interface\fR \fIname\fR
+Send from this interface, host name or address.
+.TP
+\fB\-\-local\-port\fR \fInum[\-num]\fR
+Send from this local port, or a port in this range.
+.TP
+\fB\-\-doh\-url\fR \fIurl\fR
+Look names up with DNS over HTTPS, at \fB<url>\fR.
+.TP
+\fB\-\-doh\-insecure\fR
+Do not check the certificate of the DNS-over-HTTPS server.
+.TP
+\fB\-\-doh\-cert\-status\fR
+Check the OCSP response of the DNS-over-HTTPS server.
+.TP
+\fB\-\-happy\-eyeballs\-timeout\-ms\fR \fIms\fR
+How long a connect gets before the next address starts too. The default is 200.
+.TP
+\fB\-\-no\-keepalive\fR
+Send no TCP keepalive probes.
+.TP
+\fB\-\-keepalive\-time\fR \fIseconds\fR
+The idle time before the first keepalive probe, and between probes. The default is 60.
+.TP
+\fB\-\-keepalive\-cnt\fR \fIcount\fR
+How many probes go before the connection counts as dead. The default is 9.
+.TP
+\fB\-\-no\-tcp\-nodelay\fR
+Let TCP wait to send small packets (Nagle's algorithm). securl sends them at once by default.
+.TP
+\fB\-\-ip\-tos\fR \fItos\fR
+The IPv4 type of service, or IPv6 traffic class, of the packets: a number or a name such as \fBCS1\fR or \fBAF11\fR.
+.TP
+\fB\-\-vlan\-priority\fR \fIpriority\fR
+The VLAN priority of the packets, 0 to 7.
+.SS Many transfers
+.TP
+\fB\-Z\fR, \fB\-\-parallel\fR
+Run the transfers at the same time.
+.TP
+\fB\-\-parallel\-max\fR \fInum\fR
+Run at most \fB<num>\fR transfers at once. The default is 50.
+.TP
+\fB\-\-parallel\-max\-host\fR \fInum\fR
+Run at most \fB<num>\fR transfers to one host at once.
+.TP
+\fB\-\-parallel\-immediate\fR
+Open a connection for each transfer at once, in the place of waiting to share one.
+.TP
+\fB\-:\fR, \fB\-\-next\fR
+Start a new group of options for the URLs that follow.
+.TP
+\fB\-g\fR, \fB\-\-globoff\fR
+Take \fB{}\fR and \fB[]\fR in URLs as they are, not as globs.
+.TP
+\fB\-\-rate\fR \fImax/time\fR
+Start at most \fB<max>\fR transfers in each \fB<time>\fR, such as \fB2/s\fR or \fB10/m\fR.
+.TP
+\fB\-\-fail\-early\fR
+Stop the run at the first transfer that fails.
+.SS Time limits and retries
+.TP
+\fB\-m\fR, \fB\-\-max\-time\fR \fIseconds\fR
+Give up on a transfer after \fB<seconds>\fR, which may have a fraction.
+.TP
+\fB\-\-connect\-timeout\fR \fIseconds\fR
+Give up on a connect after \fB<seconds>\fR. The default is 300.
+.TP
+\fB\-\-retry\fR \fInum\fR
+Retry a transfer that fails in a way that may pass later, up to \fB<num>\fR times.
+.TP
+\fB\-\-retry\-delay\fR \fIseconds\fR
+Wait \fB<seconds>\fR between retries, in the place of a wait that doubles from 1 second.
+.TP
+\fB\-\-retry\-max\-time\fR \fIseconds\fR
+Retry only within \fB<seconds>\fR.
+.TP
+\fB\-\-retry\-connrefused\fR
+Also retry when the connection is refused.
+.TP
+\fB\-\-retry\-all\-errors\fR
+Retry on any error.
+.TP
+\fB\-Y\fR, \fB\-\-speed\-limit\fR \fIspeed\fR
+Fail a transfer slower than \fB<speed>\fR bytes per second for the time of \fB\-y\fR.
+.TP
+\fB\-y\fR, \fB\-\-speed\-time\fR \fIseconds\fR
+The time of \fB\-Y\fR. The default is 30.
+.TP
+\fB\-\-limit\-rate\fR \fIspeed\fR
+Keep the transfer at most at \fB<speed>\fR bytes per second, with \fBk\fR, \fBM\fR or \fBG\fR after it.
+.TP
+\fB\-\-max\-filesize\fR \fIbytes\fR
+Fail when the body is larger than \fB<bytes>\fR.
+.SS Messages
+.TP
+\fB\-f\fR, \fB\-\-fail\fR
+Fail with exit code 22, and write no body, when the server answers 400 or more.
+.TP
+\fB\-\-fail\-with\-body\fR
+As \fB\-f\fR, but write the body.
+.TP
+\fB\-s\fR, \fB\-\-silent\fR
+Show no progress meter and no error messages.
+.TP
+\fB\-S\fR, \fB\-\-show\-error\fR
+With \fB\-s\fR, still show error messages.
+.TP
+\fB\-v\fR, \fB\-\-verbose\fR
+Show the connection, the request and the response headers, and what TLS did.
+.TP
+\fB\-#\fR, \fB\-\-progress\-bar\fR
+Show a bar in the place of the progress meter.
+.TP
+\fB\-\-no\-progress\-meter\fR
+Show no progress meter, but still show errors.
+.TP
+\fB\-\-no\-styled\-output\fR
+Do not show header names in bold on a terminal.
+.TP
+\fB\-\-stderr\fR \fIfile\fR
+Write the messages to \fB<file>\fR; \fB\-\fR is standard output.
+.TP
+\fB\-w\fR, \fB\-\-write\-out\fR \fIformat\fR
+Write \fB<format>\fR after each transfer, with variables such as \fB%{http_code}\fR, \fB%{json}\fR, \fB%header{name}\fR and \fB%output{file}\fR.
+.SS Tracing
+.TP
+\fB\-\-trace\fR \fIfile\fR
+Write a dump of all the bytes in and out to \fB<file>\fR.
+.TP
+\fB\-\-trace\-ascii\fR \fIfile\fR
+As \fB\-\-trace\fR, with text only.
+.TP
+\fB\-\-trace\-time\fR
+Put the time before each line of \fB\-v\fR and the traces.
+.TP
+\fB\-\-trace\-ids\fR
+Put the transfer and connection ids before each line.
+.TP
+\fB\-\-trace\-config\fR \fIlist\fR
+Add the lines of these parts to \fB\-v\fR, such as \fBhttp/2\fR or \fBssl\fR.
+.TP
+\fB\-\-libcurl\fR \fIfile\fR
+Write C source that does the same transfers with libcurl.
+.SS The command line
+.TP
+\fB\-K\fR, \fB\-\-config\fR \fIfile\fR
+Read options from \fB<file>\fR, one on each line; \fB\-\fR is standard input.
+.TP
+\fB\-q\fR, \fB\-\-disable\fR
+Accepted, for curl's sake: securl reads no \fB.curlrc\fR.
+.TP
+\fB\-\-variable\fR \fIname=value\fR
+Set a variable for \fB\-\-expand\-\fR options: \fBname=text\fR, \fBname@file\fR, or \fB%NAME\fR for an environment variable. \fB\-\-expand\-OPTION\fR puts \fB{{name}}\fR into the value of \fBOPTION\fR.
+.TP
+\fB\-h\fR, \fB\-\-help\fR
+Show a short list of options.
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Show the version and quit.
+.TP
+\fB\-M\fR, \fB\-\-manual\fR
+securl has no built-in manual: see \fBman securl\fR or the website.
+.SH ENVIRONMENT
+.TP
+\fBhttp_proxy\fR
+The proxy for http:// URLs. Only the lower-case name counts, as in curl.
+.TP
+\fBhttps_proxy, HTTPS_PROXY\fR
+The proxy for https:// URLs.
+.TP
+\fBall_proxy, ALL_PROXY\fR
+The proxy for any URL that has none of its own.
+.TP
+\fBno_proxy, NO_PROXY\fR
+The hosts that go direct, as \-\-noproxy.
+.TP
+\fBCURL_CA_BUNDLE\fR
+The file of certificate authorities, when no \-\-cacert or \-k is given.
+.TP
+\fBSSL_CERT_FILE, SSL_CERT_DIR\fR
+The file and folder of certificate authorities, when no CURL_CA_BUNDLE is set.
+.TP
+\fBNETRC\fR
+The .netrc file of \-n, in the place of ~/.netrc.
+.TP
+\fBHOME\fR
+Where ~/.netrc is.
+.TP
+\fBCOLUMNS\fR
+The width of the terminal, for the progress bar and messages.
+.TP
+\fBVX_TASK_WORKERS\fR
+The number of threads that the transfers of \-Z run on. The default is 4.
+.SH EXIT CODES
+.TP
+\fB0\fR
+Success.
+.TP
+\fB1\fR
+The URL's scheme is not \fBhttp\fR or \fBhttps\fR.
+.TP
+\fB2\fR
+The command line is wrong: an unknown option, or a value that is missing or bad.
+.TP
+\fB3\fR
+The URL is malformed.
+.TP
+\fB5\fR
+The proxy's name could not be looked up.
+.TP
+\fB6\fR
+The host's name could not be looked up.
+.TP
+\fB7\fR
+The connection failed.
+.TP
+\fB8\fR
+The server's answer is not HTTP that securl can read.
+.TP
+\fB16\fR
+An error of HTTP/2 framing.
+.TP
+\fB18\fR
+The body ended before its length.
+.TP
+\fB22\fR
+With \fB\-f\fR, the server answered with a status of 400 or more.
+.TP
+\fB23\fR
+Writing the output failed.
+.TP
+\fB25\fR
+The upload failed.
+.TP
+\fB26\fR
+Reading a file or standard input failed.
+.TP
+\fB27\fR
+Out of memory.
+.TP
+\fB28\fR
+A time limit ran out.
+.TP
+\fB33\fR
+The server does not take the range, or a resume does not fit the file.
+.TP
+\fB35\fR
+The TLS handshake failed.
+.TP
+\fB43\fR
+The options ask for something that cannot be done, such as resuming an upload.
+.TP
+\fB45\fR
+\fB\-\-interface\fR or \fB\-\-local\-port\fR could not bind the socket.
+.TP
+\fB47\fR
+Too many redirects.
+.TP
+\fB49\fR
+A value of \fB\-\-resolve\fR or \fB\-\-connect\-to\fR is malformed.
+.TP
+\fB52\fR
+The server sent nothing.
+.TP
+\fB55\fR
+Sending failed.
+.TP
+\fB56\fR
+Receiving failed.
+.TP
+\fB58\fR
+The client certificate or its key could not be used.
+.TP
+\fB59\fR
+The cipher list could not be used.
+.TP
+\fB60\fR
+The server's certificate or name did not pass the check.
+.TP
+\fB61\fR
+The body's content encoding could not be decoded.
+.TP
+\fB63\fR
+The body is larger than \fB\-\-max\-filesize\fR.
+.TP
+\fB67\fR
+The server refused the login.
+.TP
+\fB77\fR
+The file or folder of certificate authorities could not be read.
+.TP
+\fB82\fR
+The CRL file could not be read.
+.TP
+\fB90\fR
+The server's public key is not one of \fB\-\-pinnedpubkey\fR.
+.TP
+\fB91\fR
+The OCSP response does not say that the certificate is good.
+.TP
+\fB92\fR
+An error of one HTTP/2 stream.
+.TP
+\fB95\fR
+An error of HTTP/3.
+.TP
+\fB96\fR
+The QUIC connection failed.
+.TP
+\fB97\fR
+The proxy failed, in its SOCKS or CONNECT handshake.
+.TP
+\fB100\fR
+A part of the request or the response is too large, such as a header line over 100 KB.
+.SH NOTES
+Where securl differs from curl:
+.IP \(bu 2
+\fBGlobs:\fR \fB{a,b}\fR and \fB[1\-10:2]\fR in a URL or a \fB\-T\fR name, \fB#1\fR and \fB#<name>\fR in \fB\-o\fR. Each URL takes the \fB\-o\fR, \fB\-O\fR and \fB\-T\fR of its position, as in curl.
+.IP \(bu 2
+\fB\fB\-K\fR:\fR the tool reads the file and hands its lines to the parser, which cannot open a file.
+.IP \(bu 2
+\fB\fB\-4\fR and \fB\-6\fR:\fR securl looks the name up and connects to its first address of that family.
+.IP \(bu 2
+\fB\fB\-\-doh\-url\fR:\fR AAAA and A over one connection, HTTP/2 when ALPN picks it, cached for the run. The two questions go one after the other, not at once.
+.IP \(bu 2
+\fB\fB\-w\fR:\fR securl has no \fB%{certs}\fR or \fB%{num_certs}\fR, so \fB%{json}\fR gives them as for a transfer with no certificate.
+.IP \(bu 2
+\fB\fB\-Z\fR:\fR the transfers share the cookies, HSTS, TLS sessions and idle connections, and multiplex on HTTP/2 connections. A proxy, HTTP/3, \fB\-T\fR of a file, \fB\-\-limit\-rate\fR, \fB\-\-speed\-limit\fR and a trace keep a transfer on a connection of its own. \fB\-\-libcurl\fR, \fB\-\-rate\fR, an upload from standard input, a trace file and \fB\-\-doh\-url\fR make the transfers run one after another.
+.IP \(bu 2
+\fB\fB\-\-ip\-tos\fR and \fB\-\-vlan\-priority\fR:\fR over TCP, securl sets them after the connect, not before it as curl does (Vx #4634). Over HTTP/3 they come before it.
+.IP \(bu 2
+\fB\fB\-\-speed\-limit\fR:\fR checked while securl reads. An upload that stops waits for \fB\-m\fR.
+.IP \(bu 2
+\fB\fB\-v\fR:\fR curl's lines. A CA file that does not load fails before the handshake; curl sends its client hello first. Over HTTP/2, a \fB[N bytes data]\fR line can come at another place.
+.IP \(bu 2
+\fB\fB\-\-trace\-config\fR:\fR securl has no MULTI, TIMER, DNS or HAPPY-EYEBALLS steps to trace.
+.IP \(bu 2
+\fBOutput to a terminal:\fR curl treats every later transfer as one to the terminal once one is; securl decides for each transfer.
+.IP \(bu 2
+\fB\fB.netrc\fR and \fB\-\-oauth2\-bearer\fR:\fR go only to the host that they are for, also after a redirect.
+.IP \(bu 2
+\fB\fB\-\-crlfile\fR and \fB\-\-pinnedpubkey\fR:\fR securl reads the files once, when the run starts; curl reads them for each connection.
+.SH SECURITY
+Report a security flaw privately, on GitHub: on the securl repository, open Security, then Report a vulnerability.
+.SH SEE ALSO
+.BR curl (1)
+.PP
+The documentation: https://vx\-lang.github.io/securl/
+.br
+The source: https://github.com/vx\-lang/securl

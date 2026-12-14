@@ -1,7 +1,23 @@
 # Changes
 
-## Unreleased
+## 0.8.0 (2026-12-14)
 
+About curl's speed on most transfers and less time on many small ones, OpenSSL 4.1, a website
+with a guide and the security and design of securl, a man page, and `make install`.
+
+- **A website:** [vx-lang.github.io/securl](https://vx-lang.github.io/securl/) has a guide to
+  each feature, the list of options, the threat model, memory safety, TLS, and the design.
+  `SECURITY.md` says how to report a flaw.
+- **A man page:** `man/securl.1`. `make docs` writes it and `docs/options.md` from
+  `man/options.txt`, and fails when that file and `src/securl/options.vx` do not name the same
+  options. CI checks that both pages are up to date.
+- **`make install`:** puts securl, Vx's runtime library and the man page under `PREFIX`
+  (`/usr/local`), and the program then loads the library from there. `make uninstall` removes
+  them.
+- **`-h`** no longer says that securl speaks only HTTP/1.1 and HTTPS.
+- **Fixed:** `-w @file` wrote `@file` in the place of the format in the file. As in curl, it
+  reads the file, or standard input for `-w @-`, without its CR and LF bytes, and a file that
+  does not open fails with exit code 26.
 - **`-w '%{json}'`:** all of curl's variables as one JSON object, which curl's
   `tests/http/scorecard.py` reads. New variables `%{url.*}`, `%{urle.*}`, `%{speed_download}`,
   `%{speed_upload}`, `%{xfer_id}`, `%{conn_id}`, `%{proxy_used}`, `%{ssl_verify_result}`,

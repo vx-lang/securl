@@ -31,7 +31,9 @@ make
 build/securl https://example.com/
 ```
 
-You also need a C compiler and Perl. Only Linux on x86-64 is tested.
+You also need a C compiler and Perl. Only Linux on x86-64 is tested. `sudo make install` puts
+securl and its man page under `/usr/local`; [Install](https://vx-lang.github.io/securl/docs/install.html)
+has the details.
 
 ## Status
 
@@ -39,7 +41,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 914 of 914 |
+| TLS, proxy and limit tests (`make test-tls`) | 918 of 918 |
 | HTTP/2 tests (`make test-h2`) | 76 of 76 |
 | HTTP/3 tests (`make test-h3`) | 81 of 81 |
 | Unit tests (`make unit`) | 23 of 23 |

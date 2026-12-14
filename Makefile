@@ -10,6 +10,8 @@
 #   make test-h2    the HTTP/2 tests against a local server (needs python3 and the h2 package)
 #   make test-h3    the HTTP/3 tests against a local server (needs python3 and aioquic)
 #   make fuzz       run the libFuzzer targets of tests/fuzz (needs clang with libFuzzer)
+#   make docs       write docs/options.md and man/securl.1 from man/options.txt
+#   make install    install securl, the Vx library it loads, and its man page under PREFIX
 #   make bench      time securl against curl (CURL=a release build of curl; needs nginx)
 #   make profile    a new pgo/securl.profdata from the cases of `make bench` (needs nginx)
 #
@@ -152,6 +154,29 @@ openssl-dev: $(OPENSSL_STAMP)
 	$(MAKE) -C $(OPENSSL_BUILD) install_dev DESTDIR=$(CURDIR)/$(OPENSSL_DEV) > $(OPENSSL_BUILD)/install.log
 	@echo "OpenSSL for cmake: -DOPENSSL_ROOT_DIR=$(CURDIR)/$(OPENSSL_DEV)/usr/local"
 
+# The option list of the website and the man page, from man/options.txt, checked against
+# src/securl/options.vx.
+docs:
+	python3 -I tools/gen-options.py
+
+# securl, Vx's runtime library, which it loads, and the man page, under PREFIX. The installed
+# binary looks for the library next to it, so the Vx build may go away. patchelf comes with the
+# Vx build (tools/build-vx.sh).
+PREFIX ?= /usr/local
+BINDIR = $(DESTDIR)$(PREFIX)/bin
+LIBDIR = $(DESTDIR)$(PREFIX)/lib/securl
+MANDIR = $(DESTDIR)$(PREFIX)/share/man/man1
+install: build/securl
+	install -d $(BINDIR) $(LIBDIR) $(MANDIR)
+	install -m 755 build/securl $(BINDIR)/securl
+	install -m 644 $(VX_LIBDIR)/libvx_std_core.so $(LIBDIR)/libvx_std_core.so
+	patchelf --set-rpath '$$ORIGIN/../lib/securl' $(BINDIR)/securl
+	install -m 644 man/securl.1 $(MANDIR)/securl.1
+
+uninstall:
+	rm -f $(BINDIR)/securl $(LIBDIR)/libvx_std_core.so $(MANDIR)/securl.1
+	-rmdir $(LIBDIR)
+
 # `clean` keeps the OpenSSL build, which takes minutes. `distclean` removes it too.
 clean:
 	rm -rf build/securl build/securl.o build/unit build/pgo
@@ -159,4 +184,4 @@ clean:
 distclean:
 	rm -rf build
 
-.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz bench profile clean distclean openssl openssl-dev
+.PHONY: all audit task-blocks unit test test-supported test-tls test-h2 test-h3 fuzz bench profile clean distclean openssl openssl-dev docs install uninstall

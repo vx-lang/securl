@@ -841,7 +841,8 @@ fn print_version(console : &mut Console) -> void {
 fn print_help(console : &mut Console) -> void {
   let mut m = Vec<u8>::with_capacity(0);
   push_lit(&mut m, "Usage: curl [options...] <url>\n");
-  push_lit(&mut m, "securl: the curl tool for HTTP/1.1 and HTTPS, written in Vx. Options:\n");
+  push_lit(&mut m, "securl: curl for HTTP/1.1, HTTP/2, HTTP/3 and HTTPS, written in Vx. Some options\n");
+  push_lit(&mut m, "(man securl has them all):\n");
   push_lit(&mut m, " -d, --data <data>          HTTP POST data (--data-ascii, --data-raw, --data-binary)\n");
   push_lit(&mut m, "     --data-urlencode <data> HTTP POST data, URL-encoded\n");
   push_lit(&mut m, "     --json <data>          HTTP POST JSON\n");
