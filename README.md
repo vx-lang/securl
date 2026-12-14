@@ -11,7 +11,7 @@ design. To report a security flaw, see [SECURITY.md](SECURITY.md).
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 477 trusted items left, 392 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 487 trusted items left, 402 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -43,8 +43,8 @@ has the details.
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
 | TLS, proxy and limit tests (`make test-tls`) | 969 of 969 |
 | HTTP/2 tests (`make test-h2`) | 76 of 76 |
-| HTTP/3 tests (`make test-h3`) | 85 of 85 |
-| Unit tests (`make unit`) | 24 of 24 |
+| HTTP/3 tests (`make test-h3`) | 105 of 105 |
+| Unit tests (`make unit`) | 25 of 25 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
 | curl's 239 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 53 checked, 4 found and fixed |
 
@@ -72,7 +72,8 @@ has the details.
 
 ## Not done yet
 
-- `Upgrade: h2c`, and HTTP/2 or HTTP/3 through a proxy.
+- `Upgrade: h2c`, HTTP/2 to a proxy, and with `--http3` the race of QUIC and TCP through a
+  proxy.
 - PKCS#12 certificates.
 
 ## Layout

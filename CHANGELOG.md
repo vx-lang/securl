@@ -13,8 +13,10 @@
   does, and `-U` too (#45). It sent an empty password.
 - **Empty values:** `-X`, `--url`, `-o`, `-r`, `--capath`, `--proxy-capath`, `-D`, `--trace`,
   `--trace-ascii` and a URL refuse an empty value with exit code 2, as in curl.
-- **`--http3-only` through an HTTP proxy** fails with exit code 4. It used TCP. curl sends QUIC
-  through the proxy with CONNECT-UDP, which securl does not have yet (#46).
+- **HTTP/3 through an HTTP or HTTPS proxy:** with `--http3-only`, or after Alt-Svc moved a
+  request to HTTP/3, QUIC goes through the proxy in a CONNECT-UDP tunnel (RFC 9298), as curl
+  sends it (#46). It went over TCP. With `--http3` and a proxy, securl still uses TCP, where curl
+  tries QUIC and TCP at once.
 
 ## 0.8.0 (2026-12-14)
 

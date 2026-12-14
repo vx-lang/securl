@@ -1084,7 +1084,8 @@ pub fn h3_alive(h : &mut H3, c : &mut Conn) -> bool {
     match pump(h, c) {
       Result<bool, Failure>::Ok(came) => {
         if !came {
-          return !h.goaway && !h.dead;
+          // A tunnel that the proxy closed carries no more.
+          return !h.goaway && !h.dead && !c.stream.tunnel_broken();
         }
       },
       Result<bool, Failure>::Err(_f) => {

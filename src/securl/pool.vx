@@ -528,6 +528,7 @@ first_origin : bool) -> Box<ConnKey> {
     append(&mut pre, &proxy.pre_unix_path);
     pre_credential = clone_credential(&proxy.pre_credential);
   }
+  let quic_way = !proxy.used || is_http_proxy(proxy.kind);
   // The HTTP versions of the request: those that Alt-Svc switched it to, or those of the options.
   let mut versions = proxy.alt_versions;
   if versions == ALT_NONE {
@@ -553,8 +554,9 @@ first_origin : bool) -> Box<ConnKey> {
     allows_h2 : !cfg.no_h2 && !cfg.http10
       && (proxy.alt_versions == ALT_NONE || (proxy.alt_versions & ALT_H2) != 0),
     allows_h1 : proxy.alt_versions == ALT_NONE || (proxy.alt_versions & ALT_H1) != 0,
-    allows_h3 : (versions & ALT_H3) != 0 && secure && !proxy.used,
-    h3_only : versions == ALT_H3 && secure && !proxy.used,
+    // QUIC goes straight to the server, or through the CONNECT-UDP tunnel of an HTTP proxy.
+    allows_h3 : (versions & ALT_H3) != 0 && secure && quic_way,
+    h3_only : versions == ALT_H3 && secure && quic_way,
     server_tls : server_tls,
     proxy_tls : proxy_tls,
     has_bind_interface : cfg.has_bind_interface,

@@ -3115,6 +3115,10 @@ address : &Vec<u8>, secure : bool, tunnel : bool, first_origin : bool, deadline 
 auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
 looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
   if quic_wanted(cfg, proxy, secure)? {
+    if proxy.used {
+      return quic_tunnel_phase(network, tls, cfg, u, proxy, address, first_origin, deadline, auth,
+        info, console, sinks, looked_up, sessions);
+    }
     return quic_phase(network, tls, cfg, u, proxy, address, first_origin, deadline, info,
       console, looked_up);
   }
@@ -3139,7 +3143,7 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
   let mut c = proxy_leg(network, tls, cfg, u, proxy, address, secure, tunnel, deadline, info,
     console, looked_up, sessions)?;
   if tunnel {
-    while !open_tunnel(&mut c, cfg, u, proxy, auth, info, console, sinks)? {
+    while !open_tunnel(&mut c, cfg, u, proxy, auth, info, console, sinks, false)? {
       if cfg.verbose {
         verbose_info(console, &lit("Connect me again please"));
       }
@@ -3857,10 +3861,9 @@ fn is_cancel(e : RecvError) -> bool {
 const QUIC_HANDSHAKE_MS : i64 = 10000i64;
 
 /// Whether the connection of a request goes over QUIC alone, for HTTP/3: with `--http3-only`,
-/// or after Alt-Svc switched the transfer to HTTP/3, and HTTPS straight to the server. HTTP/3
-/// alone with something that it cannot do fails as in curl. curl sends QUIC through an HTTP
-/// proxy with CONNECT-UDP, which securl does not have yet, so `--http3-only` with one fails.
-/// After Alt-Svc, a request through a proxy goes over TCP.
+/// or after Alt-Svc switched the transfer to HTTP/3, for HTTPS. HTTP/3 alone with something
+/// that it cannot do fails as in curl. As in curl, QUIC goes through an HTTP proxy in a
+/// CONNECT-UDP tunnel (`quic_tunnel_phase`).
 fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Failure> {
   if versions_of(cfg, proxy) != ALT_H3 {
     return Result<bool, Failure>::Ok(false);
@@ -3877,11 +3880,7 @@ fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Fai
     return Result<bool, Failure>::Err(fail_lit(URL_MALFORMAT,
       "HTTP/3 is not supported over a SOCKS proxy"));
   }
-  if proxy.used && proxy.alt_versions == ALT_NONE {
-    return Result<bool, Failure>::Err(fail_lit(NOT_BUILT_IN,
-      "HTTP/3 through a proxy needs CONNECT-UDP, which securl does not have yet"));
-  }
-  return Result<bool, Failure>::Ok(!proxy.used);
+  return Result<bool, Failure>::Ok(true);
 }
 
 /// What a request needs to know of the server for its QUIC connects: the addresses of its name
@@ -4053,7 +4052,7 @@ info : &mut TransferInfo, console : &mut Console) -> Option<Result<Conn, Failure
       info.local_address = clone_bytes(&c.local_address);
       c.set_trace(console.tls_trace());
       return Option<Result<Conn, Failure>>::Some(quic_ready(c, tls, config, cfg, u, proxy,
-        first_origin, info, console));
+        first_origin, false, info, console));
     },
     Result<QuicLink, Failure>::Err(f) => {
       return Option<Result<Conn, Failure>>::Some(Result<Conn, Failure>::Err(f));
@@ -4063,13 +4062,15 @@ info : &mut TransferInfo, console : &mut Console) -> Option<Result<Conn, Failure
 
 /// A QUIC connection after its handshake: the times of curl, its lines of `-v` for the
 /// handshake but those of ALPN, as QUIC always has h3, the check of `--pinnedpubkey`, and the
-/// line of the connection.
+/// line of the connection. Through a tunnel, the connect to the proxy counted already.
 fn quic_ready(conn : Conn, tls : &TlsSettings, config : &TlsConfig, cfg : &Config, u : &Url,
-proxy : &Proxy, first_origin : bool, info : &mut TransferInfo, console : &mut Console)
--> Result<Conn, Failure> {
+proxy : &Proxy, first_origin : bool, tunneled : bool, info : &mut TransferInfo,
+console : &mut Console) -> Result<Conn, Failure> {
   let c = conn;
-  info.time_connect = info.time_connect + request_us(info);
-  info.num_connects = info.num_connects + 1;
+  if !tunneled {
+    info.time_connect = info.time_connect + request_us(info);
+    info.num_connects = info.num_connects + 1;
+  }
   info.time_appconnect = info.time_appconnect + request_us(info);
   info.ssl_verify_result = c.verify_result(false);
   let is_ip = host_is_address(&u.host, u.ipv6);
@@ -4144,6 +4145,57 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
     }
   };
   return Result<Conn, Failure>::Err(fail_lit(COULDNT_CONNECT, "Could not connect to server"));
+}
+
+/// HTTP/3 through an HTTP proxy, as curl does it: the connection to the proxy, a CONNECT-UDP
+/// tunnel (RFC 9298) over HTTP/1.1 to the server, and then QUIC with the server inside the
+/// tunnel. The handshake gives up as over UDP, and fails with curl's lines of `-v`.
+fn quic_tunnel_phase(network : &Network, tls : &TlsSettings, cfg : &Config, u : &Url,
+proxy : &Proxy, address : &Vec<u8>, first_origin : bool, deadline : Instant,
+auth : &mut AuthContext, info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks,
+looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> {
+  let mut c = proxy_leg(network, tls, cfg, u, proxy, address, true, true, deadline, info, console,
+    looked_up, sessions)?;
+  while !open_tunnel(&mut c, cfg, u, proxy, auth, info, console, sinks, true)? {
+    if cfg.verbose {
+      verbose_info(console, &lit("Connect me again please"));
+    }
+    c = proxy_leg(network, tls, cfg, u, proxy, address, true, true, deadline, info, console,
+      looked_up, sessions)?;
+  }
+  let config = origin_config(tls, first_origin);
+  if cfg.verbose {
+    console.tls_anchors(anchor_key(config), trust_anchor_lines(config));
+    console.show_anchors_now();
+  }
+  let started = Instant::now();
+  let until = earliest(deadline,
+    deadline_after(Duration::from_millis(handshake_limit_ms(cfg) as u64)));
+  match c.start_quic_tunnel(config, &u.host, host_is_address(&u.host, u.ipv6), until) {
+    Result<i32, i32>::Ok(_v) => {},
+    Result<i32, i32>::Err(code) => {
+      let names = conn_names(cfg, u, proxy, true)?;
+      let mut notes = Vec<Vec<u8>>::with_capacity(0);
+      let failed = finish_quic(QuicDone {
+        index : 0,
+        stream : Result<NetStream, i32>::Err(code)
+      }, &c.remote_address, &names, deadline, &started, &mut notes);
+      if cfg.verbose {
+        for note in notes.iter() {
+          verbose_info(console, note);
+        }
+      }
+      match failed {
+        Result<QuicLink, Failure>::Err(f) => {
+          return Result<Conn, Failure>::Err(f);
+        },
+        Result<QuicLink, Failure>::Ok(_link) => {
+          return Result<Conn, Failure>::Err(fail_with(code, code_text(code)));
+        }
+      }
+    }
+  }
+  return quic_ready(c, tls, config, cfg, u, proxy, first_origin, true, info, console);
 }
 
 /// `--http3`: HTTP/3 over QUIC, and HTTP/2 or HTTP/1.1 over TCP when QUIC does not work, as
@@ -5860,12 +5912,15 @@ fn connect_closes(head : &ResponseHead) -> bool {
 }
 
 /// Ask the HTTP proxy for a tunnel to the host of `u` with CONNECT, for HTTPS through a proxy
-/// and for `-p`. The head of each reply goes to the output with `-i` and to the file of `-D`, as
-/// in curl, unless `--suppress-connect-headers`. After a 407, the CONNECT goes again with the
-/// method that the proxy asks for, as libcurl's `H1_CONNECT`. Gives false when the proxy closes
-/// the connection after its 407: the next CONNECT needs a new connection.
+/// and for `-p`, or with `udp` for a CONNECT-UDP tunnel (RFC 9298) that carries QUIC, which
+/// curl asks for over HTTP/1.1 with a GET that upgrades the connection. The head of each reply
+/// goes to the output with `-i` and to the file of `-D`, as in curl, unless
+/// `--suppress-connect-headers`. After a 407, the CONNECT goes again with the method that the
+/// proxy asks for, as libcurl's `H1_CONNECT`. Gives false when the proxy closes the connection
+/// after its 407: the next CONNECT needs a new connection.
 fn open_tunnel(c : &mut Conn, cfg : &Config, u : &Url, proxy : &Proxy, auth : &mut AuthContext,
-info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<bool, Failure> {
+info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks, udp : bool)
+-> Result<bool, Failure> {
   let mut target = host_text(u);
   push_lit(&mut target, ":");
   push_u64(&mut target, u.port as u64);
@@ -5875,8 +5930,26 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     },
     Option<Target>::None() => {}
   }
+  // CONNECT-UDP asks for the URL of the tunnel on the proxy, whose host and port Digest signs,
+  // with the method GET.
+  let mut kind = "CONNECT";
+  let mut method = lit("CONNECT");
+  let mut signed = clone_bytes(&target);
+  let mut uri = Vec<u8>::with_capacity(0);
+  if udp {
+    kind = "CONNECT-UDP";
+    method = lit("GET");
+    signed = host_port_text(&proxy.url.host, proxy.url.port);
+    uri = lit("http://");
+    if proxy.kind == PROXY_HTTPS {
+      uri = lit("https://");
+    }
+    append(&mut uri, &signed);
+    let route = route_target(cfg, u, proxy)?;
+    append(&mut uri, &masque_udp_path(&route.host, route.port));
+  }
   let proxy_allowed = may_send(&proxy.credential, &proxy.url);
-  console.trc(TRC_HTTP_PROXY, &lit("CONNECT"));
+  console.trc(TRC_HTTP_PROXY, &lit(kind));
   // curl's proxy filter asks the TLS connection to an HTTPS proxy what ALPN chose.
   if proxy.kind == PROXY_HTTPS {
     console.trc(TRC_SSL_PROXY, &lit("query ALPN"));
@@ -5885,14 +5958,15 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
   if cfg.verbose {
     // The protocol for the CONNECT: what ALPN chose with an HTTPS proxy, or HTTP/1.
     let alpn = c.alpn();
+    let mut m = lit(kind);
     if alpn.len() > 0 {
-      let mut m = lit("CONNECT: '");
+      push_lit(&mut m, ": '");
       append(&mut m, &alpn);
       push_lit(&mut m, "' negotiated");
-      verbose_info(console, &m);
     } else {
-      verbose_info(console, &lit("CONNECT: no ALPN negotiated"));
+      push_lit(&mut m, ": no ALPN negotiated");
     }
+    verbose_info(console, &m);
   }
   // curl's trace of its proxy filters: the one for HTTP/1 and the states of its tunnel.
   if cfg.proxy10 && proxy.kind == PROXY_HTTP {
@@ -5905,13 +5979,24 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
   loop {
     // Digest signs the method and the target of the CONNECT.
     let header = output_auth(&mut auth.proxy, &mut auth.proxy_digest, &proxy.credential,
-      &proxy.url, &target, has_custom(&cfg.proxy_headers, "Proxy-Authorization"),
-      &lit("CONNECT"), &no_aws_request());
-    let request = build_connect_request(&target, &proxy.url, &header, cfg.has_user_agent,
-      &cfg.user_agent, cfg.proxy10 && proxy.kind == PROXY_HTTP, &cfg.proxy_headers);
+      &proxy.url, &signed, has_custom(&cfg.proxy_headers, "Proxy-Authorization"),
+      &method, &no_aws_request());
+    let http10 = cfg.proxy10 && proxy.kind == PROXY_HTTP;
+    let mut request = Vec<u8>::with_capacity(0);
+    if udp {
+      request = build_connect_udp_request(&uri, &signed, &proxy.url, &header, cfg.has_user_agent,
+        &cfg.user_agent, http10, &cfg.proxy_headers);
+    } else {
+      request = build_connect_request(&target, &proxy.url, &header, cfg.has_user_agent,
+        &cfg.user_agent, http10, &cfg.proxy_headers);
+    }
     if cfg.verbose {
       show_note(console, &auth_note(&header, true));
-      verbose_info(console, &lit_then("Establishing HTTP proxy tunnel to ", &target));
+      if udp {
+        verbose_info(console, &lit_then("Establishing HTTP proxy UDP tunnel to ", &target));
+      } else {
+        verbose_info(console, &lit_then("Establishing HTTP proxy tunnel to ", &target));
+      }
     }
     console.trc(TRC_H1_PROXY, &lit("new tunnel state 'connect'"));
     console.trc(TRC_H1_PROXY, &lit("CONNECT send"));
@@ -5933,7 +6018,8 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
         first_end = head.raw.len();
       }
       console.header_in(&range_of(&head.raw, 0, first_end));
-      let mut status = lit("CONNECT HTTP status ");
+      let mut status = lit(kind);
+      push_lit(&mut status, " HTTP status ");
       push_i64(&mut status, head.status as i64);
       console.trc(TRC_H1_PROXY, &status);
       console.header_in(&range_of(&head.raw, first_end, head.raw.len()));
@@ -5955,7 +6041,9 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
             } else {
               push_lit(&mut m, "Transfer-Encoding");
             }
-            push_lit(&mut m, " in CONNECT ");
+            push_lit(&mut m, " in ");
+            push_lit(&mut m, kind);
+            push_lit(&mut m, " ");
             push_u64(&mut m, head.status as u64);
             push_lit(&mut m, " response");
             verbose_info(console, &m);
@@ -6001,12 +6089,16 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
         let _b = read_length(c, head.content_length, &mut discard, console, &mut scratch)?;
       }
     }
-    if head.status / 100 == 2 {
-      // A 2xx reply to CONNECT has no body.
+    // A 2xx reply to CONNECT has no body. CONNECT-UDP over HTTP/1.1 takes a 101 too, which
+    // switches the connection to the capsules of the tunnel (RFC 9298).
+    if head.status / 100 == 2 || (udp && head.status == 101) {
       console.trc(TRC_H1_PROXY, &lit("new tunnel state 'established'"));
       if cfg.verbose {
-        verbose_info(console, &lit("CONNECT phase completed for HTTP proxy"));
-        let mut m = lit("CONNECT tunnel established, response ");
+        let mut done = lit(kind);
+        push_lit(&mut done, " phase completed for HTTP proxy");
+        verbose_info(console, &done);
+        let mut m = lit(kind);
+        push_lit(&mut m, " tunnel established, response ");
         push_i64(&mut m, head.status as i64);
         verbose_info(console, &m);
       }
@@ -6014,7 +6106,8 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks) -> Result<
     }
     if !auth_act(head.status, false, proxy_allowed, auth, false, false) {
       console.trc(TRC_H1_PROXY, &lit("new tunnel state 'failed'"));
-      let mut m = lit("CONNECT tunnel failed, response ");
+      let mut m = lit(kind);
+      push_lit(&mut m, " tunnel failed, response ");
       push_u64(&mut m, head.status as u64);
       return Result<bool, Failure>::Err(fail_with(COULDNT_CONNECT, m));
     }

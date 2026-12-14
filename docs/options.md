@@ -148,7 +148,8 @@ too.
 - <a id="--http3"></a>**`--http3`**  
   Try HTTP/3 first, over QUIC, and fall back to TCP when it fails.
 - <a id="--http3-only"></a>**`--http3-only`**  
-  Use HTTP/3 only.
+  Use HTTP/3 only. Through an HTTP or HTTPS proxy, QUIC goes in a CONNECT-UDP tunnel, as in
+  curl.
 - <a id="--no-alpn"></a>**`--no-alpn`**  
   Do not offer ALPN in the TLS handshake, so the connection speaks HTTP/1.1.
 - <a id="--alt-svc"></a>**`--alt-svc <file>`**  
@@ -476,7 +477,6 @@ too.
 | 1 | The URL's scheme is not `http` or `https`. |
 | 2 | The command line is wrong: an unknown option, or a value that is missing or bad. |
 | 3 | The URL is malformed. |
-| 4 | securl does not have the feature yet, such as HTTP/3 through an HTTP proxy. |
 | 5 | The proxy's name could not be looked up. |
 | 6 | The host's name could not be looked up. |
 | 7 | The connection failed. |

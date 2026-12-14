@@ -31,6 +31,11 @@ speaks TLS with the server inside it. An `http://` URL goes to the proxy as a re
 whole URL, unless `-p` (`--proxytunnel`) asks for a tunnel. With `-i`, the proxy's answer to
 `CONNECT` comes before the server's head; `--suppress-connect-headers` leaves it out.
 
+HTTP/3 goes through the proxy too, in a CONNECT-UDP tunnel (RFC 9298), as curl sends it:
+securl asks for `GET http://proxy/.well-known/masque/udp/host/port/` with
+`Upgrade: connect-udp`, the proxy answers `101`, and the QUIC packets then go both ways in
+capsules. The proxy must support CONNECT-UDP.
+
 `--proxy-header` adds a header for the proxy: to the `CONNECT` request, or to the request
 itself when there is no tunnel. A header of `-H` never goes in `CONNECT`:
 

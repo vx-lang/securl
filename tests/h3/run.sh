@@ -31,7 +31,7 @@ while [ ! -s "$work/ports" ] && [ $tries -lt 100 ]; do
   sleep 0.1
   tries=$((tries + 1))
 done
-read -r port silent < "$work/ports"
+read -r port silent proxy tls_proxy auth_proxy < "$work/ports"
 # A UDP port where nothing listens: the system answers with ICMP, which a connected socket sees.
 closed=$(python3 -c 'import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -207,9 +207,57 @@ check "--http3-only with --unix-socket" 96 "" -sS $h3 --unix-socket "$work/none"
 has "  as curl says" "HTTP/3 cannot be used over UNIX domain sockets" "$work/stderr"
 check "--http3-only through SOCKS" 3 "" -sS $h3 -x socks5://127.0.0.1:1 "$base/"
 has "  as curl says" "HTTP/3 is not supported over a SOCKS proxy" "$work/stderr"
-# curl tunnels QUIC through an HTTP proxy with CONNECT-UDP. securl cannot yet, and says so.
-check "--http3-only through an HTTP proxy" 4 "" -sS $h3 -x http://127.0.0.1:1 "$base/"
-has "  with a message" "needs CONNECT-UDP" "$work/stderr"
+# HTTP/3 through an HTTP proxy: QUIC in a CONNECT-UDP tunnel (RFC 9298), which curl asks for
+# with a GET over HTTP/1.1 that upgrades the connection. The proxies of server.py write the head
+# of each request to proxy.log.
+px="-x http://127.0.0.1:$proxy"
+: > "$work/proxy.log"
+check "--http3-only through an HTTP proxy" 0 "hello over h3
+3 101 1" -sS $ca $h3 $px -w '%{http_version} %{http_connect} %{num_connects}' "$base/"
+tr -d '\r' < "$work/proxy.log" > "$work/proxy-head"
+in_order "  a GET that upgrades to CONNECT-UDP" "$work/proxy-head" \
+  "GET http://127.0.0.1:$proxy/.well-known/masque/udp/localhost/$port/ HTTP/1.1" \
+  "Host: 127.0.0.1:$proxy" "Proxy-Connection: Keep-Alive" "Connection: Upgrade" \
+  "Upgrade: connect-udp" "Capsule-Protocol: ?1" "User-Agent: curl/"
+check "  with -v" 0 "hello over h3" -sSv $ca $h3 $px "$base/"
+in_order "  as curl says" "$work/stderr" "* CONNECT-UDP: no ALPN negotiated" \
+  "* Establishing HTTP proxy UDP tunnel to localhost:$port" \
+  "* CONNECT-UDP tunnel established, response 101" "* SSL connection using TLSv1.3 / " \
+  "* Established connection to 127.0.0.1 (127.0.0.1 port $proxy) from 127.0.0.1 port " \
+  "< HTTP/3 200 "
+check "  1 MiB" 0 "1048576" -sS $ca $h3 $px -o "$work/big" -w '%{size_download}' "$ip/big"
+check "  3 MB upload" 0 "3000000 $sum" -sS $ca $h3 $px -T "$work/upload" "$ip/echo"
+check "  two requests on one tunnel" 0 "stream 0
+1
+stream 4
+0" -sS $ca $h3 $px -w "$n" "$ip/stream" "$ip/stream"
+check "  an HTTPS proxy" 0 "hello over h3" -sS $ca $h3 -x "https://localhost:$tls_proxy" \
+  --proxy-cacert "$certs/ca.pem" "$base/"
+check "  capsules of other types, and of another context" 0 "hello over h3" -sS $ca $h3 $px \
+  --proxy-header "X-Padding: yes" "$base/"
+check "  a 200 in place of the 101" 0 "hello over h3" -sS $ca $h3 $px \
+  --proxy-header "X-Status: 200" "$base/"
+check "  a proxy that wants credentials" 0 "hello over h3" -sS $ca $h3 \
+  -x "http://127.0.0.1:$auth_proxy" -U user:pass "$base/"
+check "  and gets none" 7 "" -sS $ca $h3 -x "http://127.0.0.1:$auth_proxy" "$base/"
+has "  as curl says" "CONNECT-UDP tunnel failed, response 407" "$work/stderr"
+check "  a proxy that refuses" 7 "" -sS $ca $h3 $px --proxy-header "X-Refuse: yes" "$base/"
+has "  as curl says" "CONNECT-UDP tunnel failed, response 403" "$work/stderr"
+# The close comes as the end of the connection, or as a reset when bytes wait unread.
+check "  a proxy that closes the tunnel" 56 "" -sS $ca $h3 $px \
+  --proxy-header "X-Close-After: 100000" -o /dev/null "$ip/big"
+check "  no answer, with --connect-timeout" 28 "" -sS $ca $h3 $px --connect-timeout 2 \
+  "https://127.0.0.1:$silent/"
+has "  times out" "Connection timed out after 2" "$work/stderr"
+: > "$work/proxy.log"
+check "  an IPv6 address" 28 "" -sS $ca $h3 $px --connect-timeout 1 "https://[::1]:$port/"
+has "  with %3A for its colons" "/.well-known/masque/udp/%3A%3A1/$port/ HTTP/1.1" "$work/proxy.log"
+check "  nothing at the proxy" 7 "" -sS $ca $h3 -x http://127.0.0.1:$closed "$base/"
+printf 'h1 localhost %s h3 localhost %s "20991231 00:00:00" 0 0\n' "$silent" "$port" \
+  > "$work/alt-proxy"
+check "  after Alt-Svc" 0 "hello over h3
+3" -sS $ca --http3 --alt-svc "$work/alt-proxy" $px -w '%{http_version}' \
+  "https://localhost:$silent/"
 # --http3: QUIC first, and TCP when QUIC does not answer within half the happy eyeballs time.
 check "--http3" 0 "hello over h3
 3" -sS $ca --http3 -w '%{http_version}' "$ip/"

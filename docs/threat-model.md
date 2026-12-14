@@ -10,7 +10,8 @@
 - **A redirect to another host.** Passwords, tokens, cookies set with `-b`, and the
   `Authorization` and `Cookie` headers of `-H` stay with the origin they were given for.
 - **A hostile proxy.** A proxy's credentials go only to that proxy, and an HTTPS proxy has TLS
-  settings of its own.
+  settings of its own. The capsules of a CONNECT-UDP tunnel, which carry QUIC through a proxy,
+  go through a parser in safe Vx that libFuzzer tests.
 - **Files that securl reads.** Cookie jars, HSTS and Alt-Svc caches, `.netrc` and `-K` files are
   parsed as untrusted bytes, by parsers that cannot open anything
   ([Memory safety](memory-safety.md)).

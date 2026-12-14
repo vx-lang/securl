@@ -1,5 +1,5 @@
 // TLS through OpenSSL, and one stream type for plain and TLS connections, over TCP or a
-// Unix-domain socket.
+// Unix-domain socket, and for QUIC, over UDP or through the CONNECT-UDP tunnel of a proxy.
 //
 // TRUSTED CODE. Each OpenSSL call is an `extern` function. The rest of securl sees only safe
 // functions: `TlsConfig::new`, `NetStream::plain`, `NetStream::unix`, `start_tls`, `read` and
@@ -25,6 +25,7 @@
 // deadline. `poll` does not know the deadline, so this file polls in short slices and checks
 // the clock between them. A wait that passes the deadline gives `CURLE_OPERATION_TIMEDOUT`.
 // The connect, before there is a `NetStream`, is in `securl::conn`.
+import core::mem;
 import core::option;
 import core::ptr;
 import core::result;
@@ -38,6 +39,8 @@ import std::sync::select;
 import std::sync::wait;
 import std::time;
 import std::vec;
+import sys::capsule;
+import sys::copy;
 import sys::text;
 import sys::udp;
 
@@ -99,6 +102,10 @@ extern "C" {
   fn SSL_get_wbio(ssl : *const i8) -> *mut i8;
   fn BIO_up_ref(bio : *mut i8) -> i32;
   fn BIO_new_dgram(fd : i32, close_flag : i32) -> *mut i8;
+  // Two BIOs that pass datagrams to each other, for QUIC through the tunnel of a proxy: QUIC
+  // reads and writes one, and this file the other. Each `u64` gets the address of a BIO.
+  fn BIO_new_bio_dgram_pair(bio1 : *mut u64, writebuf1 : u64, bio2 : *mut u64, writebuf2 : u64)
+    -> i32;
   // The trace of `-v`: OpenSSL calls `on_tls_message` for each message of a connection, with
   // the log of a `TlsTrace`, which lives in memory of the C library.
   fn SSL_set_msg_callback(ssl : *mut i8,
@@ -347,6 +354,10 @@ const SSL_VALUE_QUIC_UDP_PAYLOAD_SIZE_MAX : u32 = 10u32;
 // The largest UDP payload of QUIC (RFC 9000), which ngtcp2 accepts too.
 const QUIC_MAX_UDP_PAYLOAD : i64 = 65527i64;
 const BIO_CTRL_DGRAM_SET_MTU : i32 = 42;
+// The bytes that each side of the datagram pair of a tunnel holds before a write waits, and the
+// most that one read from the proxy takes.
+const TUNNEL_PAIR_BYTES : u64 = 1048576u64;
+const TUNNEL_READ : i32 = 65536;
 const BIO_NOCLOSE : i32 = 0;
 const SSL_STREAM_FLAG_UNI : u64 = 1u64;
 const SSL_STREAM_FLAG_NO_BLOCK : u64 = 2u64;
@@ -1692,6 +1703,10 @@ impl Drop for TlsConfig {
 /// `inner` the one to the server, through the tunnel. OpenSSL writes the records of `inner` to
 /// the memory BIO `inner_out`, and this file sends them over `ssl`. What arrives over `ssl`
 /// goes into the memory BIO `inner_in`, where `inner` reads it.
+///
+/// QUIC through the CONNECT-UDP tunnel of a proxy works the same way: `inner` is the QUIC
+/// connection, over a pair of datagram BIOs, and this file moves its datagrams through the
+/// connection to the proxy, plain or `ssl`, as capsules (`net`).
 struct NetStream {
   sock : Socket,
   // The OpenSSL connection, or null for a plain connection.
@@ -1725,6 +1740,19 @@ struct NetStream {
   given_inner : *mut i8,
   // When OpenSSL last handled the events of a QUIC connection (`quic_tick`).
   last_tick : Instant,
+  // QUIC through the CONNECT-UDP tunnel of an HTTP proxy (RFC 9298): `inner` is the QUIC
+  // connection, over a pair of datagram BIOs, and `ssl` the TLS connection to an HTTPS proxy or
+  // null. `net` is the end of the pair that this file reads and writes, null for no tunnel.
+  // The datagrams go to the proxy and come from it as capsules: `capsules` holds what came,
+  // `chunk` and `outgoing` are the buffers of a read and of a datagram. When the tunnel fails,
+  // `broken_code` holds the code of curl's error, and `broken_message` its message, which the
+  // next wait gives.
+  net : *mut i8,
+  capsules : CapsuleReader,
+  chunk : Vec<u8>,
+  outgoing : Vec<u8>,
+  broken_code : i32,
+  broken_message : Vec<u8>,
 
   invariant true,
 }
@@ -1842,7 +1870,13 @@ impl NetStream {
       stream_addrs : Vec<u64>::new(),
       given : null_mut<i8>(),
       given_inner : null_mut<i8>(),
-      last_tick : Instant::now()
+      last_tick : Instant::now(),
+      net : null_mut<i8>(),
+      capsules : CapsuleReader::new(),
+      chunk : Vec<u8>::new(),
+      outgoing : Vec<u8>::new(),
+      broken_code : 0,
+      broken_message : Vec<u8>::new()
     };
   }
 
@@ -1913,6 +1947,9 @@ impl NetStream {
   /// Bytes that OpenSSL already holds count too, also those of records it read ahead and did
   /// not decrypt yet.
   pub fn input_pending(self : &NetStream) -> bool {
+    if self.is_tunnel() {
+      return self.tunnel_input_waits();
+    }
     if !is_null(self.ssl as *const i8) && unsafe { SSL_has_pending(self.ssl as *const i8) } > 0 {
       return true;
     }
@@ -2288,6 +2325,10 @@ impl NetStream {
   /// Read up to `buffer.len()` bytes into `buffer` and give how many arrived. 0 means that the
   /// server closed the connection.
   pub fn read(self : &mut NetStream, buffer : &mut Vec<u8>) -> Result<u64, TlsError> {
+    if self.is_tunnel() {
+      // QUIC reads its streams, never the tunnel.
+      return Result<u64, TlsError>::Err(tls_error(CURLE_RECV_ERROR, lit("QUIC is no byte stream")));
+    }
     if is_null(self.inner as *const i8) {
       return self.outer_read(buffer);
     }
@@ -2322,6 +2363,9 @@ impl NetStream {
 
   /// Write all of `bytes`.
   pub fn write_all(self : &mut NetStream, bytes : &Vec<u8>) -> Result<u64, TlsError> {
+    if self.is_tunnel() {
+      return Result<u64, TlsError>::Err(tls_error(CURLE_SEND_ERROR, lit("QUIC is no byte stream")));
+    }
     if is_null(self.inner as *const i8) {
       return self.outer_write_all(bytes);
     }
@@ -3434,9 +3478,27 @@ fn quic_handshake_error(ssl : *mut i8, identity : &PeerIdentity) -> TlsError {
   return tls_error(CURLE_SSL_CONNECT_ERROR, m);
 }
 
+/// A new QUIC connection with the settings of `config`, before its BIOs and its handshake.
+fn new_quic(config : &TlsConfig) -> Result<*mut i8, TlsError> {
+  let quic_ctx = config.ready(true)?;
+  if is_null(quic_ctx as *const i8) {
+    return Result<*mut i8, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
+      lit("SSL: could not create a QUIC context")));
+  }
+  let ssl = unsafe { SSL_new(quic_ctx) };
+  if is_null(ssl as *const i8) {
+    return Result<*mut i8, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
+      lit("SSL: could not create a connection")));
+  }
+  return Result<*mut i8, TlsError>::Ok(ssl);
+}
+
 impl NetStream {
-  /// Whether the stream is a QUIC connection, over UDP.
+  /// Whether the stream is a QUIC connection: over UDP, or through the tunnel of a proxy.
   pub fn is_quic(self : &NetStream) -> bool {
+    if self.is_tunnel() {
+      return true;
+    }
     match &self.sock {
       Socket::Udp(_u) => {
         return true;
@@ -3447,6 +3509,19 @@ impl NetStream {
     }
   }
 
+  /// Whether the stream is QUIC through the CONNECT-UDP tunnel of an HTTP proxy.
+  pub fn is_tunnel(self : &NetStream) -> bool {
+    return !is_null(self.net as *const i8);
+  }
+
+  /// The QUIC connection: `inner` through a tunnel, else `ssl`.
+  fn quic_ssl(self : &NetStream) -> *mut i8 {
+    if self.is_tunnel() {
+      return self.inner;
+    }
+    return self.ssl;
+  }
+
   /// Start QUIC on the UDP socket for HTTP/3 with the server `host`, with the settings of
   /// `config`: the handshake of TLS 1.3 inside QUIC, with ALPN h3. It checks the certificate of
   /// the server against `host`, unless `config` says `-k`. The handshake gives up at `until`
@@ -3455,16 +3530,7 @@ impl NetStream {
   pub fn start_quic(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
   host_is_ip : bool, until : Instant) -> Result<i32, TlsError> {
     assert(self.is_quic() && !self.is_tls(), "start_quic on a stream that is no new UDP socket");
-    let quic_ctx = config.ready(true)?;
-    if is_null(quic_ctx as *const i8) {
-      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
-        lit("SSL: could not create a QUIC context")));
-    }
-    let ssl = unsafe { SSL_new(quic_ctx) };
-    if is_null(ssl as *const i8) {
-      return Result<i32, TlsError>::Err(tls_error(CURLE_SSL_CONNECT_ERROR,
-        lit("SSL: could not create a connection")));
-    }
+    let ssl = new_quic(config)?;
     // From here, the drop of the stream frees `ssl`.
     self.ssl = ssl;
     // OpenSSL receives datagrams as large as the MTU of the BIO, 1500 bytes unless set. As
@@ -3478,6 +3544,50 @@ impl NetStream {
       let _mtu = BIO_ctrl(bio, BIO_CTRL_DGRAM_SET_MTU, QUIC_MAX_UDP_PAYLOAD, 0 as *mut i8);
       SSL_set_bio(ssl, bio, bio);
     }
+    return self.quic_handshake(ssl, config, host, host_is_ip, until);
+  }
+
+  /// Start QUIC for HTTP/3 with the server `host` through the tunnel of this connection to an
+  /// HTTP proxy, after the proxy took CONNECT-UDP, as `start_quic` does on a UDP socket. QUIC
+  /// reads and writes a pair of datagram BIOs, and the datagrams go to the proxy and come from it
+  /// as capsules (RFC 9297). `early` holds the bytes that came from the proxy after its reply.
+  pub fn start_quic_tunnel(self : &mut NetStream, config : &TlsConfig, host : &Vec<u8>,
+  host_is_ip : bool, early : &Vec<u8>, until : Instant) -> Result<i32, TlsError> {
+    assert(!self.is_quic() && is_null(self.inner as *const i8),
+      "start_quic_tunnel on a stream that is no connection to a proxy");
+    let ssl = new_quic(config)?;
+    let mut quic_end = Vec<u64>::new();
+    quic_end.push(0u64);
+    let mut net_end = Vec<u64>::new();
+    net_end.push(0u64);
+    let made = unsafe {
+      BIO_new_bio_dgram_pair(quic_end.as_mut_ptr(), TUNNEL_PAIR_BYTES, net_end.as_mut_ptr(),
+        TUNNEL_PAIR_BYTES)
+    };
+    if made != 1 {
+      let error = setup_error("SSL: BIO_new_bio_dgram_pair failed");
+      unsafe { SSL_free(ssl); }
+      return Result<i32, TlsError>::Err(error);
+    }
+    // From here, the drop of the stream frees `inner` and `net`, as QUIC.
+    self.inner = ssl;
+    unsafe {
+      self.net = net_end.get(0) as *mut i8;
+      let bio = quic_end.get(0) as *mut i8;
+      // The MTU of both ends: the largest datagram that QUIC reads.
+      let _mtu = BIO_ctrl(bio, BIO_CTRL_DGRAM_SET_MTU, QUIC_MAX_UDP_PAYLOAD, 0 as *mut i8);
+      SSL_set_bio(ssl, bio, bio);
+    }
+    self.chunk = zeroed_bytes(TUNNEL_READ);
+    self.outgoing = zeroed_bytes(QUIC_MAX_UDP_PAYLOAD as i32);
+    self.capsules.add(early, early.len());
+    self.deliver();
+    return self.quic_handshake(ssl, config, host, host_is_ip, until);
+  }
+
+  /// The handshake of the new QUIC connection `ssl` of this stream, with the server `host`.
+  fn quic_handshake(self : &mut NetStream, ssl : *mut i8, config : &TlsConfig, host : &Vec<u8>,
+  host_is_ip : bool, until : Instant) -> Result<i32, TlsError> {
     let identity = prepare(ssl, config, host, host_is_ip, OFFER_H3)?;
     unsafe {
       // The server learns that size from OpenSSL 4.1 on; an older one says 1200 bytes.
@@ -3509,6 +3619,9 @@ impl NetStream {
           SSL_set_value_uint(ssl, SSL_VALUE_CLASS_GENERIC, SSL_VALUE_EVENT_HANDLING_MODE,
             SSL_VALUE_EVENT_HANDLING_MODE_EXPLICIT)
         };
+        // The last datagrams of the handshake go through the tunnel now, as over UDP.
+        self.tunnel_send();
+        let _ok = self.tunnel_failure()?;
         return Result<i32, TlsError>::Ok(0);
       }
       let e = unsafe { SSL_get_error(ssl, r) };
@@ -3521,6 +3634,135 @@ impl NetStream {
       }
       return Result<i32, TlsError>::Err(quic_handshake_error(ssl, &identity));
     }
+  }
+
+  /// Send the datagrams that QUIC wrote to the tunnel, as capsules in one write. A failure of
+  /// the tunnel waits for the next wait (`tunnel_failure`). Nothing for a stream with no tunnel.
+  fn tunnel_send(self : &mut NetStream) -> void {
+    if !self.is_tunnel() || self.broken_code != 0 {
+      return;
+    }
+    let mut out = Vec<u8>::new();
+    loop {
+      let n = unsafe { BIO_read(self.net, self.outgoing.as_mut_ptr(), self.outgoing.len()) };
+      if n <= 0 {
+        break;
+      }
+      push_datagram_capsule(&mut out, &self.outgoing, n);
+    }
+    clear_errors();
+    if out.len() == 0 {
+      return;
+    }
+    match self.outer_write_all(&out) {
+      Result<u64, TlsError>::Ok(_n) => {},
+      Result<u64, TlsError>::Err(e) => {
+        self.break_tunnel(e.code, e.message);
+      }
+    }
+  }
+
+  /// Whether bytes, the end or an error wait on the connection to the proxy, with no wait.
+  fn tunnel_input_waits(self : &NetStream) -> bool {
+    if self.is_tls() && unsafe { SSL_has_pending(self.ssl as *const i8) } > 0 {
+      return true;
+    }
+    return fd_readable(socket_fd(&self.sock));
+  }
+
+  /// Wait until bytes come from the proxy, or `wake`, and give the datagrams of their capsules
+  /// to QUIC. False when nothing came. A failure of the tunnel waits for the next wait.
+  fn tunnel_receive(self : &mut NetStream, wake : Instant) -> bool {
+    if self.broken_code != 0 {
+      return false;
+    }
+    if !self.tunnel_input_waits() && !wait_for(socket_fd(&self.sock), POLLIN, wake, false) {
+      return false;
+    }
+    let mut chunk = Vec<u8>::new();
+    swap(&mut chunk, &mut self.chunk);
+    let read = self.outer_read(&mut chunk);
+    match read {
+      Result<u64, TlsError>::Ok(n) => {
+        if n == 0u64 {
+          self.break_tunnel(CURLE_RECV_ERROR, lit("CONNECT-UDP: the proxy closed the tunnel"));
+        } else {
+          self.capsules.add(&chunk, n as i32);
+        }
+      },
+      Result<u64, TlsError>::Err(e) => {
+        // A TLS record that is not whole yet, while the time of the connection runs.
+        if e.code != CURLE_OPERATION_TIMEDOUT || past_deadline(self.deadline) || cancelled() {
+          self.break_tunnel(e.code, e.message);
+        }
+      }
+    }
+    swap(&mut chunk, &mut self.chunk);
+    self.deliver();
+    return true;
+  }
+
+  /// Give QUIC the datagrams of the whole capsules that came from the proxy.
+  fn deliver(self : &mut NetStream) -> void {
+    loop {
+      match self.capsules.next() {
+        Result<Option<Vec<u8>>, Vec<u8>>::Ok(found) => {
+          match found {
+            Option<Vec<u8>>::Some(datagram) => {
+              self.give_datagram(&datagram);
+            },
+            Option<Vec<u8>>::None() => {
+              return;
+            }
+          }
+        },
+        Result<Option<Vec<u8>>, Vec<u8>>::Err(m) => {
+          self.break_tunnel(CURLE_RECV_ERROR, m);
+          return;
+        }
+      }
+    }
+  }
+
+  /// Write `datagram` to QUIC's end of the pair. When the pair is full, QUIC first takes what
+  /// waits there. A datagram that still finds no room is lost, as UDP may lose one.
+  fn give_datagram(self : &mut NetStream, datagram : &Vec<u8>) -> void {
+    if datagram.len() == 0 {
+      return;
+    }
+    let mut tries = 0;
+    while tries < 2 {
+      let n = unsafe { BIO_write(self.net, datagram.as_mut_ptr() as *const u8, datagram.len()) };
+      if n > 0 {
+        return;
+      }
+      clear_errors();
+      let _handled = unsafe { SSL_handle_events(self.inner) };
+      clear_errors();
+      tries = tries + 1;
+    }
+  }
+
+  /// The tunnel failed: later waits give `code` and `message`.
+  fn break_tunnel(self : &mut NetStream, code : i32, message : Vec<u8>) -> void {
+    if self.broken_code == 0 {
+      self.broken_code = code;
+      self.broken_message = message;
+    }
+  }
+
+  /// The failure of the tunnel, if it failed.
+  fn tunnel_failure(self : &NetStream) -> Result<i32, TlsError> {
+    if self.broken_code != 0 {
+      return Result<i32, TlsError>::Err(tls_error(self.broken_code,
+        clone_of(&self.broken_message)));
+    }
+    return Result<i32, TlsError>::Ok(0);
+  }
+
+  /// Whether the tunnel of the QUIC connection failed, such as when the proxy closed it.
+  pub fn tunnel_broken(self : &NetStream) -> bool {
+    return self.broken_code != 0;
   }
 
   /// The local end of the UDP socket: its address and port, as `UdpConn::local_end` gives
@@ -3537,18 +3779,33 @@ impl NetStream {
   }
 
   /// Let OpenSSL handle what is due on the QUIC connection: the datagrams that came, those
-  /// that go out, and its timers.
+  /// that go out, and its timers. Through a tunnel, the bytes that wait from the proxy come
+  /// first.
   pub fn quic_tick(self : &mut NetStream) -> void {
-    let _handled = unsafe { SSL_handle_events(self.ssl) };
+    if self.is_tunnel() && self.broken_code == 0 && self.tunnel_input_waits() {
+      let _came = self.tunnel_receive(Instant::now());
+    }
+    self.handle_events();
+  }
+
+  /// SSL_handle_events, and through a tunnel the send of the datagrams that it wrote.
+  fn handle_events(self : &mut NetStream) -> void {
+    let _handled = unsafe { SSL_handle_events(self.quic_ssl()) };
     clear_errors();
     self.last_tick = Instant::now();
+    self.tunnel_send();
   }
 
   /// Whether a tick may have something to handle: a datagram waits on the socket, or the last
   /// tick was QUIC_FRESH_MS ago or more, so that a timer of OpenSSL, such as the end of an idle
   /// connection, may be due. The ACK of a response that just came is due at once too, but it
-  /// can go with the next tick, which sends the next request.
+  /// can go with the next tick, which sends the next request. Through a tunnel, the datagrams
+  /// wait on the connection to the proxy.
   pub fn quic_due(self : &NetStream) -> bool {
+    if self.is_tunnel() {
+      return self.broken_code != 0 || self.tunnel_input_waits()
+        || (self.last_tick.elapsed().as_millis() as i64) >= QUIC_FRESH_MS;
+    }
     return fd_readable(socket_fd(&self.sock))
       || (self.last_tick.elapsed().as_millis() as i64) >= QUIC_FRESH_MS;
   }
@@ -3560,7 +3817,9 @@ impl NetStream {
     tv.push(0i64);
     let mut infinite = Vec<i32>::new();
     infinite.push(1);
-    let got = unsafe { SSL_get_event_timeout(self.ssl, tv.as_mut_ptr(), infinite.as_mut_ptr()) };
+    let got = unsafe {
+      SSL_get_event_timeout(self.quic_ssl(), tv.as_mut_ptr(), infinite.as_mut_ptr())
+    };
     clear_errors();
     if got == 1 && infinite.get(0) == 0 {
       let us = tv.get(0) * 1000000i64 + tv.get(1);
@@ -3575,7 +3834,7 @@ impl NetStream {
   pub fn quic_ready(self : &NetStream, writing : i32) -> bool {
     let mut items = Vec<u64>::new();
     items.push(BIO_POLL_DESCRIPTOR_TYPE_SSL);
-    items.push(unsafe { SSL_get0_connection(self.ssl) });
+    items.push(unsafe { SSL_get0_connection(self.quic_ssl()) });
     items.push(SSL_POLL_EVENT_EC + SSL_POLL_EVENT_ECD + SSL_POLL_EVENT_ISB + SSL_POLL_EVENT_ISU);
     items.push(0u64);
     let mut h = 0;
@@ -3608,9 +3867,11 @@ impl NetStream {
 
   /// Wait until a datagram arrives, the timer of OpenSSL is due, or `until`, and then let
   /// OpenSSL handle what is due. False when `until` came. A cancel of the task gives a
-  /// timeout. `writing` is the stream that waits for room to write, or -1.
+  /// timeout. `writing` is the stream that waits for room to write, or -1. Through a tunnel,
+  /// the datagrams come from the proxy, and a failure of the tunnel is the error.
   pub fn quic_wait(self : &mut NetStream, until : Instant, writing : i32) -> Result<bool, TlsError> {
     self.quic_tick();
+    let _ok = self.tunnel_failure()?;
     if past_deadline(until) {
       return Result<bool, TlsError>::Ok(false);
     }
@@ -3619,25 +3880,33 @@ impl NetStream {
     if self.quic_ready(writing) {
       return Result<bool, TlsError>::Ok(true);
     }
+    let mut wake = until;
     let timer = self.quic_timer();
-    match &mut self.sock {
-      Socket::Udp(u) => {
-        // A poll of the socket, as for TCP: a wait of the runtime of Vx watches the socket from
-        // a thread of its own, which then wakes this one.
-        let mut wake = until;
-        if timer < wake {
-          wake = timer;
+    if timer < wake {
+      wake = timer;
+    }
+    if self.is_tunnel() {
+      if !self.tunnel_receive(wake) && self.broken_code == 0
+        && (past_deadline(until) || cancelled()) {
+        return Result<bool, TlsError>::Err(timed_out());
+      }
+    } else {
+      match &mut self.sock {
+        Socket::Udp(u) => {
+          // A poll of the socket, as for TCP: a wait of the runtime of Vx watches the socket
+          // from a thread of its own, which then wakes this one.
+          if !wait_for(u.fd(), POLLIN, wake, false) && (past_deadline(until) || cancelled()) {
+            return Result<bool, TlsError>::Err(timed_out());
+          }
+        },
+        _ => {
+          return Result<bool, TlsError>::Err(tls_error(CURLE_RECV_ERROR,
+            lit("QUIC on a socket that is not UDP")));
         }
-        if !wait_for(u.fd(), POLLIN, wake, false) && (past_deadline(until) || cancelled()) {
-          return Result<bool, TlsError>::Err(timed_out());
-        }
-      },
-      _ => {
-        return Result<bool, TlsError>::Err(tls_error(CURLE_RECV_ERROR,
-          lit("QUIC on a socket that is not UDP")));
       }
     }
     self.quic_tick();
+    let _failed = self.tunnel_failure()?;
     return Result<bool, TlsError>::Ok(!past_deadline(until));
   }
 
@@ -3647,7 +3916,7 @@ impl NetStream {
     if uni {
       flags = flags + SSL_STREAM_FLAG_UNI;
     }
-    let a = unsafe { SSL_new_stream(self.ssl, flags) };
+    let a = unsafe { SSL_new_stream(self.quic_ssl(), flags) };
     let s = unsafe { a as *mut i8 };
     if a == 0u64 {
       clear_errors();
@@ -3661,7 +3930,7 @@ impl NetStream {
 
   /// The next stream that the server opened, by handle, or -1 when there is none.
   pub fn quic_accept(self : &mut NetStream) -> i32 {
-    let a = unsafe { SSL_accept_stream(self.ssl, SSL_ACCEPT_STREAM_NO_BLOCK) };
+    let a = unsafe { SSL_accept_stream(self.quic_ssl(), SSL_ACCEPT_STREAM_NO_BLOCK) };
     let s = unsafe { a as *mut i8 };
     if a == 0u64 {
       clear_errors();
@@ -3851,7 +4120,7 @@ impl NetStream {
       info.push(0u64);
       i = i + 1;
     }
-    if unsafe { SSL_get_conn_close_info(self.ssl, info.as_mut_ptr(), 40u64) } != 1 {
+    if unsafe { SSL_get_conn_close_info(self.quic_ssl(), info.as_mut_ptr(), 40u64) } != 1 {
       clear_errors();
       return out;
     }
@@ -3873,9 +4142,11 @@ impl NetStream {
     args.push(code as u64);
     args.push(0u64);
     let _r = unsafe {
-      SSL_shutdown_ex(self.ssl, SSL_SHUTDOWN_FLAG_RAPID, args.as_mut_ptr() as *const u64, 16u64)
+      SSL_shutdown_ex(self.quic_ssl(), SSL_SHUTDOWN_FLAG_RAPID, args.as_mut_ptr() as *const u64,
+        16u64)
     };
-    self.quic_tick();
+    // Through a tunnel, the close goes to the proxy, which reads nothing more from it.
+    self.handle_events();
   }
 }
 
@@ -3891,8 +4162,20 @@ impl Drop for NetStream {
       unsafe { SSL_SESSION_free(self.given_inner); }
     }
     // A QUIC connection frees its streams, then closes with H3_NO_ERROR (RFC 9114, 8.1), as
-    // HTTP/3 is all that it carries.
-    if self.is_quic() {
+    // HTTP/3 is all that it carries. Through a tunnel, the close goes to the proxy, and then
+    // the connection to the proxy closes as any other.
+    if self.is_tunnel() {
+      let mut h = 0;
+      while h < self.streams.len() {
+        self.quic_free(h);
+        h = h + 1;
+      }
+      self.quic_close(256i64);
+      unsafe { SSL_free(self.inner); }
+      let _freed = unsafe { BIO_free(self.net) };
+      self.inner = null_mut<i8>();
+      self.net = null_mut<i8>();
+    } else if self.is_quic() {
       if self.is_tls() {
         let mut h = 0;
         while h < self.streams.len() {

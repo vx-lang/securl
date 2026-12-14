@@ -28,6 +28,7 @@
 
 ## Not done yet
 
-- `Upgrade: h2c`, and HTTP/2 or HTTP/3 through a proxy.
+- `Upgrade: h2c`, HTTP/2 to a proxy, and with `--http3` the race of QUIC and TCP through a
+  proxy.
 - PKCS#12 certificates.
 - Protocols other than HTTP and HTTPS.

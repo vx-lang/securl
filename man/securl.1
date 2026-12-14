@@ -178,7 +178,7 @@ Use HTTP/2 at once over \fBhttp://\fR, with no upgrade.
 Try HTTP/3 first, over QUIC, and fall back to TCP when it fails.
 .TP
 \fB\-\-http3\-only\fR
-Use HTTP/3 only.
+Use HTTP/3 only. Through an HTTP or HTTPS proxy, QUIC goes in a CONNECT-UDP tunnel, as in curl.
 .TP
 \fB\-\-no\-alpn\fR
 Do not offer ALPN in the TLS handshake, so the connection speaks HTTP/1.1.
@@ -651,9 +651,6 @@ The command line is wrong: an unknown option, or a value that is missing or bad.
 .TP
 \fB3\fR
 The URL is malformed.
-.TP
-\fB4\fR
-securl does not have the feature yet, such as HTTP/3 through an HTTP proxy.
 .TP
 \fB5\fR
 The proxy's name could not be looked up.

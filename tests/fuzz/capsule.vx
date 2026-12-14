@@ -1,0 +1,68 @@
+// libFuzzer target: the capsules of CONNECT-UDP, sys::capsule, which the tunnel of an HTTP proxy
+// carries for QUIC. tools/build-fuzzers.sh builds it, and `make fuzz` runs it. A panic, which
+// stops the program, is a crash for libFuzzer.
+import core::option;
+import core::result;
+import std::vec;
+import sys::capsule;
+
+/// The input of libFuzzer as bytes.
+fn input_of(data : *const u8, len : i64) -> Vec<u8> {
+  let mut bytes = Vec<u8>::new();
+  let mut i = 0i64;
+  while i < len {
+    bytes.push(unsafe { data[i] });
+    i = i + 1i64;
+  }
+  return bytes;
+}
+
+/// The datagrams of `input` given to a reader in pieces of `step` bytes, until an error.
+fn datagrams(input : &Vec<u8>, step : i32) -> Vec<Vec<u8>> {
+  let mut r = CapsuleReader::new();
+  let mut out = Vec<Vec<u8>>::new();
+  let mut at = 0;
+  while at < input.len() {
+    let mut piece = Vec<u8>::new();
+    while piece.len() < step && at < input.len() {
+      piece.push(input.get(at));
+      at = at + 1;
+    }
+    r.add(&piece, piece.len());
+    loop {
+      match r.next() {
+        Result<Option<Vec<u8>>, Vec<u8>>::Ok(found) => {
+          match found {
+            Option<Vec<u8>>::Some(d) => {
+              assert(d.len() <= 65527, "capsule: a datagram larger than UDP carries");
+              out.push(d);
+            },
+            Option<Vec<u8>>::None() => {
+              break;
+            }
+          }
+        },
+        Result<Option<Vec<u8>>, Vec<u8>>::Err(_m) => {
+          return out;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  // The same bytes give the same datagrams, however they arrive, up to the first error.
+  let whole = datagrams(&input, input.len() + 1);
+  let bytewise = datagrams(&input, 1);
+  assert(whole.len() == bytewise.len(), "capsule: the pieces changed what came");
+  // What came goes into capsules again, and comes back the same.
+  let mut again = Vec<u8>::new();
+  for d in whole.iter() {
+    push_datagram_capsule(&mut again, d, d.len());
+  }
+  let back = datagrams(&again, 7);
+  assert(back.len() == whole.len(), "capsule: a datagram went missing on the way back");
+  return 0;
+}

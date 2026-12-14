@@ -1,0 +1,223 @@
+// Checks sys::capsule, the capsules of CONNECT-UDP (RFC 9297 and RFC 9298): a datagram goes
+// into a capsule and comes back the same, in one piece or a byte at a time; capsules of other
+// types and datagrams of other contexts are skipped; broken capsules are errors.
+import core::option;
+import core::result;
+import std::vec;
+import sys::capsule;
+
+/// `n` bytes that count up from `seed`.
+fn payload(n : i32, seed : i32) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  let mut i = 0;
+  while i < n {
+    out.push(((i + seed) % 256) as u8);
+    i = i + 1;
+  }
+  return out;
+}
+
+fn same(a : &Vec<u8>, b : &Vec<u8>) -> bool {
+  if a.len() != b.len() {
+    return false;
+  }
+  let mut i = 0;
+  while i < a.len() {
+    if a.get(i) != b.get(i) {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+/// The datagrams that `bytes` holds, given to a reader `step` bytes at a time, or the error.
+fn read_all(bytes : &Vec<u8>, step : i32) -> Result<Vec<Vec<u8>>, Vec<u8>> {
+  let mut r = CapsuleReader::new();
+  let mut out = Vec<Vec<u8>>::new();
+  let mut at = 0;
+  while at < bytes.len() {
+    let mut end = at + step;
+    if end > bytes.len() {
+      end = bytes.len();
+    }
+    let mut piece = Vec<u8>::new();
+    let mut i = at;
+    while i < end {
+      piece.push(bytes.get(i));
+      i = i + 1;
+    }
+    r.add(&piece, piece.len());
+    loop {
+      match r.next() {
+        Result<Option<Vec<u8>>, Vec<u8>>::Ok(found) => {
+          match found {
+            Option<Vec<u8>>::Some(d) => {
+              out.push(d);
+            },
+            Option<Vec<u8>>::None() => {
+              break;
+            }
+          }
+        },
+        Result<Option<Vec<u8>>, Vec<u8>>::Err(m) => {
+          return Result<Vec<Vec<u8>>, Vec<u8>>::Err(m);
+        }
+      }
+    }
+    at = end;
+  }
+  return Result<Vec<Vec<u8>>, Vec<u8>>::Ok(out);
+}
+
+fn datagrams_of(bytes : &Vec<u8>, step : i32) -> Vec<Vec<u8>> {
+  match read_all(bytes, step) {
+    Result<Vec<Vec<u8>>, Vec<u8>>::Ok(found) => {
+      return found;
+    },
+    Result<Vec<Vec<u8>>, Vec<u8>>::Err(_m) => {
+      panic("a stream of good capsules gave an error");
+    }
+  }
+  return Vec<Vec<u8>>::new();
+}
+
+fn fails(bytes : &Vec<u8>) -> bool {
+  match read_all(bytes, bytes.len()) {
+    Result<Vec<Vec<u8>>, Vec<u8>>::Ok(_found) => {
+      return false;
+    },
+    Result<Vec<Vec<u8>>, Vec<u8>>::Err(_m) => {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn bytes_of(list : &Vec<i32>) -> Vec<u8> {
+  let mut out = Vec<u8>::new();
+  for b in list.iter() {
+    out.push(*b as u8);
+  }
+  return out;
+}
+
+fn main() -> i32 {
+  // Round trips, with lengths at the edges of the sizes of variable-length integers.
+  let mut sizes = Vec<i32>::new();
+  sizes.push(1);
+  sizes.push(62);
+  sizes.push(63);
+  sizes.push(64);
+  sizes.push(1200);
+  sizes.push(16382);
+  sizes.push(16383);
+  sizes.push(16384);
+  sizes.push(65527);
+  let mut stream = Vec<u8>::new();
+  let mut sent = Vec<Vec<u8>>::new();
+  for n in sizes.iter() {
+    let p = payload(*n, *n);
+    push_datagram_capsule(&mut stream, &p, p.len());
+    sent.push(p);
+  }
+  // The length of a capsule counts the context ID: 1 + 62 is 63, in 1 byte; 1 + 63 in 2.
+  let mut one = Vec<u8>::new();
+  push_datagram_capsule(&mut one, &payload(62, 0), 62);
+  assert(one.len() == 1 + 1 + 1 + 62, "a capsule of 63 bytes has a length of 1 byte");
+  let mut two = Vec<u8>::new();
+  push_datagram_capsule(&mut two, &payload(63, 0), 63);
+  assert(two.len() == 1 + 2 + 1 + 63, "a capsule of 64 bytes has a length of 2 bytes");
+  // Only the first `n` bytes of the buffer go.
+  let mut part = Vec<u8>::new();
+  push_datagram_capsule(&mut part, &payload(100, 0), 10);
+  assert(part.len() == 13, "push_datagram_capsule takes the first n bytes");
+  let mut steps = Vec<i32>::new();
+  steps.push(stream.len());
+  steps.push(1);
+  steps.push(7);
+  steps.push(4096);
+  for step in steps.iter() {
+    let got = datagrams_of(&stream, *step);
+    assert(got.len() == sent.len(), "each datagram came back");
+    let mut i = 0;
+    while i < got.len() {
+      assert(same(got.get_ref(i), sent.get_ref(i)), "a datagram came back the same");
+      i = i + 1;
+    }
+  }
+
+  // A capsule of another type, whole or in pieces, then a datagram of context 1, then one of
+  // context 0. The type 0 in 2 bytes (0x40 0x00) is a DATAGRAM too.
+  let mut list = Vec<i32>::new();
+  list.push(43);
+  list.push(5);
+  list.push(1);
+  list.push(2);
+  list.push(3);
+  list.push(4);
+  list.push(5);
+  list.push(0);
+  list.push(3);
+  list.push(1);
+  list.push(9);
+  list.push(9);
+  list.push(64);
+  list.push(0);
+  list.push(3);
+  list.push(0);
+  list.push(7);
+  list.push(8);
+  let mixed = bytes_of(&list);
+  for step in steps.iter() {
+    let got = datagrams_of(&mixed, *step);
+    assert(got.len() == 1, "only the datagram of context 0 came");
+    assert(got.get_ref(0).len() == 2 && got.get_ref(0).get(0) == 7u8
+      && got.get_ref(0).get(1) == 8u8, "the datagram of context 0 came whole");
+  }
+  // A capsule of another type longer than what has come so far: its rest is skipped as it
+  // comes, and the datagram after it is read.
+  let mut big = Vec<i32>::new();
+  big.push(43);
+  big.push(128);
+  big.push(0);
+  big.push(39);
+  big.push(16);
+  let mut skipped = bytes_of(&big);
+  let mut k = 0;
+  while k < 10000 {
+    skipped.push(170u8);
+    k = k + 1;
+  }
+  push_datagram_capsule(&mut skipped, &payload(5, 1), 5);
+  for step in steps.iter() {
+    let got = datagrams_of(&skipped, *step);
+    assert(got.len() == 1 && same(got.get_ref(0), &payload(5, 1)),
+      "the datagram after a long capsule of another type came");
+  }
+
+  // Broken capsules.
+  let mut empty = Vec<i32>::new();
+  empty.push(0);
+  empty.push(0);
+  assert(fails(&bytes_of(&empty)), "a DATAGRAM capsule with no context ID");
+  let mut huge = Vec<i32>::new();
+  huge.push(0);
+  huge.push(128);
+  huge.push(1);
+  huge.push(0);
+  huge.push(0);
+  assert(fails(&bytes_of(&huge)), "a DATAGRAM capsule of 65536 bytes");
+  let mut short = Vec<i32>::new();
+  short.push(0);
+  short.push(1);
+  short.push(64);
+  assert(fails(&bytes_of(&short)), "a context ID longer than its capsule");
+  // What has not come whole is no error yet.
+  let mut half = Vec<u8>::new();
+  push_datagram_capsule(&mut half, &payload(300, 0), 300);
+  half.truncate(150);
+  assert(!fails(&half), "half a capsule waits for the rest");
+  assert(datagrams_of(&half, 1).len() == 0, "half a capsule gives no datagram");
+  return 0;
+}

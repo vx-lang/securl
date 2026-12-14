@@ -533,6 +533,73 @@ has_user_agent : bool, user_agent : &Vec<u8>, http10 : bool, proxy_headers : &Ve
   return out;
 }
 
+/// The path of the CONNECT-UDP tunnel to `host` and `port`, as libcurl writes it with the
+/// default URI template of RFC 9298: the colons of an IPv6 address become `%3A`.
+pub fn masque_udp_path(host : &Vec<u8>, port : i32) -> Vec<u8> {
+  let mut out = lit("/.well-known/masque/udp/");
+  for b in host.iter() {
+    if *b == 58u8 {
+      push_lit(&mut out, "%3A");
+    } else {
+      out.push(*b);
+    }
+  }
+  push_lit(&mut out, "/");
+  push_u64(&mut out, port as u64);
+  push_lit(&mut out, "/");
+  return out;
+}
+
+/// The request that asks the HTTP proxy `proxy` for a CONNECT-UDP tunnel (RFC 9298) over
+/// HTTP/1.1: a GET of `uri`, the absolute URL of the tunnel, that upgrades the connection to
+/// `connect-udp`, with `authority`, the host and port of the proxy, as `Host`. `auth` is the
+/// Proxy-Authorization header that `auth.vx` made for that proxy. As libcurl's
+/// `http_proxy_create_CONNECTUDP`, a `--proxy-header` replaces the Host, Proxy-Connection and
+/// User-Agent headers, and comes after the others.
+pub fn build_connect_udp_request(uri : &Vec<u8>, authority : &Vec<u8>, proxy : &Url,
+auth : &AuthHeader, has_user_agent : bool, user_agent : &Vec<u8>, http10 : bool,
+proxy_headers : &Vec<Vec<u8>>) -> Vec<u8> {
+  let mut out = lit("GET ");
+  append(&mut out, uri);
+  if http10 {
+    push_lit(&mut out, " HTTP/1.0\r\n");
+  } else {
+    push_lit(&mut out, " HTTP/1.1\r\n");
+  }
+  if !has_custom(proxy_headers, "Host") {
+    add_line(&mut out, "Host: ", authority);
+  }
+  if !has_custom(proxy_headers, "Proxy-Connection") {
+    push_lit(&mut out, "Proxy-Connection: Keep-Alive\r\n");
+  }
+  push_lit(&mut out, "Connection: Upgrade\r\n");
+  push_lit(&mut out, "Upgrade: connect-udp\r\n");
+  if header_fits(auth, proxy) {
+    add_line(&mut out, "Proxy-Authorization: ", &auth.value);
+  }
+  push_lit(&mut out, "Capsule-Protocol: ?1\r\n");
+  if !has_custom(proxy_headers, "User-Agent") {
+    if has_user_agent {
+      if user_agent.len() > 0 {
+        add_line(&mut out, "User-Agent: ", user_agent);
+      }
+    } else {
+      add_line(&mut out, "User-Agent: curl/", &securl_version());
+    }
+  }
+  for line in proxy_headers.iter() {
+    let h = split_header(line);
+    if !h.ignored && !h.remove && h.name.len() > 0 {
+      append(&mut out, &h.name);
+      push_lit(&mut out, ": ");
+      append(&mut out, &h.value);
+      push_lit(&mut out, "\r\n");
+    }
+  }
+  push_lit(&mut out, "\r\n");
+  return out;
+}
+
 /// The head of a response: its status line and headers.
 struct ResponseHead {
   // The status line and the headers as they arrived, with the empty line that ends them. When

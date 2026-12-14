@@ -1,0 +1,177 @@
+// The capsules of CONNECT-UDP (RFC 9297 and RFC 9298): the tunnel of an HTTP proxy carries the
+// datagrams of QUIC as a stream of capsules, and a DATAGRAM capsule holds one UDP payload.
+//
+// No trusted code: this file is safe Vx. It is in the `sys` package because `NetStream`, in
+// tls.vx, moves the datagrams of QUIC through the tunnel.
+import core::option;
+import core::result;
+import std::vec;
+import sys::copy;
+import sys::text;
+
+// The type of the DATAGRAM capsule (RFC 9297, 3.5).
+const DATAGRAM_CAPSULE : u64 = 0u64;
+// The largest UDP payload (RFC 9298, 5): a DATAGRAM capsule carries no more after its context ID,
+// whose variable-length integer takes at most 8 bytes.
+const MAX_UDP_PAYLOAD : i32 = 65527;
+const MAX_CONTEXT_ID_SIZE : u64 = 8u64;
+// The bytes that `add` keeps from the front of its buffer before it moves the rest to the start.
+const COMPACT_AT : i32 = 65536;
+
+/// Add the variable-length integer `v` (RFC 9000, 16), which is below 2^30, to `out`, in its
+/// shortest form.
+fn push_varint(out : &mut Vec<u8>, v : u64) -> void {
+  if v < 64u64 {
+    out.push(v as u8);
+    return;
+  }
+  if v < 16384u64 {
+    out.push((64u64 + v / 256u64) as u8);
+    out.push((v % 256u64) as u8);
+    return;
+  }
+  out.push((128u64 + v / 16777216u64) as u8);
+  out.push(((v / 65536u64) % 256u64) as u8);
+  out.push(((v / 256u64) % 256u64) as u8);
+  out.push((v % 256u64) as u8);
+}
+
+/// Add the DATAGRAM capsule of the UDP payload in the first `n` bytes of `payload`, at most
+/// MAX_UDP_PAYLOAD, to `out`: its type, its length, the context ID 0 and the payload, as
+/// libcurl's `Curl_capsule_encap_udp_datagram`.
+pub fn push_datagram_capsule(out : &mut Vec<u8>, payload : &Vec<u8>, n : i32) -> void {
+  push_varint(out, DATAGRAM_CAPSULE);
+  push_varint(out, (n as u64) + 1u64);
+  out.push(0u8);
+  extend_range(out, payload, 0, n);
+}
+
+/// A variable-length integer of some bytes: its value, and how many bytes it takes. 0 bytes
+/// when the bytes end before it does.
+struct Varint {
+  value : u64,
+  size : i32,
+}
+
+/// The variable-length integer at `at` of `b`.
+fn varint_at(b : &Vec<u8>, at : i32) -> Varint {
+  if at >= b.len() {
+    return Varint { value : 0u64, size : 0 };
+  }
+  let first = b.get(at) as i32;
+  let mut size = 1;
+  if first >= 192 {
+    size = 8;
+  } else if first >= 128 {
+    size = 4;
+  } else if first >= 64 {
+    size = 2;
+  }
+  if size > b.len() - at {
+    return Varint { value : 0u64, size : 0 };
+  }
+  let mut value = (first % 64) as u64;
+  let mut i = 1;
+  while i < size {
+    value = value * 256u64 + (b.get(at + i) as u64);
+    i = i + 1;
+  }
+  return Varint { value : value, size : size };
+}
+
+/// The capsules that come from the proxy, as their bytes arrive: `add` takes the bytes, and
+/// `next` gives the UDP payloads.
+struct CapsuleReader {
+  bytes : Vec<u8>,
+  // The first byte of `bytes` that `next` has not taken.
+  start : i32,
+  // The bytes of a capsule that `next` skips which have not arrived yet.
+  skip : u64,
+}
+
+impl CapsuleReader {
+  pub fn new() -> CapsuleReader {
+    return CapsuleReader {
+      bytes : Vec<u8>::new(),
+      start : 0,
+      skip : 0u64
+    };
+  }
+
+  /// Take the first `n` bytes of `from`.
+  pub fn add(self : &mut CapsuleReader, from : &Vec<u8>, n : i32) -> void {
+    let mut first = 0;
+    if self.skip > 0u64 {
+      if self.skip >= (n as u64) {
+        self.skip = self.skip - (n as u64);
+        return;
+      }
+      first = self.skip as i32;
+      self.skip = 0u64;
+    }
+    if self.start == self.bytes.len() {
+      self.bytes.clear();
+      self.start = 0;
+    } else if self.start >= COMPACT_AT {
+      let left = self.bytes.len() - self.start;
+      keep_last(&mut self.bytes, left);
+      self.start = 0;
+    }
+    extend_range(&mut self.bytes, from, first, n);
+  }
+
+  /// The UDP payload of the next DATAGRAM capsule, or none while the bytes hold no whole
+  /// capsule. As RFC 9297 says, it skips the capsules of other types, and as RFC 9298 says, the
+  /// datagrams of contexts other than 0. A capsule that breaks the rules gives its message.
+  pub fn next(self : &mut CapsuleReader) -> Result<Option<Vec<u8>>, Vec<u8>> {
+    loop {
+      let kind = varint_at(&self.bytes, self.start);
+      if kind.size == 0 {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Ok(Option<Vec<u8>>::None());
+      }
+      let length = varint_at(&self.bytes, self.start + kind.size);
+      if length.size == 0 {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Ok(Option<Vec<u8>>::None());
+      }
+      let at = self.start + kind.size + length.size;
+      let here = (self.bytes.len() - at) as u64;
+      if kind.value != DATAGRAM_CAPSULE {
+        if length.value <= here {
+          self.start = at + (length.value as i32);
+          continue;
+        }
+        self.skip = length.value - here;
+        self.start = self.bytes.len();
+        return Result<Option<Vec<u8>>, Vec<u8>>::Ok(Option<Vec<u8>>::None());
+      }
+      if length.value == 0u64 {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Err(
+          lit("CONNECT-UDP: a DATAGRAM capsule with no context ID"));
+      }
+      if length.value > (MAX_UDP_PAYLOAD as u64) + MAX_CONTEXT_ID_SIZE {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Err(
+          lit("CONNECT-UDP: a DATAGRAM capsule larger than a UDP datagram"));
+      }
+      if length.value > here {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Ok(Option<Vec<u8>>::None());
+      }
+      let end = at + (length.value as i32);
+      let context = varint_at(&self.bytes, at);
+      if context.size == 0 || context.size > end - at {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Err(
+          lit("CONNECT-UDP: a DATAGRAM capsule shorter than its context ID"));
+      }
+      self.start = end;
+      if context.value != 0u64 {
+        continue;
+      }
+      if end - (at + context.size) > MAX_UDP_PAYLOAD {
+        return Result<Option<Vec<u8>>, Vec<u8>>::Err(
+          lit("CONNECT-UDP: a DATAGRAM capsule larger than a UDP datagram"));
+      }
+      let mut payload = Vec<u8>::with_capacity(end - (at + context.size));
+      extend_range(&mut payload, &self.bytes, at + context.size, end);
+      return Result<Option<Vec<u8>>, Vec<u8>>::Ok(Option<Vec<u8>>::Some(payload));
+    }
+  }
+}

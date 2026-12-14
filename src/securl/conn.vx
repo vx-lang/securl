@@ -1978,6 +1978,25 @@ impl Conn {
     }
   }
 
+  /// QUIC for HTTP/3 with `host` through the tunnel that this connection has to an HTTP proxy,
+  /// once the proxy took CONNECT-UDP: the handshake as `config` says, which gives up at
+  /// `until`. The bytes that came after the reply of the proxy are the first of the tunnel. When
+  /// it fails, the code of curl's error.
+  pub fn start_quic_tunnel(self : &mut Conn, config : &TlsConfig, host : &Vec<u8>,
+  host_is_ip : bool, until : Instant) -> Result<i32, i32> {
+    let early = range_of(&self.buffer, self.start, self.end);
+    self.start = 0;
+    self.end = 0;
+    match self.stream.start_quic_tunnel(config, host, host_is_ip, &early, until) {
+      Result<i32, TlsError>::Ok(_v) => {
+        return Result<i32, i32>::Ok(0);
+      },
+      Result<i32, TlsError>::Err(e) => {
+        return Result<i32, i32>::Err(e.code);
+      }
+    }
+  }
+
   /// The session of the TLS connection to the server, or with `of_proxy` of the one to an HTTPS
   /// proxy, for a later connection to resume.
   pub fn tls_session(self : &Conn, of_proxy : bool) -> TlsSession {

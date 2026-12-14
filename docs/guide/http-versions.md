@@ -59,9 +59,9 @@ Without `--alt-svc`, securl ignores the header, as curl does.
 ## Proxies
 
 securl speaks HTTP/1.1 to an HTTP or HTTPS proxy. An `https://` URL goes through the proxy in a
-tunnel, and inside it HTTP/2 works as without a proxy. HTTP/3 does not go through a proxy yet:
-with `--http3` and a proxy, securl uses TCP. `--http3-only` with an HTTP proxy fails with exit
-code 4, since curl would send QUIC through it with CONNECT-UDP, which securl does not have. With
-a SOCKS proxy it fails with exit code 3, as in curl. See [Proxies](proxies.md).
+tunnel, and inside it HTTP/2 works as without a proxy. With `--http3-only`, or after Alt-Svc
+moved a request to HTTP/3, QUIC goes through the proxy in a CONNECT-UDP tunnel, as in curl.
+With `--http3` and a proxy, securl uses TCP, where curl tries QUIC and TCP at once. HTTP/3
+through a SOCKS proxy fails with exit code 3, as in curl. See [Proxies](proxies.md).
 
 [Options](../options.md) lists every option.

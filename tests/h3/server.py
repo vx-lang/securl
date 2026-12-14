@@ -5,8 +5,19 @@
 
 It serves HTTP/3 on a free UDP port of 127.0.0.1, and HTTP/1.1 over TLS on the TCP port of the
 same number, whose responses offer HTTP/3 with Alt-Svc. A second UDP port drops each datagram,
-as a firewall that blocks QUIC does, and its TCP port serves HTTP/1.1 over TLS too. It writes
-"port silent" to PORT_FILE. The paths of HTTP/3:
+as a firewall that blocks QUIC does, and its TCP port serves HTTP/1.1 over TLS too. Three TCP
+ports are CONNECT-UDP proxies (RFC 9298) over HTTP/1.1: plain, over TLS, and one that wants the
+credentials user:pass. It writes "port silent proxy tls_proxy auth_proxy" to PORT_FILE, and the
+head of each request to a proxy to proxy.log next to it. The proxies take these headers of the
+request, which `--proxy-header` sends:
+
+  X-Refuse: yes        a 403
+  X-Status: 200        a 200 in place of the 101
+  X-Padding: yes       a capsule of an unknown type after the 101 and before each datagram, and
+                       a datagram of context 1, which the client must skip
+  X-Close-After: N     close the tunnel once N bytes of datagrams went to the client
+
+The paths of HTTP/3:
 
   /               "hello over h3"
   /big            1 MiB in DATA frames of 16 KiB
@@ -173,6 +184,123 @@ class H1Handler(BaseHTTPRequestHandler):
         pass
 
 
+def varint(v):
+    """The variable-length integer `v` (RFC 9000) in 1, 2 or 4 bytes."""
+    if v < 64:
+        return bytes([v])
+    if v < 16384:
+        return bytes([0x40 | (v >> 8), v & 0xFF])
+    return bytes([0x80 | (v >> 24), (v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF])
+
+
+async def read_varint(reader):
+    first = (await reader.readexactly(1))[0]
+    size = 1 << (first >> 6)
+    value = first & 0x3F
+    for b in await reader.readexactly(size - 1):
+        value = (value << 8) | b
+    return value
+
+
+def datagram_capsule(payload, context=0):
+    body = varint(context) + payload
+    return varint(0) + varint(len(body)) + body
+
+
+class Relay(asyncio.DatagramProtocol):
+    """The UDP side of a tunnel: each datagram from the server goes to the client as a capsule."""
+
+    def __init__(self, writer, padding, close_after):
+        self.writer = writer
+        self.padding = padding
+        self.close_after = close_after
+        self.sent = 0
+        self.transport = None
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, data, addr):
+        if self.writer.is_closing():
+            return
+        out = b""
+        if self.padding:
+            out += varint(0x2B) + varint(5) + b"skip!" + datagram_capsule(b"other", 1)
+        out += datagram_capsule(data)
+        self.writer.write(out)
+        self.sent += len(data)
+        if self.close_after is not None and self.sent >= self.close_after:
+            self.writer.close()
+            self.transport.close()
+
+
+async def proxy_client(reader, writer, need_auth):
+    """One connection to a CONNECT-UDP proxy."""
+    relay = None
+    try:
+        while True:
+            head = await reader.readuntil(b"\r\n\r\n")
+            with open(os.path.join(os.path.dirname(PORT_FILE), "proxy.log"), "ab") as log:
+                log.write(head)
+            lines = head.decode("latin-1").split("\r\n")
+            method, target, _version = lines[0].split(" ", 2)
+            headers = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    name, value = line.split(":", 1)
+                    headers[name.strip().lower()] = value.strip()
+            if need_auth and headers.get("proxy-authorization") != "Basic dXNlcjpwYXNz":
+                writer.write(b"HTTP/1.1 407 Proxy Authentication Required\r\n"
+                             b"Proxy-Authenticate: Basic realm=\"masque\"\r\n"
+                             b"Content-Length: 0\r\n\r\n")
+                await writer.drain()
+                continue
+            path = urllib.parse.urlsplit(target).path
+            parts = path.split("/")
+            if (method != "GET" or headers.get("x-refuse") or len(parts) != 7
+                    or parts[1:4] != [".well-known", "masque", "udp"]
+                    or headers.get("upgrade", "").lower() != "connect-udp"):
+                writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+                continue
+            host = urllib.parse.unquote(parts[4])
+            port = int(parts[5])
+            close_after = headers.get("x-close-after")
+            loop = asyncio.get_running_loop()
+            _transport, relay = await loop.create_datagram_endpoint(
+                lambda: Relay(writer, bool(headers.get("x-padding")),
+                              int(close_after) if close_after else None),
+                remote_addr=(host, port))
+            if headers.get("x-status") == "200":
+                answer = b"HTTP/1.1 200 OK\r\nCapsule-Protocol: ?1\r\n\r\n"
+            else:
+                answer = (b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+                          b"Upgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n")
+            if headers.get("x-padding"):
+                answer += varint(0x2B) + varint(3) + b"pad"
+            writer.write(answer)
+            await writer.drain()
+            break
+        while True:
+            kind = await read_varint(reader)
+            length = await read_varint(reader)
+            body = await reader.readexactly(length)
+            if kind == 0 and body[:1] == b"\x00" and not relay.transport.is_closing():
+                relay.transport.sendto(body[1:])
+    except (asyncio.IncompleteReadError, ConnectionError, OSError):
+        pass
+    finally:
+        if relay is not None and relay.transport is not None:
+            relay.transport.close()
+        writer.close()
+
+
+async def proxy_server(context=None, need_auth=False):
+    server = await asyncio.start_server(
+        lambda r, w: proxy_client(r, w, need_auth), "127.0.0.1", 0, ssl=context)
+    return server.sockets[0].getsockname()[1]
+
+
 def tcp_server(port):
     """HTTP/1.1 over TLS on the TCP port `port`, or None when the port is taken."""
     try:
@@ -205,8 +333,14 @@ async def main():
         if tcp_server(silent.getsockname()[1]) is not None:
             break
         silent.close()
+    proxy = await proxy_server()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(os.path.join(CERT_DIR, "server.pem"),
+                            os.path.join(CERT_DIR, "server.key"))
+    tls_proxy = await proxy_server(context)
+    auth_proxy = await proxy_server(None, True)
     with open(PORT_FILE + ".tmp", "w") as f:
-        f.write("%d %d\n" % (port, silent.getsockname()[1]))
+        f.write("%d %d %d %d %d\n" % (port, silent.getsockname()[1], proxy, tls_proxy, auth_proxy))
     os.replace(PORT_FILE + ".tmp", PORT_FILE)
     await asyncio.Event().wait()
 
