@@ -1,0 +1,72 @@
+# Threat model
+
+## What securl defends against
+
+- **A hostile server.** Everything a server sends is untrusted: the status line and headers,
+  the body and its chunks, compressed data, HTTP/2 frames and HPACK, HTTP/3 frames and QPACK,
+  cookies, HSTS and Alt-Svc headers, redirects, and the file name of `-J`.
+- **An attacker on the network.** securl checks the certificate and the name of every TLS
+  server by default ([TLS](tls.md)).
+- **A redirect to another host.** Passwords, tokens, cookies set with `-b`, and the
+  `Authorization` and `Cookie` headers of `-H` stay with the origin they were given for.
+- **A hostile proxy.** A proxy's credentials go only to that proxy, and an HTTPS proxy has TLS
+  settings of its own.
+- **Files that securl reads.** Cookie jars, HSTS and Alt-Svc caches, `.netrc` and `-K` files are
+  parsed as untrusted bytes, by parsers that cannot open anything
+  ([Memory safety](memory-safety.md)).
+
+## What securl trusts
+
+- The command line and the environment, which are the user's.
+- The machine: the kernel, the C library, Vx's runtime, and OpenSSL.
+- The places that the user names for output.
+
+## Limits on what a server sends
+
+Most of these are curl's own values.
+
+| What | Limit |
+|---|---|
+| One header line | 100 KiB |
+| All header lines of a response, 1xx responses counted | 300 KiB, and 20 times that for a transfer |
+| Headers in a response | 5000 |
+| Trailers | 4095 bytes a line, 300 KiB in all |
+| The size of a chunk | 16 hex digits, below 2<sup>63</sup> |
+| HTTP/2 | frames of 16 KiB; a header block of 1 MiB in at most 8 CONTINUATION frames; an HPACK table of 4096 bytes; no server push; 100 streams |
+| HTTP/3 | frames of 16 MiB; a header block of 1 MiB; no QPACK table |
+| Redirects | 50 (`--max-redirs`) |
+| Layers of `Content-Encoding` | 5 |
+| Decoder windows | gzip 32 KiB, brotli 16 MiB, zstd 128 MiB |
+| Cookies | 5000 bytes a `Set-Cookie` line; 50 taken from a response; 150 sent, in at most 8190 bytes; 400 days |
+| HSTS | 10000 hosts, for at most 2 years |
+| Alt-Svc | 5000 entries, for at most 2 years |
+
+A `Content-Length` too large for 63 bits makes securl read to the end of the connection, and fail
+when `--max-filesize` is smaller.
+
+## Files that securl writes
+
+- **`-O`** takes the last part of the path of the URL.
+- **`-J`** takes the `filename=` of `Content-Disposition`, or the `Location` of a redirect. It
+  keeps only what follows the last `/` or `\`, cuts it at a line break, and refuses an empty
+  name, `.` and `..`. It does not replace a file that exists, unless `--clobber`: the transfer
+  then fails with exit code 23.
+- **`--output-dir`** goes in front of a name that is not absolute, and **`--create-dirs`** makes
+  folders that only the user and the group may open.
+- **`--remove-on-error`** removes only a regular file.
+
+## Known gaps
+
+- **Decoded size.** With no `--max-filesize`, a small compressed body may decode to a very large
+  output, as in curl.
+- **Public suffixes.** securl has no list of public suffixes, so a site can set a cookie for a
+  suffix such as `co.uk`. curl checks them when it is built with libpsl.
+- **The cookie jar** has no limit on the number of cookies it holds, only on those of each
+  response.
+- **HTTP/2 control frames.** securl answers each SETTINGS and PING frame, with no limit on how
+  many a server sends.
+- **A stop is a crash.** When a check of Vx stops securl, the process aborts, so a server that
+  finds such a bug can end the transfer early. It cannot read or change memory.
+
+[curl's security advisories](advisories.md) goes through each of curl's 239 advisories, and what
+securl does about it.

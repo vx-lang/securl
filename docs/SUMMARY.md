@@ -10,17 +10,17 @@
 
 # Security
 
+- [Threat model](threat-model.md)
 - [curl's security advisories](advisories.md)
-- [Threat model]()
-- [Memory safety and trusted code]()
-- [TLS]()
-- [Reporting a flaw]()
+- [Memory safety and trusted code](memory-safety.md)
+- [TLS](tls.md)
+- [Reporting a flaw](reporting.md)
 
 # Design
 
 - [Why Vx]()
 - [How a transfer runs]()
-- [Decisions]()
+- [Decisions](decisions.md)
 
 # Development
 
