@@ -98,6 +98,7 @@ extern "C" {
   fn SSL_set0_rbio(ssl : *mut i8, rbio : *mut i8) -> void;
   fn SSL_get_wbio(ssl : *const i8) -> *mut i8;
   fn BIO_up_ref(bio : *mut i8) -> i32;
+  fn BIO_new_dgram(fd : i32, close_flag : i32) -> *mut i8;
   // The trace of `-v`: OpenSSL calls `on_tls_message` for each message of a connection, with
   // the log of a `TlsTrace`, which lives in memory of the C library.
   fn SSL_set_msg_callback(ssl : *mut i8,
@@ -341,6 +342,12 @@ const SSL_VALUE_QUIC_IDLE_TIMEOUT : u32 = 5u32;
 const SSL_VALUE_CLASS_GENERIC : u32 = 0u32;
 const SSL_VALUE_EVENT_HANDLING_MODE : u32 = 6u32;
 const SSL_VALUE_EVENT_HANDLING_MODE_EXPLICIT : u64 = 2u64;
+// OpenSSL 4.1 and newer: the max_udp_payload_size that the client sends to the server.
+const SSL_VALUE_QUIC_UDP_PAYLOAD_SIZE_MAX : u32 = 10u32;
+// The largest UDP payload of QUIC (RFC 9000), which ngtcp2 accepts too.
+const QUIC_MAX_UDP_PAYLOAD : i64 = 65527i64;
+const BIO_CTRL_DGRAM_SET_MTU : i32 = 42;
+const BIO_NOCLOSE : i32 = 0;
 const SSL_STREAM_FLAG_UNI : u64 = 1u64;
 const SSL_STREAM_FLAG_NO_BLOCK : u64 = 2u64;
 const SSL_ACCEPT_STREAM_NO_BLOCK : u64 = 1u64;
@@ -3460,11 +3467,23 @@ impl NetStream {
     }
     // From here, the drop of the stream frees `ssl`.
     self.ssl = ssl;
-    if unsafe { SSL_set_fd(ssl, socket_fd(&self.sock)) } != 1 {
-      return Result<i32, TlsError>::Err(setup_error("SSL: SSL_set_fd failed"));
+    // OpenSSL receives datagrams as large as the MTU of the BIO, 1500 bytes unless set. As
+    // curl's ngtcp2, securl takes all that UDP carries, so the server may send larger
+    // packets where the path lets them through, such as on loopback.
+    let bio = unsafe { BIO_new_dgram(socket_fd(&self.sock), BIO_NOCLOSE) };
+    if is_null(bio as *const i8) {
+      return Result<i32, TlsError>::Err(setup_error("SSL: BIO_new_dgram failed"));
+    }
+    unsafe {
+      let _mtu = BIO_ctrl(bio, BIO_CTRL_DGRAM_SET_MTU, QUIC_MAX_UDP_PAYLOAD, 0 as *mut i8);
+      SSL_set_bio(ssl, bio, bio);
     }
     let identity = prepare(ssl, config, host, host_is_ip, OFFER_H3)?;
     unsafe {
+      // The server learns that size from OpenSSL 4.1 on; an older one says 1200 bytes.
+      SSL_set_value_uint(ssl, SSL_VALUE_CLASS_FEATURE_REQUEST, SSL_VALUE_QUIC_UDP_PAYLOAD_SIZE_MAX,
+        QUIC_MAX_UDP_PAYLOAD as u64);
+      clear_errors();
       // As curl, no idle timeout of its own: the one of the server counts.
       SSL_set_value_uint(ssl, SSL_VALUE_CLASS_FEATURE_REQUEST, SSL_VALUE_QUIC_IDLE_TIMEOUT, 0u64);
       // The calls do not wait: `quic_wait` waits, and lets OpenSSL handle its timers.

@@ -46,7 +46,7 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 
 ## Features
 
-- **HTTPS:** OpenSSL 3.5, certificate checks, CRLs, OCSP stapling, pinned keys, client
+- **HTTPS:** OpenSSL 4.1, certificate checks, CRLs, OCSP stapling, pinned keys, client
   certificates, and HTTPS proxies.
 - **HTTP/2:** over TLS with ALPN, or with `--http2-prior-knowledge`. HPACK is in Vx.
 - **HTTP/3:** with `--http3`, `--http3-only` or Alt-Svc, over OpenSSL's QUIC. HTTP/3 and QPACK

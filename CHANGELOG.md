@@ -93,9 +93,13 @@
   functions of `std` that check a range. With the profile, `-Z` takes as much CPU as before,
   since the profile had them inlined already; without it, 6 to 7% less. 1 request over HTTP
   takes 1.5 ms of CPU in the place of 1.8, but gzip takes 3% longer (215 ms; curl: 259).
-- **OpenSSL 3.5.10:** it fixes two flaws that a QUIC server can reach in a client: a use after
-  free on a `CRYPTO` frame sent again, and stack data that was not set in the address of the
-  peer. `make` builds OpenSSL again when the submodule moves to another version.
+- **OpenSSL 4.1.1:** it fixes two flaws that a QUIC server can reach in a client, as 3.5.10
+  does: a use after free on a `CRYPTO` frame sent again, and stack data that was not set in the
+  address of the peer. `make` builds OpenSSL again when the submodule moves to another version.
+- **HTTP/3 takes large datagrams:** as curl's ngtcp2, securl tells the server that it takes
+  datagrams of up to 65527 bytes, where OpenSSL said 1200 (#40). Where the path lets them
+  through, as on loopback, the server sends fewer and larger packets. A download of 100 MB
+  takes 197 ms in the place of 261 (curl: 196). OpenSSL 4.1 has the setting; 3.5 does not.
 - **`-Z` without `-s`:** a transfer gives its start and its counts to the meter at most each
   100 ms, where it took the lock of the screen about ten times. 1000 requests, 50 at a time:
   33 ms in the place of 329 over HTTP/2, 46 in the place of 332 over HTTP/1.1 (curl: 21, 42).
