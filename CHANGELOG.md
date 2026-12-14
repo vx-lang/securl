@@ -9,6 +9,8 @@
   does: the first of `$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc`, `~/.curlrc` and
   `~/.config/curlrc` that exists (#44). `-q` as the first option turns it off. With no
   arguments, a URL in the file is enough.
+- **`--http3-only` through an HTTP proxy** fails with exit code 4. It used TCP. curl sends QUIC
+  through the proxy with CONNECT-UDP, which securl does not have yet (#46).
 
 ## 0.8.0 (2026-12-14)
 

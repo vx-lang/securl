@@ -453,6 +453,7 @@
 1  The URL's scheme is not `http` or `https`.
 2  The command line is wrong: an unknown option, or a value that is missing or bad.
 3  The URL is malformed.
+4  securl does not have the feature yet, such as HTTP/3 through an HTTP proxy.
 5  The proxy's name could not be looked up.
 6  The host's name could not be looked up.
 7  The connection failed.

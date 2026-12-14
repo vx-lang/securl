@@ -43,7 +43,7 @@ has the details.
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
 | TLS, proxy and limit tests (`make test-tls`) | 941 of 941 |
 | HTTP/2 tests (`make test-h2`) | 76 of 76 |
-| HTTP/3 tests (`make test-h3`) | 83 of 83 |
+| HTTP/3 tests (`make test-h3`) | 85 of 85 |
 | Unit tests (`make unit`) | 24 of 24 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
 | curl's 239 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 53 checked, 4 found and fixed |

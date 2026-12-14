@@ -3857,9 +3857,10 @@ fn is_cancel(e : RecvError) -> bool {
 const QUIC_HANDSHAKE_MS : i64 = 10000i64;
 
 /// Whether the connection of a request goes over QUIC alone, for HTTP/3: with `--http3-only`,
-/// or after Alt-Svc switched the transfer to HTTP/3, and HTTPS straight to the server. Through
-/// an HTTP proxy, the request goes over TCP, as in curl. HTTP/3 alone with something that it
-/// cannot do fails as in curl.
+/// or after Alt-Svc switched the transfer to HTTP/3, and HTTPS straight to the server. HTTP/3
+/// alone with something that it cannot do fails as in curl. curl sends QUIC through an HTTP
+/// proxy with CONNECT-UDP, which securl does not have yet, so `--http3-only` with one fails.
+/// After Alt-Svc, a request through a proxy goes over TCP.
 fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Failure> {
   if versions_of(cfg, proxy) != ALT_H3 {
     return Result<bool, Failure>::Ok(false);
@@ -3875,6 +3876,10 @@ fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Fai
   if proxy.used && is_socks(proxy.kind) {
     return Result<bool, Failure>::Err(fail_lit(URL_MALFORMAT,
       "HTTP/3 is not supported over a SOCKS proxy"));
+  }
+  if proxy.used && proxy.alt_versions == ALT_NONE {
+    return Result<bool, Failure>::Err(fail_lit(NOT_BUILT_IN,
+      "HTTP/3 through a proxy needs CONNECT-UDP, which securl does not have yet"));
   }
   return Result<bool, Failure>::Ok(!proxy.used);
 }

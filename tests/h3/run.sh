@@ -207,6 +207,9 @@ check "--http3-only with --unix-socket" 96 "" -sS $h3 --unix-socket "$work/none"
 has "  as curl says" "HTTP/3 cannot be used over UNIX domain sockets" "$work/stderr"
 check "--http3-only through SOCKS" 3 "" -sS $h3 -x socks5://127.0.0.1:1 "$base/"
 has "  as curl says" "HTTP/3 is not supported over a SOCKS proxy" "$work/stderr"
+# curl tunnels QUIC through an HTTP proxy with CONNECT-UDP. securl cannot yet, and says so.
+check "--http3-only through an HTTP proxy" 4 "" -sS $h3 -x http://127.0.0.1:1 "$base/"
+has "  with a message" "needs CONNECT-UDP" "$work/stderr"
 # --http3: QUIC first, and TCP when QUIC does not answer within half the happy eyeballs time.
 check "--http3" 0 "hello over h3
 3" -sS $ca --http3 -w '%{http_version}' "$ip/"
