@@ -65,7 +65,9 @@ the median wall time:
 | 1000 requests, 50 at a time, HTTP/2 | 422 ms | 13 ms | 20 ms | 0.6 |
 
 With 50 at a time, securl takes 1.6 to 1.7 times curl's CPU: 28, 66 and 34 ms over plain
-HTTP, HTTP/1.1 and HTTP/2, the median of 11 runs (curl: 18, 42 and 20).
+HTTP, HTTP/1.1 and HTTP/2, the median of 11 runs (curl: 18, 42 and 20). That is the price of
+its 4 workers, which take half of curl's time to 0.6 of it. On one worker
+(`VX_TASK_WORKERS=1`), securl takes about curl's CPU and time: 18, 44 and 22 ms.
 
 An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 15 MB of memory, as
 curl's (#36).
