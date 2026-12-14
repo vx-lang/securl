@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>securl: curl, rewritten in Vx</title>
+<meta name="description" content="securl is the curl command-line tool, rewritten in the memory-safe language Vx. HTTP/1.1, HTTP/2, HTTP/3 and HTTPS, with curl's options.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="mark" href="./">securl</a>
+  <nav>
+    <a href="docs/">Docs</a>
+    <a href="docs/advisories.html">Security</a>
+    <a href="https://github.com/vx-lang/securl">GitHub</a>
+  </nav>
+</header>
+
+<main>
+<section class="hero">
+  <h1>curl, rewritten in a memory-safe language</h1>
+  <p class="lead">securl is the curl command-line tool, written in <a href="https://vxlang.org/">Vx</a>.
+  It speaks HTTP/1.1, HTTP/2 and HTTP/3, over TLS or not, with curl's options, messages and exit
+  codes. TLS and QUIC come from OpenSSL. Everything else is Vx.</p>
+  <p class="actions">
+    <a class="button" href="docs/getting-started.html">Get started</a>
+    <a class="button quiet" href="https://github.com/vx-lang/securl">Source</a>
+  </p>
+</section>
+
+<section class="facts">
+  <div>
+    <p class="big">763 of 763</p>
+    <p>of the HTTP tests in curl's own test suite pass.</p>
+  </div>
+  <div>
+    <p class="big">76 of 239</p>
+    <p>of curl's security advisories are memory bugs. securl's protocol code has no raw pointers
+    and no <code>free</code>, and every index is checked. <a href="docs/advisories.html">All 239</a></p>
+  </div>
+  <div>
+    <p class="big">One door to C</p>
+    <p>Only <code>src/sys</code> may call C. The parsers get no rights to the network, the
+    files or the environment.</p>
+  </div>
+</section>
+
+<section>
+  <h2>About as fast as curl</h2>
+  <p>The median wall time of 5 runs against curl 8.23 built with <code>-O3</code>, on the same
+  machine and the same local nginx, on 2026-12-14. <a href="docs/testing.html#benchmarks">How it is measured</a></p>
+  <table>
+    <thead><tr><th>Transfer</th><th>securl</th><th>curl</th></tr></thead>
+    <tbody>
+      <tr><td>1 request over HTTP</td><td>1.5 ms</td><td>2.4 ms</td></tr>
+      <tr><td>1 request over HTTPS</td><td>4.0 ms</td><td>4.2 ms</td></tr>
+      <tr><td>100 MB over HTTP/2</td><td>63 ms</td><td>62 ms</td></tr>
+      <tr><td>100 MB over HTTP/3</td><td>197 ms</td><td>195 ms</td></tr>
+      <tr><td>100 MB of text with gzip</td><td>214 ms</td><td>259 ms</td></tr>
+      <tr><td>100 MB of text with zstd</td><td>123 ms</td><td>93 ms</td></tr>
+      <tr><td>100 MB upload over HTTP/3</td><td>336 ms</td><td>298 ms</td></tr>
+      <tr><td>1000 requests over HTTP/3, one after another</td><td>61 ms</td><td>76 ms</td></tr>
+      <tr><td>1000 requests over HTTP/2, 50 at a time</td><td>12 ms</td><td>19 ms</td></tr>
+    </tbody>
+  </table>
+  <p>zstd waits on a fix in the Vx compiler, and HTTP/3 uploads on OpenSSL's QUIC, which sends
+  small packets. The <a href="docs/testing.html#benchmarks">full table</a> has the other cases.</p>
+</section>
+
+<section>
+  <h2>Build</h2>
+<pre><code>git clone --recurse-submodules --shallow-submodules https://github.com/vx-lang/securl
+cd securl
+tools/build-vx.sh 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee ~/vx
+printf 'VXC = %s\nVX_LIBDIR = %s\n' ~/vx/bin/vxc ~/vx/lib &gt; config.mk
+make
+build/securl https://example.com/</code></pre>
+  <p>Linux on x86-64. <a href="docs/getting-started.html">Getting started</a> has what the build
+  needs.</p>
+</section>
+</main>
+
+<footer>
+  <p>securl is under curl's license. It is not a part of the curl project.
+  <a href="https://github.com/vx-lang/securl/blob/main/CHANGELOG.md">Changes</a></p>
+</footer>
+</body>
+</html>

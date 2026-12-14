@@ -1,0 +1,67 @@
+name: Pages
+
+# The site at https://vx-lang.github.io/securl/: the landing page in www/, and the book under
+# /docs/, which mdBook builds from the Markdown in docs/ (www/book/book.toml).
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'www/**'
+      - 'docs/**'
+      - 'tools/check-site-links.py'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time, and a run that is publishing finishes.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      MDBOOK_VERSION: '0.5.4'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mdBook
+        run: |
+          set -eu
+          url="https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "$url" | tar -xz -C "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build the book
+        run: mdbook build www/book
+
+      - name: Assemble the site
+        run: |
+          set -eu
+          mkdir -p _site/docs
+          cp www/index.html www/style.css www/favicon.svg _site/
+          cp -R build/book/* _site/docs/
+
+      - name: Check the links
+        run: python3 tools/check-site-links.py _site
+
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

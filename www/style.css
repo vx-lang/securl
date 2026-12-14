@@ -1,0 +1,66 @@
+/* The landing page. The docs under docs/ have mdBook's own styles. */
+:root {
+  --bg: #fbfbfa;
+  --fg: #1d1f21;
+  --muted: #5b6066;
+  --line: #e2e2df;
+  --card: #ffffff;
+  --accent: #0b6e4f;
+  --accent-fg: #ffffff;
+  --code: #f1f1ee;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171a;
+    --fg: #e6e6e3;
+    --muted: #a0a5ab;
+    --line: #2b2f34;
+    --card: #1c1f23;
+    --accent: #4cc39a;
+    --accent-fg: #0d1a14;
+    --code: #22262b;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+a { color: var(--accent); }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+code { background: var(--code); padding: 0.1em 0.3em; border-radius: 4px; }
+pre { background: var(--code); padding: 1em; border-radius: 8px; overflow-x: auto; line-height: 1.45; }
+pre code { background: none; padding: 0; }
+
+.bar, main, footer { max-width: 920px; margin: 0 auto; padding: 0 24px; }
+.bar { display: flex; align-items: center; justify-content: space-between; height: 64px; }
+.mark { font-weight: 700; font-size: 1.25em; color: var(--fg); text-decoration: none; letter-spacing: -0.01em; }
+nav a { margin-left: 20px; color: var(--muted); text-decoration: none; }
+nav a:hover { color: var(--fg); }
+
+section { margin: 56px 0; }
+.hero { margin-top: 48px; }
+h1 { font-size: 2.4em; line-height: 1.15; letter-spacing: -0.02em; margin: 0 0 16px; max-width: 18em; }
+h2 { font-size: 1.5em; letter-spacing: -0.01em; margin: 0 0 12px; }
+.lead { font-size: 1.15em; color: var(--muted); max-width: 40em; }
+.actions { margin-top: 24px; }
+.button {
+  display: inline-block; padding: 10px 18px; margin-right: 10px; border-radius: 8px;
+  background: var(--accent); color: var(--accent-fg); text-decoration: none; font-weight: 600;
+}
+.button.quiet { background: transparent; color: var(--fg); border: 1px solid var(--line); }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.facts div { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 20px; }
+.facts p { margin: 0; color: var(--muted); }
+.facts .big { font-size: 1.6em; font-weight: 700; color: var(--fg); margin-bottom: 6px; }
+
+table { border-collapse: collapse; width: 100%; margin-top: 12px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+th:not(:first-child), td:not(:first-child) { text-align: right; width: 7em; }
+th { color: var(--muted); font-weight: 600; }
+
+footer { border-top: 1px solid var(--line); padding-top: 16px; padding-bottom: 32px; color: var(--muted); font-size: 0.9em; }

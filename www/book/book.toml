@@ -1,0 +1,23 @@
+[book]
+title = "securl"
+authors = ["The securl authors"]
+description = "The curl command-line tool, rewritten in Vx: guides, security and design."
+language = "en"
+# The chapters are the Markdown files in docs/, which GitHub shows in the repository too.
+src = "../../docs"
+
+[build]
+# Out of the tree, with the other build output.
+build-dir = "../../build/book"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/vx-lang/securl"
+edit-url-template = "https://github.com/vx-lang/securl/edit/main/docs/{path}"
+site-url = "/securl/docs/"
+
+[output.html.search]
+enable = true
+limit-results = 20
+use-boolean-and = true
