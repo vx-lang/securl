@@ -1801,6 +1801,14 @@ fn add_data(cfg : &mut Config, kind : i32, value : &Vec<u8>) -> void {
   });
 }
 
+/// Whether option `id` refuses an empty value, as curl's `getstr` with DENY_BLANK. The options
+/// that check their values check this too, with their own code.
+fn denies_blank(id : i32) -> bool {
+  return id == OPT_REQUEST || id == OPT_URL || id == OPT_OUTPUT || id == OPT_RANGE
+    || id == OPT_CAPATH || id == OPT_PROXY_CAPATH || id == OPT_DUMP_HEADER || id == OPT_TRACE
+    || id == OPT_TRACE_ASCII;
+}
+
 /// Apply option `id` with `value` to `cfg`. `enable` is false for the `--no-` form of an option.
 /// `shown` is the option as the user wrote it, for error messages.
 fn apply(cfg : &mut Config, id : i32, value : &Vec<u8>, enable : bool, shown : &Vec<u8>)
@@ -2847,6 +2855,12 @@ fn set_time_cond(cfg : &mut Config, value : &Vec<u8>) -> void {
 /// Put the URL `url` in the first node that has none. `shown` is the option, or the URL itself,
 /// for the error of the etag options, which work on one URL only.
 fn add_url(cfg : &mut Config, url : &Vec<u8>, shown : &Vec<u8>) -> Result<i32, Failure> {
+  // As curl's `parse_url`: an empty word is no URL. For a URL with no option before it,
+  // `shown` is the URL, so the message names no option, as curl's does.
+  if url.len() == 0 {
+    return Result<i32, Failure>::Err(option_error(shown,
+      "blank argument where content is expected"));
+  }
   let at = url_slot(cfg);
   cfg.nodes[at].has_url = true;
   cfg.nodes[at].url = clone_bytes(url);
@@ -3166,6 +3180,10 @@ impl ArgParser {
   step : &mut Step) -> Result<i32, Failure> {
     if takes_value(id) {
       self.check_unicode(id, value);
+    }
+    if value.len() == 0 && denies_blank(id) {
+      return Result<i32, Failure>::Err(option_error(shown,
+        "blank argument where content is expected"));
     }
     if takes_file(id) && !self.globals.silent && value.len() > 1 && value.get(0) == 45u8 {
       let mut m = lit("The filename argument '");

@@ -1727,6 +1727,13 @@ stderr_has "  with curl's message" "curl: (59) failed setting signature algorith
 check "  but not over plain HTTP" 0 "hello over tls" -sS --ciphers nope "http://127.0.0.1:$http/"
 check "--ciphers is not blank" 2 "" -sS --ciphers '' "https://localhost:$https/"
 stderr_has "  with curl's message" "curl: option --ciphers: blank argument where content is expected"
+# As curl's getstr with DENY_BLANK: these options refuse an empty value too.
+for o in -X --url -o -r --capath --proxy-capath -D --trace --trace-ascii; do
+  check "$o is not blank" 2 "" -sS "$o" '' "http://127.0.0.1:$http/"
+  stderr_has "  with curl's message" "curl: option $o: blank argument where content is expected"
+done
+check "an empty URL is blank too" 2 "" -sS ''
+stderr_has "  with curl's message" "curl: option : blank argument where content is expected"
 # --no-alpn: no ALPN in the handshake, and no lines of -v about it. --no-sessionid: no session
 # of an earlier connection is resumed.
 check "--no-alpn" 0 "hello over tls" -sv --no-alpn --cacert "$certs/ca.pem" "https://localhost:$https/"

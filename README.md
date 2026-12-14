@@ -41,7 +41,7 @@ has the details.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 941 of 941 |
+| TLS, proxy and limit tests (`make test-tls`) | 961 of 961 |
 | HTTP/2 tests (`make test-h2`) | 76 of 76 |
 | HTTP/3 tests (`make test-h3`) | 85 of 85 |
 | Unit tests (`make unit`) | 24 of 24 |

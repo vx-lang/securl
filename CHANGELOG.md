@@ -9,6 +9,8 @@
   does: the first of `$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc`, `~/.curlrc` and
   `~/.config/curlrc` that exists (#44). `-q` as the first option turns it off. With no
   arguments, a URL in the file is enough.
+- **Empty values:** `-X`, `--url`, `-o`, `-r`, `--capath`, `--proxy-capath`, `-D`, `--trace`,
+  `--trace-ascii` and a URL refuse an empty value with exit code 2, as in curl.
 - **`--http3-only` through an HTTP proxy** fails with exit code 4. It used TCP. curl sends QUIC
   through the proxy with CONNECT-UDP, which securl does not have yet (#46).
 
