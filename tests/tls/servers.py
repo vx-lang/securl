@@ -502,6 +502,40 @@ class HaproxyServer(Server):
         return tls, address
 
 
+def drain(sock):
+    """Read what the client still sends, until it closes or for 5 seconds, then close."""
+    try:
+        sock.settimeout(5)
+        while sock.recv(65536):
+            pass
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+
+class RefusesWithAlert:
+    """A TLS server that refuses a client in the handshake, such as one with no certificate,
+    and whose alert must reach the client. A socket closed with bytes that it did not read sends
+    a reset, which can come before the alert, and the client then sees only the reset. So after
+    a failed handshake the server reads until the client closes."""
+
+    def __init__(self, address, handler, context):
+        super().__init__(address, handler)
+        self.context = context
+
+    def get_request(self):
+        sock, address = self.socket.accept()
+        tls = self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False)
+        try:
+            tls.do_handshake()
+        except OSError:
+            raw = socket.socket(fileno=tls.detach())
+            threading.Thread(target=drain, args=(raw,), daemon=True).start()
+            raise
+        return tls, address
+
+
 class UnixServer(socketserver.ThreadingUnixStreamServer):
     daemon_threads = True
 
@@ -689,6 +723,14 @@ class Proxy(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
 
 
+class MtlsServer(RefusesWithAlert, Server):
+    pass
+
+
+class MtlsProxy(RefusesWithAlert, Proxy):
+    pass
+
+
 class MuteHandler(socketserver.BaseRequestHandler):
     def handle(self):
         time.sleep(10)
@@ -761,8 +803,7 @@ def main():
                                  os.path.join(CERT_DIR, "server.key"))
     mtls_context.verify_mode = ssl.CERT_REQUIRED
     mtls_context.load_verify_locations(os.path.join(CERT_DIR, "client-ca.pem"))
-    mtls = Server(("127.0.0.1", 0), Handler)
-    mtls.socket = mtls_context.wrap_socket(mtls.socket, server_side=True)
+    mtls = MtlsServer(("127.0.0.1", 0), Handler, mtls_context)
     # The proxy again, over TLS with the certificate of the HTTPS server: an HTTPS proxy.
     tls_proxy = Proxy(("127.0.0.1", 0), ProxyHandler)
     tls_proxy.socket = context.wrap_socket(tls_proxy.socket, server_side=True)
@@ -779,8 +820,7 @@ def main():
     tls12 = Server(("127.0.0.1", 0), Handler)
     tls12.socket = tls12_context.wrap_socket(tls12.socket, server_side=True)
     haproxy = HaproxyServer(("127.0.0.1", 0), Handler, context)
-    mtls_proxy = Proxy(("127.0.0.1", 0), ProxyHandler)
-    mtls_proxy.socket = mtls_context.wrap_socket(mtls_proxy.socket, server_side=True)
+    mtls_proxy = MtlsProxy(("127.0.0.1", 0), ProxyHandler, mtls_context)
     opt_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     opt_context.load_cert_chain(os.path.join(CERT_DIR, "server.pem"),
                                 os.path.join(CERT_DIR, "server.key"))
