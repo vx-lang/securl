@@ -262,8 +262,8 @@
 -p, --proxytunnel
   Go through an HTTP proxy with `CONNECT`, also for `http://`.
 --noproxy <hosts>
-  Go to these hosts without the proxy: names, domains and addresses, separated by commas.
-  `*` means all.
+  Go to these hosts without the proxy: names, domains, addresses and address ranges such as
+  `10.0.0.0/8`, separated by commas. `*` alone means all.
 --proxy-header <header>
   Add a header to the requests to the proxy.
 --proxy1.0 <host[:port]>

@@ -1,0 +1,199 @@
+// Checks securl::noproxy against the cases of curl's unit test 1614 (tests/unit/unit1614.c),
+// for the lists of `--noproxy`, `no_proxy` and `NO_PROXY`: names, domains, IPv4 and IPv6
+// addresses, and address ranges.
+import core::result;
+import std::string;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::noproxy;
+
+struct Case {
+  host : Vec<u8>,
+  list : Vec<u8>,
+  want : bool
+}
+
+fn add(cases : &mut Vec<Case>, host : *const i8, list : *const i8, want : bool) -> void {
+  cases.push(Case { host : lit(host), list : lit(list), want : want });
+}
+
+fn show(m : &Vec<u8>) -> void {
+  match String::from_utf8(m) {
+    Result<String, Utf8Error>::Ok(text) => {
+      eprintln!("{}", text);
+    },
+    Result<String, Utf8Error>::Err(_e) => {}
+  }
+}
+
+/// `address` with each prefix length from `first` to `last`, which all must match it.
+fn add_prefixes(cases : &mut Vec<Case>, address : *const i8, first : i32, last : i32) -> void {
+  let mut bits = first;
+  while bits <= last {
+    let mut list = lit(address);
+    list.push(47u8);
+    push_u64(&mut list, bits as u64);
+    cases.push(Case { host : lit(address), list : list, want : true });
+    bits = bits + 1;
+  }
+}
+
+fn main() -> i32 {
+  let mut cases = Vec<Case>::with_capacity(0);
+  add(&mut cases, "192.160.0.1", "192.160.0.1/33", false);
+  add(&mut cases, "192.160.0.1", "192.160.0.1/32", true);
+  add(&mut cases, "192.160.0.1", "192.160.0.1/0", true);
+  add(&mut cases, "192.160.0.1", "192.160.0.1", true);
+  add(&mut cases, "192.160.0.1", "10.0.0.1/8", false);
+  add(&mut cases, "192.160.0.1", "10.0.0.1/32", false);
+  add(&mut cases, "192.160.0.1", "10.0.0.1", false);
+  add(&mut cases, "192.160.0.1", "10.0.0.1/0", true);
+  add(&mut cases, "192.160.0.1", "0.0.0.0/0", true);
+  add(&mut cases, "0.0.0.1", "0.0.0.0/0", true);
+  add(&mut cases, "127.0.0.1", "0.0.0.0/0", true);
+  add(&mut cases, "0.0.0.1", "0.0.0.0", false);
+  add(&mut cases, "127.0.0.1", "0.0.0.0", false);
+  add(&mut cases, "::1", "::1/0", true);
+  add(&mut cases, "::1", "0:0::1/128", true);
+  add(&mut cases, "::1", "0:0::1/129", false);
+  add(&mut cases, "fe80::ab47:4396:55c9:8474", "::/0", true);
+  add(&mut cases, "::1", "::/0", true);
+  add(&mut cases, "::1", "::", false);
+  add(&mut cases, "ac1d:f00d:cafe:deb7:ea57:face:f157:51de",
+    "ac1d:f00d:cafe:deb7:ea57:face:f157:51de",
+    true);
+  add(&mut cases, "ac1d:f00d:cafe:deb7:ea57:face:f157:51de",
+    "ac1d:f00d:cafe:deb7:ea57:face:f157:51de/0",
+    true);
+  add(&mut cases, "ac1d:f00d:cafe:deb7:ea57:face:f157:51de",
+    "ac1d:f00d:cafe:deb7:ea57:face:f157:51de/129",
+    false);
+  add(&mut cases, "www.example.com", "localhost .example.com .example.de", false);
+  add(&mut cases, "www.example.com", "localhost,.example.com,.example.de", true);
+  add(&mut cases, "www.example.com.", "localhost,.example.com,.example.de", true);
+  add(&mut cases, "example.com", "localhost,.example.com,.example.de", true);
+  add(&mut cases, "example.com.", "localhost,.example.com,.example.de", true);
+  add(&mut cases, "www.example.com", "localhost,.example.com.,.example.de", true);
+  add(&mut cases, "www.example.com", "localhost,www.example.com.,.example.de", true);
+  add(&mut cases, "example.com", "localhost,example.com,.example.de", true);
+  add(&mut cases, "example.com.", "localhost,example.com,.example.de", true);
+  add(&mut cases, "nexample.com", "localhost,example.com,.example.de", false);
+  add(&mut cases, "www.example.com", "localhost,example.com,.example.de", true);
+  add(&mut cases, "127.0.0.1", "127.0.0.1,localhost", true);
+  add(&mut cases, "127.0.0.1", "127.0.0.1,localhost,", true);
+  add(&mut cases, "127.0.0.1", "127.0.0.1/8,localhost,", true);
+  add(&mut cases, "127.0.0.1", "127.0.0.1/28,localhost,", true);
+  add(&mut cases, "127.0.0.1", "127.0.0.1/31,localhost,", true);
+  add(&mut cases, "127.0.0.1", "localhost,127.0.0.1", true);
+  add(&mut cases, "localhost", "localhost,127.0.0.1", true);
+  add(&mut cases, "localhost", "127.0.0.1,localhost", true);
+  add(&mut cases, "foobar", "barfoo", false);
+  add(&mut cases, "foobar", "foobar", true);
+  add(&mut cases, "192.168.0.1", "foobar", false);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/16", true);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/16a", false);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/16 ", true);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/a16", false);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/ 16", false);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/24", true);
+  add(&mut cases, "192.168.0.1", "192.168.0.0/32", false);
+  add(&mut cases, "192.168.0.1", "192.168.0.1/32", true);
+  add(&mut cases, "192.168.0.1", "192.168.0.1/33", false);
+  add(&mut cases, "192.168.0.1", "192.168.0.0", false);
+  add(&mut cases, "192.168.1.1", "192.168.0.0/24", false);
+  add(&mut cases, "192.168.1.1", "192.168.0.0/33", false);
+  add(&mut cases, "192.168.1.1", "foo, bar, 192.168.0.0/24", false);
+  add(&mut cases, "192.168.1.1", "foo, bar, 192.168.0.0/16", true);
+  add(&mut cases, "192.168.1.1", "0.0.0.0/0", true);
+  add(&mut cases, "192.168.1.1", "0.0.0.0", false);
+  add(&mut cases, "::1", "::/0", true);
+  add(&mut cases, "::1", "::", false);
+  add(&mut cases, "::1", "::/128", false);
+  add(&mut cases, "::1", "foo, bar, 192.168.0.0/16", false);
+  add(&mut cases, "::1", "foo, bar, ::1/64", true);
+  add(&mut cases, "::1", "::1/64", true);
+  add(&mut cases, "::1", "::1/96", true);
+  add(&mut cases, "::1", "::1/129", false);
+  add(&mut cases, "::1", "::1/128", true);
+  add(&mut cases, "::1", "::1/127", true);
+  add(&mut cases, "::1", "::1/a127", false);
+  add(&mut cases, "::1", "::1/127a", false);
+  add(&mut cases, "::1", "::1/ 127", false);
+  add(&mut cases, "::1", "::1/127 ", true);
+  add(&mut cases, "::1", "::1/126", true);
+  add(&mut cases, "::1", "::1/125", true);
+  add(&mut cases, "::1", "::1/124", true);
+  add(&mut cases, "::1", "::1/123", true);
+  add(&mut cases, "::1", "::1/122", true);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/65", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/66", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/67", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/68", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/69", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/70", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/71", false);
+  add(&mut cases, "2001:db8:8000::1", "2001:db8::/72", false);
+  add(&mut cases, "2001:db8::1", "2001:db8::/65", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/66", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/67", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/68", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/69", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/70", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/71", true);
+  add(&mut cases, "2001:db8::1", "2001:db8::/72", true);
+  add(&mut cases, "::1", "::1/129", false);
+  add(&mut cases, "bar", "foo, bar, ::1/64", true);
+  add(&mut cases, "BAr", "foo, bar, ::1/64", true);
+  add(&mut cases, "BAr", "foo,,,,,              bar, ::1/64", true);
+  add(&mut cases, "www.example.com", "foo, .example.com", true);
+  add(&mut cases, "www.example.com", "www2.example.com, .example.net", false);
+  add(&mut cases, "example.com", ".example.com, .example.net", true);
+  add(&mut cases, "nonexample.com", ".example.com, .example.net", false);
+  add_prefixes(&mut cases, "192.160.0.1", 1, 31);
+  add_prefixes(&mut cases, "ac1d:f00d:cafe:deb7:ea57:face:f157:51de", 1, 128);
+  // A name of 127 or 128 bytes that looks like an address, but is not one.
+  let mut long = lit("localhost,");
+  let mut k = 0;
+  while k < 12 {
+    push_lit(&mut long, "127.0.0.1.");
+    k = k + 1;
+  }
+  push_lit(&mut long, "127.0.0");
+  cases.push(Case { host : lit("127.0.0.1"), list : clone_bytes(&long), want : false });
+  long.push(46u8);
+  cases.push(Case { host : lit("127.0.0.1"), list : long, want : false });
+  // Not in curl's test: `*` names all hosts only when it is the whole list, an empty list or
+  // host names none, and the case of a name does not count.
+  add(&mut cases, "example.com", "*", true);
+  add(&mut cases, "10.0.0.1", "*", true);
+  add(&mut cases, "example.com", "localhost,*", false);
+  add(&mut cases, "example.com", " *", false);
+  add(&mut cases, "example.com", "", false);
+  add(&mut cases, "", "example.com", false);
+  add(&mut cases, "WWW.Example.COM", "example.com", true);
+  add(&mut cases, "10.1.2.3", "10.0.0.0/8", true);
+  add(&mut cases, "11.1.2.3", "10.0.0.0/8", false);
+  add(&mut cases, "fe80::1", "fe80::/10", true);
+  add(&mut cases, "fec0::1", "fe80::/10", false);
+  add(&mut cases, "10.0.0.1", "::ffff:10.0.0.1", false);
+
+  let mut failed = 0;
+  for c in cases.iter() {
+    if no_proxy_for(&c.list, &c.host) != c.want {
+      let mut m = clone_bytes(&c.host);
+      if c.want {
+        push_lit(&mut m, " should be in '");
+      } else {
+        push_lit(&mut m, " should not be in '");
+      }
+      append(&mut m, &c.list);
+      push_lit(&mut m, "'");
+      show(&m);
+      failed = failed + 1;
+    }
+  }
+  assert(failed == 0, "a host matched a --noproxy list as curl does not");
+  assert(cases.len() > 250, "all the cases ran");
+  return 0;
+}

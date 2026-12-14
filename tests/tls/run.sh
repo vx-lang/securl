@@ -429,6 +429,15 @@ curl_env="http_proxy=$p no_proxy=localhost,127.0.0.1"
 check "no_proxy" 0 "hello over tls" -sS "http://127.0.0.1:$http/"
 curl_env="http_proxy=$p NO_PROXY=*"
 check "NO_PROXY=*" 0 "hello over tls" -sS "http://127.0.0.1:$http/"
+curl_env="http_proxy=$p no_proxy=example.com,127.0.0.0/8"
+check "no_proxy with an address range" 0 "hello over tls" -sS "http://127.0.0.1:$http/"
+curl_env="http_proxy=$p"
+check "--noproxy with an address range" 0 "hello over tls" -sS --noproxy 127.0.0.0/8 \
+  "http://127.0.0.1:$http/"
+check "  and one that does not hold the host" 0 "405" -s --noproxy 10.0.0.0/8 -o /dev/null \
+  -w '%{http_code}' "http://127.0.0.1:$http/"
+check "  and * in a list is no wildcard" 0 "405" -s --noproxy 'example.com,*' -o /dev/null \
+  -w '%{http_code}' "http://127.0.0.1:$http/"
 curl_env="http_proxy=$p no_proxy=127.0.0.1"
 check "--noproxy '' wins over no_proxy" 0 "405" -s --noproxy '' -o /dev/null \
   -w '%{http_code}' "http://127.0.0.1:$http/"

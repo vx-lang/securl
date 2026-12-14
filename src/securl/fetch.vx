@@ -32,6 +32,7 @@ import securl::h3;
 import securl::hpack;
 import securl::hsts;
 import securl::http;
+import securl::noproxy;
 import securl::options;
 import securl::output;
 import securl::pin;
@@ -5612,34 +5613,6 @@ fn http_error(status : i32) -> Failure {
   let mut m = lit("The requested URL returned error: ");
   push_u64(&mut m, status as u64);
   return fail_with(HTTP_RETURNED_ERROR, m);
-}
-
-/// Whether `--noproxy` names `host`: `*`, the host itself, or a domain that it ends with.
-fn no_proxy_for(list : &Vec<u8>, host : &Vec<u8>) -> bool {
-  let mut start = 0;
-  while start < list.len() {
-    let mut end = find_byte(list, 44u8, start);
-    if end < 0 {
-      end = list.len();
-    }
-    let mut name = trim_blanks(&range_of(list, start, end));
-    start = end + 1;
-    if eq_lit(&name, "*") {
-      return true;
-    }
-    if name.len() > 0 && name.get(0) == 46u8 {
-      name = rest_from(&name, 1);
-    }
-    if name.len() == 0 || name.len() > host.len() {
-      continue;
-    }
-    let tail_start = host.len() - name.len();
-    if eq_nocase(&rest_from(host, tail_start), &name)
-       && (tail_start == 0 || host.get(tail_start - 1) == 46u8) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /// The first of the proxy variables `a` and `b` that is set, or an empty list. With `-v` it says

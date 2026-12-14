@@ -276,8 +276,8 @@ too.
 - <a id="--proxytunnel"></a>**`-p`, `--proxytunnel`**  
   Go through an HTTP proxy with `CONNECT`, also for `http://`.
 - <a id="--noproxy"></a>**`--noproxy <hosts>`**  
-  Go to these hosts without the proxy: names, domains and addresses, separated by commas.
-  `*` means all.
+  Go to these hosts without the proxy: names, domains, addresses and address ranges such as
+  `10.0.0.0/8`, separated by commas. `*` alone means all.
 - <a id="--proxy-header"></a>**`--proxy-header <header>`**  
   Add a header to the requests to the proxy.
 - <a id="--proxy1.0"></a>**`--proxy1.0 <host[:port]>`**  

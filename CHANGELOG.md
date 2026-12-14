@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- **`--noproxy`, `no_proxy` and `NO_PROXY`** take address ranges such as `10.0.0.0/8` and
+  `fe80::/10`, as curl does (#43). As in curl, `*` means all hosts only when it is the whole
+  list, a dot at the end of a name does not count, and a blank ends a name as a comma does.
+
 ## 0.8.0 (2026-12-14)
 
 About curl's speed on most transfers and less time on many small ones, OpenSSL 4.1, a website

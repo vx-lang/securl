@@ -1,0 +1,153 @@
+// The hosts that go to no proxy: the list of `--noproxy`, or of the `no_proxy` and `NO_PROXY`
+// variables. As libcurl's `proxy_check_noproxy`, in its lib/proxy.c.
+import core::option;
+import std::vec;
+import sys::text;
+import securl::address;
+import securl::bytes;
+
+/// Whether the list `list` names `host`. A list of only `*` names every host. A name in the
+/// list ends at a comma or a blank. A host name matches the same name, or a domain that it
+/// is in: `example.com` and `.example.com` both match `www.example.com`. A host that is an IP
+/// address matches the same address, or a range such as `10.0.0.0/8` or `fe80::/10`. A dot at
+/// the end of a name does not count.
+pub fn no_proxy_for(list : &Vec<u8>, host : &Vec<u8>) -> bool {
+  if host.len() == 0 || list.len() == 0 {
+    return false;
+  }
+  if eq_lit(list, "*") {
+    return true;
+  }
+  // The address of the host, with 4 bytes or 16, or none when the host is a name.
+  let mut address = Vec<u8>::with_capacity(0);
+  let v4 = parse_ipv4(host);
+  if v4.is_some() {
+    address = v4.unwrap();
+  } else {
+    let v6 = parse_ipv6(host);
+    if v6.is_some() {
+      address = v6.unwrap();
+    }
+  }
+  let mut name = clone_bytes(host);
+  if address.len() == 0 && name.get(name.len() - 1) == 46u8 {
+    name = range_of(&name, 0, name.len() - 1);
+  }
+  let n = list.len();
+  let mut p = 0;
+  while p < n {
+    while p < n && is_blank(list.get(p)) {
+      p = p + 1;
+    }
+    let start = p;
+    while p < n && !is_blank(list.get(p)) && list.get(p) != 44u8 {
+      p = p + 1;
+    }
+    if p > start {
+      let token = range_of(list, start, p);
+      if address.len() > 0 && address_in(&address, &token) {
+        return true;
+      }
+      if address.len() == 0 && name_in(&name, &token) {
+        return true;
+      }
+    }
+    // As libcurl: after the blanks, anything but a comma ends the list.
+    while p < n && is_blank(list.get(p)) {
+      p = p + 1;
+    }
+    if p == n || list.get(p) != 44u8 {
+      break;
+    }
+    while p < n && list.get(p) == 44u8 {
+      p = p + 1;
+    }
+  }
+  return false;
+}
+
+/// Whether the host name `name` is `token`, or in the domain `token`, as libcurl's
+/// `match_host`. One dot at either end of `token` does not count.
+fn name_in(name : &Vec<u8>, token : &Vec<u8>) -> bool {
+  let mut start = 0;
+  let mut end = token.len();
+  if token.get(end - 1) == 46u8 {
+    end = end - 1;
+  }
+  if end > start && token.get(start) == 46u8 {
+    start = start + 1;
+  }
+  let domain = range_of(token, start, end);
+  if domain.len() == name.len() {
+    return eq_nocase(&domain, name);
+  }
+  if domain.len() < name.len() {
+    let tail = name.len() - domain.len();
+    return name.get(tail - 1) == 46u8 && eq_nocase(&rest_from(name, tail), &domain);
+  }
+  return false;
+}
+
+/// Whether the address `a` (4 bytes or 16) is the address `token`, or in its range when it ends
+/// in `/` and the number of bits, as libcurl's `match_ip`, `cidr4_match` and `cidr6_match`.
+/// The address of `token` must be of the same family as `a`.
+fn address_in(a : &Vec<u8>, token : &Vec<u8>) -> bool {
+  if token.len() >= 128 {
+    return false;
+  }
+  let mut network = clone_bytes(token);
+  let mut bits = a.len() * 8;
+  let slash = find_byte(token, 47u8, 0);
+  if slash >= 0 {
+    let digits = rest_from(token, slash + 1);
+    if digits.len() == 0 {
+      return false;
+    }
+    bits = 0;
+    for b in digits.iter() {
+      if !is_digit(*b) {
+        return false;
+      }
+      bits = bits * 10 + ((*b - 48u8) as i32);
+      if bits > 128 {
+        return false;
+      }
+    }
+    if bits > a.len() * 8 {
+      return false;
+    }
+    network = range_of(token, 0, slash);
+  }
+  let mut parsed = Option<Vec<u8>>::None();
+  if a.len() == 4 {
+    parsed = parse_ipv4(&network);
+  } else {
+    parsed = parse_ipv6(&network);
+  }
+  match parsed {
+    Option<Vec<u8>>::Some(net) => {
+      return same_prefix(a, &net, bits);
+    },
+    Option<Vec<u8>>::None() => {
+      return false;
+    }
+  }
+}
+
+/// Whether the first `bits` bits of `a` and `b` are the same.
+fn same_prefix(a : &Vec<u8>, b : &Vec<u8>, bits : i32) -> bool {
+  let whole = bits / 8;
+  let mut i = 0;
+  while i < whole {
+    if a.get(i) != b.get(i) {
+      return false;
+    }
+    i = i + 1;
+  }
+  let rest = bits % 8;
+  if rest == 0 {
+    return true;
+  }
+  let mask = (255 << (8 - rest)) & 255;
+  return (((a.get(whole) ^ b.get(whole)) as i32) & mask) == 0;
+}

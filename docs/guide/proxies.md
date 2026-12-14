@@ -58,15 +58,14 @@ Without `-x`, securl reads the same variables as curl:
 ## Hosts that go direct
 
 `--noproxy`, or else `no_proxy` or `NO_PROXY`, lists the hosts that need no proxy, separated by
-commas. `example.com` matches that host and every name that ends in `.example.com`. `*`
+commas. `example.com` matches that host and every name that ends in `.example.com`. An
+address matches the same address, or a range such as `10.0.0.0/8` or `fe80::/10`. `*` alone
 matches all hosts.
 
 ```sh
-securl --noproxy localhost,.internal.example.com -x proxy.example.com:3128 https://example.com/
+securl --noproxy localhost,.internal.example.com,10.0.0.0/8 \
+  -x proxy.example.com:3128 https://example.com/
 ```
-
-curl also takes address ranges such as `10.0.0.0/8` there. securl does not yet: it matches an
-address only when it is written out in full.
 
 ## Two proxies
 
