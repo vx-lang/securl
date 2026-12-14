@@ -46,6 +46,19 @@ pub fn file_exists(files : &Files, name : &Vec<u8>) -> bool {
   }
 }
 
+/// Whether the file or folder `name` opens for reading, as curl's `checkhome` asks of a config
+/// file.
+pub fn file_opens(files : &Files, name : &Vec<u8>) -> bool {
+  match path_string(name) {
+    Option<String>::Some(path) => {
+      return File::open(files, &path, OpenMode::Read()).is_ok();
+    },
+    Option<String>::None() => {
+      return false;
+    }
+  }
+}
+
 /// All bytes of the file `name`. `-` means standard input, which `stdin` gives the right to
 /// read.
 pub fn read_file(files : &Files, stdin : &mut Stdin, name : &Vec<u8>) -> Result<Vec<u8>, Failure> {

@@ -292,13 +292,36 @@ console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>, parks :
   let args = words_of(command_line);
   let columns = columns_of(env);
   let mut parser = new_arg_parser();
+  // As curl's `operate`: the config file of the user comes first, unless the first word turns
+  // it off. An error in it stops the file, with curl's line about it, but not the command line.
+  let mut curlrc = Vec<u8>::with_capacity(0);
+  if args.len() == 0 || !skips_curlrc(args.get_ref(0)) {
+    curlrc = find_curlrc(files, env);
+    if curlrc.len() > 0 {
+      match read_config(&mut parser, &curlrc, files, env, stdin, console, columns,
+        CONFIG_MAX_LEVELS) {
+        Result<i32, ConfigError>::Ok(_n) => {},
+        Result<i32, ConfigError>::Err(_e) => {
+          curlrc = Vec<u8>::with_capacity(0);
+        }
+      }
+    }
+    // With no words at all, the file must name a URL.
+    if args.len() == 0 && !parser.has_url_now() {
+      console.to_stderr(&lit("curl: try 'curl --help' for more information\n"));
+      return FAILED_INIT;
+    }
+  }
   match read_command_line(&mut parser, &args, files, env, stdin, console, columns) {
-    Result<i32, Failure>::Ok(_n) => {},
+    Result<i32, Failure>::Ok(_n) => {
+      note_curlrc(console, &parser, &curlrc, columns);
+    },
     Result<i32, Failure>::Err(f) => {
       let mut m = lit("curl: ");
       append(&mut m, &f.message);
       push_lit(&mut m, "\ncurl: try 'curl --help' for more information\n");
       console.to_stderr(&m);
+      note_curlrc(console, &parser, &curlrc, columns);
       return f.code;
     }
   }
@@ -446,6 +469,57 @@ fn clone_env(vars : &Vec<EnvVar>) -> Vec<EnvVar> {
 
 // How deep config files of `-K` may name more config files: curl's CONFIG_MAX_LEVELS.
 const CONFIG_MAX_LEVELS : i32 = 5;
+
+/// The config file of the user, as curl's `findfile(".curlrc")` on Linux: the first that opens
+/// of `$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc` and `$HOME/.curlrc`, and then, when
+/// `XDG_CONFIG_HOME` is not set, `$CURL_HOME/.config/curlrc` and `$HOME/.config/curlrc`. An
+/// empty variable counts as not set. An empty result means none. curl last tries the home
+/// folder of the password database, which securl does not read.
+fn find_curlrc(files : &Files, env : &Environment) -> Vec<u8> {
+  let curl_home = env_var(env, "CURL_HOME");
+  let xdg = env_var(env, "XDG_CONFIG_HOME");
+  let home = env_var(env, "HOME");
+  let mut tries = Vec<Vec<u8>>::with_capacity(0);
+  if curl_home.len() > 0 {
+    tries.push(lit_then_lit(&curl_home, "/.curlrc"));
+  }
+  if xdg.len() > 0 {
+    tries.push(lit_then_lit(&xdg, "/curlrc"));
+  }
+  if home.len() > 0 {
+    tries.push(lit_then_lit(&home, "/.curlrc"));
+  }
+  if xdg.len() == 0 {
+    if curl_home.len() > 0 {
+      tries.push(lit_then_lit(&curl_home, "/.config/curlrc"));
+    }
+    if home.len() > 0 {
+      tries.push(lit_then_lit(&home, "/.config/curlrc"));
+    }
+  }
+  for path in tries.iter() {
+    if file_opens(files, path) {
+      return clone_bytes(path);
+    }
+  }
+  return Vec<u8>::with_capacity(0);
+}
+
+/// Whether the first word of the command line turns the config file of the user off, as in
+/// curl: a word that starts with `-q`, or `--disable`.
+fn skips_curlrc(first : &Vec<u8>) -> bool {
+  return (first.len() >= 2 && first.get(0) == 45u8 && first.get(1) == 113u8)
+    || eq_lit(first, "--disable");
+}
+
+/// With `-v` or a trace and no `-s`, curl's note of the config file of the user that it read.
+fn note_curlrc(console : &mut Console, parser : &ArgParser, path : &Vec<u8>, columns : i32)
+-> void {
+  if path.len() > 0 && parser.tracing_now() && !parser.silent_now() {
+    let text = lit_then("Read config file from '", &lit_then_lit(path, "'"));
+    console.to_stderr(&message_lines("Note: ", &text, columns));
+  }
+}
 
 /// Read the command line into `parser`, with the config file of each `-K`, which the tool
 /// reads with its file right. The parser itself cannot open a file.

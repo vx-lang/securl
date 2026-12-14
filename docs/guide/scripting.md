@@ -18,8 +18,12 @@ url = "https://example.com/api/status"
 ```
 
 A line holds one option, with or without its dashes, and its value after a space, `=` or `:`.
-A value with spaces goes in quotes. `#` starts a comment. `-K -` reads standard input. Unlike
-curl, securl does not read `~/.curlrc` by itself: give it with `-K`.
+A value with spaces goes in quotes. `#` starts a comment. `-K -` reads standard input.
+
+Before the command line, securl reads the config file of the user, as curl does: the first of
+`$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc`, `~/.curlrc` and `~/.config/curlrc` that
+exists. `-v` says which one. A script that must not depend on it gives `-q` as its first
+option.
 
 ## Several requests: `--next`
 

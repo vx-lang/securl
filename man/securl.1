@@ -588,7 +588,7 @@ Write C source that does the same transfers with libcurl.
 Read options from \fB<file>\fR, one on each line; \fB\-\fR is standard input.
 .TP
 \fB\-q\fR, \fB\-\-disable\fR
-Accepted, for curl's sake: securl reads no \fB.curlrc\fR.
+As the first option: do not read \fB~/.curlrc\fR.
 .TP
 \fB\-\-variable\fR \fIname=value\fR
 Set a variable for \fB\-\-expand\-\fR options: \fBname=text\fR, \fBname@file\fR, or \fB%NAME\fR for an environment variable. \fB\-\-expand\-OPTION\fR puts \fB{{name}}\fR into the value of \fBOPTION\fR.
@@ -624,8 +624,14 @@ The file and folder of certificate authorities, when no CURL_CA_BUNDLE is set.
 \fBNETRC\fR
 The .netrc file of \-n, in the place of ~/.netrc.
 .TP
+\fBCURL_HOME\fR
+Where .curlrc is, before XDG_CONFIG_HOME and HOME.
+.TP
+\fBXDG_CONFIG_HOME\fR
+Where curlrc (with no dot) is, before HOME.
+.TP
 \fBHOME\fR
-Where ~/.netrc is.
+Where ~/.curlrc and ~/.netrc are.
 .TP
 \fBCOLUMNS\fR
 The width of the terminal, for the progress bar and messages.

@@ -3536,6 +3536,16 @@ impl ArgParser {
     return true;
   }
 
+  /// Whether `-v` or a trace is in force so far.
+  pub fn tracing_now(self : &ArgParser) -> bool {
+    return self.globals.trace_type != TRACE_NONE;
+  }
+
+  /// Whether some group so far has a URL.
+  pub fn has_url_now(self : &ArgParser) -> bool {
+    return self.groups.len() > 0 || has_url(&self.current);
+  }
+
   /// Whether `-s` is in force so far, for the warnings while the command line is read.
   pub fn silent_now(self : &ArgParser) -> bool {
     return self.globals.silent;

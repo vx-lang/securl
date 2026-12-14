@@ -5,6 +5,10 @@
 - **`--noproxy`, `no_proxy` and `NO_PROXY`** take address ranges such as `10.0.0.0/8` and
   `fe80::/10`, as curl does (#43). As in curl, `*` means all hosts only when it is the whole
   list, a dot at the end of a name does not count, and a blank ends a name as a comma does.
+- **`~/.curlrc`:** securl reads the config file of the user before the command line, as curl
+  does: the first of `$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc`, `~/.curlrc` and
+  `~/.config/curlrc` that exists (#44). `-q` as the first option turns it off. With no
+  arguments, a URL in the file is enough.
 
 ## 0.8.0 (2026-12-14)
 

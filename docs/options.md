@@ -457,7 +457,7 @@ too.
 - <a id="--config"></a>**`-K`, `--config <file>`**  
   Read options from `<file>`, one on each line; `-` is standard input.
 - <a id="--disable"></a>**`-q`, `--disable`**  
-  Accepted, for curl's sake: securl reads no `.curlrc`.
+  As the first option: do not read `~/.curlrc`.
 - <a id="--variable"></a>**`--variable <name=value>`**  
   Set a variable for `--expand-` options: `name=text`, `name@file`, or `%NAME` for an
   environment variable. `--expand-OPTION` puts `{{name}}` into the value of `OPTION`.

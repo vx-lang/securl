@@ -13,6 +13,11 @@ root=$(cd "$here/../.." && pwd)
 curl=${CURL:-$root/build/securl}
 certs=$here/certs
 work=$root/build/tls-tests
+# securl reads ~/.curlrc as curl does: a home of its own keeps the config file of the user
+# out of the checks.
+HOME=$work/home
+export HOME
+unset CURL_HOME XDG_CONFIG_HOME
 mkdir -p "$work"
 : > "$work/proxy.log"
 : > "$work/ports"
@@ -1448,6 +1453,61 @@ stderr_has "  gets curl's warning" "Warning: Warning: Failed to open /no-such-di
 printf 'stderr = "%s"\nurl = "hej://moo"\n' "$work/stderr.txt" > "$work/stderr.cfg"
 check "--stderr in a config file" 1 "" -K "$work/stderr.cfg"
 file_is "  works too" "$work/stderr.txt" 'curl: (1) Protocol "hej" not supported'
+# The config file of the user, as curl finds it: $CURL_HOME/.curlrc, $XDG_CONFIG_HOME/curlrc,
+# ~/.curlrc, then .config/curlrc in $CURL_HOME and ~ when XDG_CONFIG_HOME is not set.
+rc=$work/rc
+hello="hello over tls"
+mkdir -p "$rc/a" "$rc/b" "$rc/x" "$rc/c/.config" "$rc/u" "$rc/bad" "$rc/none"
+printf '# a comment\nwrite-out = "rc:a"\n' > "$rc/a/.curlrc"
+printf -- '-w rc:b\n' > "$rc/b/.curlrc"
+printf 'write-out = "rc:xdg"\n' > "$rc/x/curlrc"
+printf 'write-out = "rc:config"\n' > "$rc/c/.config/curlrc"
+printf 'url = "http://127.0.0.1:%s/"\nwrite-out = "rc:url"\n' "$http" > "$rc/u/.curlrc"
+printf 'write-out = "rc:bad"\n--no-such-option\nsilent\n' > "$rc/bad/.curlrc"
+curl_env="HOME=$rc/a"
+check "~/.curlrc" 0 "$hello
+rc:a" -sS "http://127.0.0.1:$http/"
+check "  not with -q first" 0 "hello over tls" -q -sS "http://127.0.0.1:$http/"
+check "  nor with --disable first" 0 "hello over tls" --disable -sS "http://127.0.0.1:$http/"
+check "  but with -q later on" 0 "$hello
+rc:a" -sS -q "http://127.0.0.1:$http/"
+check "  and the command line wins" 0 "$hello
+rc:cmd" -sS -w rc:cmd \
+  "http://127.0.0.1:$http/"
+curl_env="COLUMNS=1000 HOME=$rc/a"
+check "  -v says so" 0 "rc:a" -v -o /dev/null "http://127.0.0.1:$http/"
+stderr_has "  with curl's note" "Note: Read config file from '$rc/a/.curlrc'"
+check "  and -s says nothing" 0 "rc:a" -v -s -o /dev/null "http://127.0.0.1:$http/"
+stderr_lacks "  of it" "Note: Read config file"
+curl_env="HOME=$rc/a CURL_HOME=$rc/b"
+check "\$CURL_HOME/.curlrc first" 0 "$hello
+rc:b" -sS "http://127.0.0.1:$http/"
+curl_env="HOME=$rc/a XDG_CONFIG_HOME=$rc/x"
+check "\$XDG_CONFIG_HOME/curlrc before ~/.curlrc" 0 "$hello
+rc:xdg" -sS \
+  "http://127.0.0.1:$http/"
+curl_env="HOME=$rc/c"
+check "~/.config/curlrc" 0 "$hello
+rc:config" -sS "http://127.0.0.1:$http/"
+curl_env="HOME=$rc/none CURL_HOME=$rc/c"
+check "  and \$CURL_HOME/.config/curlrc" 0 "$hello
+rc:config" -sS \
+  "http://127.0.0.1:$http/"
+curl_env="HOME=$rc/c XDG_CONFIG_HOME=$rc/none"
+check "  but not with XDG_CONFIG_HOME set" 0 "hello over tls" -sS "http://127.0.0.1:$http/"
+curl_env="HOME=$rc/u"
+check "a URL in it is enough with no arguments" 0 "$hello
+rc:url"
+curl_env="HOME=$rc/none"
+check "no arguments and no URL" 2 ""
+file_is "  says what curl says" "$work/stderr" "curl: try 'curl --help' for more information"
+curl_env="COLUMNS=1000 HOME=$rc/bad"
+check "an unknown option in it stops the file, not the run" 0 "$hello
+rc:bad" -S \
+  "http://127.0.0.1:$http/"
+stderr_has "  with curl's error" \
+  "curl: $rc/bad/.curlrc:2 config file option '--no-such-option' is unknown"
+curl_env=
 # Connection reuse: a connection stays open after a transfer, and a later request for the same
 # place uses it, as in curl. %{num_connects} counts the new connections of each transfer.
 nc='%{num_connects}\n'

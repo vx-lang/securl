@@ -11,6 +11,11 @@ root=$(cd "$here/../.." && pwd)
 curl=${CURL:-$root/build/securl}
 certs=$root/tests/tls/certs
 work=$root/build/h3-tests
+# securl reads ~/.curlrc as curl does: a home of its own keeps the config file of the user
+# out of the checks.
+HOME=$work/home
+export HOME
+unset CURL_HOME XDG_CONFIG_HOME
 venv=$root/build/h3-venv
 mkdir -p "$work"
 if [ ! -x "$venv/bin/python" ] || ! "$venv/bin/python" -c "import aioquic" 2>/dev/null; then

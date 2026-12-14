@@ -253,7 +253,9 @@ MAN_ENVIRONMENT = [
     ("SSL_CERT_FILE, SSL_CERT_DIR", "The file and folder of certificate authorities, when no "
      "CURL_CA_BUNDLE is set."),
     ("NETRC", "The .netrc file of -n, in the place of ~/.netrc."),
-    ("HOME", "Where ~/.netrc is."),
+    ("CURL_HOME", "Where .curlrc is, before XDG_CONFIG_HOME and HOME."),
+    ("XDG_CONFIG_HOME", "Where curlrc (with no dot) is, before HOME."),
+    ("HOME", "Where ~/.curlrc and ~/.netrc are."),
     ("COLUMNS", "The width of the terminal, for the progress bar and messages."),
     ("VX_TASK_WORKERS", "The number of threads that the transfers of -Z run on. The default is "
      "4."),
