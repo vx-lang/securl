@@ -14,7 +14,8 @@
 #   src/securl/netrc.vx    reads the entry of a `.netrc` file, for auth.vx
 #
 # The raw values of `-u` and `--oauth2-bearer` go from the parser through fetch.vx to auth.vx's
-# server_credential, which binds them to where they may go before anything sends them.
+# server_credential, which binds them to where they may go before anything sends them. A
+# password typed on the terminal for `-u` or `-U` joins that raw value in src/cli/tool.vx.
 #
 #   tools/check-secrets.sh
 set -u

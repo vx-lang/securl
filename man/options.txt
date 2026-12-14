@@ -165,8 +165,8 @@
 
 @group Authentication
 -u, --user <user:password>
-  Log in to the server with `<user>` and `<password>`. With no password, securl sends an
-  empty one: it does not ask for it.
+  Log in to the server with `<user>` and `<password>`. With no `:` and password, securl asks
+  for the password on the terminal, as curl does.
 --basic
   Use Basic authentication. This is the default.
 --digest
@@ -252,7 +252,7 @@
 -x, --proxy <[protocol://]host[:port]>
   Use a proxy: `http://`, `https://`, `socks4://`, `socks4a://`, `socks5://` or `socks5h://`.
 -U, --proxy-user <user:password>
-  Log in to the proxy.
+  Log in to the proxy. With no password, securl asks for it.
 --proxy-basic
   Use Basic authentication with the proxy.
 --proxy-digest

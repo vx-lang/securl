@@ -176,8 +176,8 @@ too.
 ## Authentication
 
 - <a id="--user"></a>**`-u`, `--user <user:password>`**  
-  Log in to the server with `<user>` and `<password>`. With no password, securl sends an
-  empty one: it does not ask for it.
+  Log in to the server with `<user>` and `<password>`. With no `:` and password, securl asks
+  for the password on the terminal, as curl does.
 - <a id="--basic"></a>**`--basic`**  
   Use Basic authentication. This is the default.
 - <a id="--digest"></a>**`--digest`**  
@@ -266,7 +266,7 @@ too.
 - <a id="--proxy"></a>**`-x`, `--proxy <[protocol://]host[:port]>`**  
   Use a proxy: `http://`, `https://`, `socks4://`, `socks4a://`, `socks5://` or `socks5h://`.
 - <a id="--proxy-user"></a>**`-U`, `--proxy-user <user:password>`**  
-  Log in to the proxy.
+  Log in to the proxy. With no password, securl asks for it.
 - <a id="--proxy-basic"></a>**`--proxy-basic`**  
   Use Basic authentication with the proxy.
 - <a id="--proxy-digest"></a>**`--proxy-digest`**  

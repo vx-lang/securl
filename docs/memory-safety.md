@@ -9,24 +9,24 @@ securl is four Vx packages. The Makefile builds three of them with `--no-trusted
 | `securl` (`src/securl`) | the protocols, parsers and decoders | refused by the compiler |
 | `cli` (`src/cli`) | the tool: options, files to read, transfers to run | refused by the compiler |
 | `disk` (`src/disk`) | every file that securl opens | refused by the compiler |
-| `sys` (`src/sys`) | OpenSSL, sockets, the list of interfaces, byte copies | allowed, and listed |
+| `sys` (`src/sys`) | OpenSSL, sockets, the list of interfaces, the terminal, byte copies | allowed, and listed |
 
 In a package built with `--no-trusted-code`, vxc refuses `unsafe` blocks and functions, `extern`
 functions (calls to C), `mlir!` blocks, `extern impl` and `unsafe impl`. `src/main.vx` sits
 outside the packages, so the flag cannot check it. It is one line, which hands the rights of the
 program to `cli`.
 
-`make audit` lists every trusted item that is left: 466 on 2026-12-14.
+`make audit` lists every trusted item that is left: 477 on 2026-12-14.
 
 | File | Items | What they do |
 |---|---|---|
 | `tls.vx` | 392 | OpenSSL: TLS, QUIC, certificates, the trace of `-v` |
 | `ifaddr.vx` | 21 | the addresses of the network interfaces, for `--interface` |
+| `console.vx` | 17 | whether the output is a terminal, the local time, `SIGPIPE`, and a password typed with the echo off |
 | `copy.vx` | 15 | copies of byte ranges, checked before they copy |
 | `udp.vx` | 12 | the UDP socket of QUIC |
 | `hash.vx` | 10 | MD5 and the SHA-2 hashes from OpenSSL, and random bytes, for Digest |
 | `socket.vx` | 6 | socket options such as `TCP_NODELAY` and the type of service |
-| `console.vx` | 6 | whether the output is a terminal, the local time, `SIGPIPE` |
 | `text.vx` | 4 | the bytes of string literals |
 
 ## What safe Vx gives
@@ -75,7 +75,7 @@ file or a socket, and the compiler checks it.
 
 ## What securl trusts
 
-- The 466 items of `src/sys`, listed by `make audit`.
+- The 477 items of `src/sys`, listed by `make audit`.
 - OpenSSL, for TLS, QUIC, the hashes of Digest and random bytes. It is C.
 - Vx's compiler, its standard library and its runtime. The standard library has trusted code
   of its own: `vxc --audit-library` lists it. Vx is young, and its checks have had bugs, such as

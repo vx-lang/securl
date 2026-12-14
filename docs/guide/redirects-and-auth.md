@@ -45,7 +45,8 @@ securl --anyauth -u alice:secret https://example.com/private
 server first and picks what it offers. `--basic` goes back to Basic. securl has no NTLM,
 Negotiate or Kerberos.
 
-securl does not ask for a password: `-u alice` sends an empty one. curl asks on the terminal.
+With `-u alice`, securl asks for the password on the terminal, with the echo off, as curl does.
+With no terminal, it reads one line of standard input. `-u alice:` sends an empty password.
 
 ## Tokens and signatures
 

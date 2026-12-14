@@ -347,6 +347,18 @@ console : &mut Console, command_line : &Vec<String>, gate : &Mutex<i32>, parks :
       time_of_file(console, files, cfg);
     }
   }
+  // As curl's `get_args`, before any transfer: a user with no password gets asked for one.
+  let mut asked = 0;
+  for cfg in groups.iter_mut() {
+    if cfg.has_user && !cfg.has_bearer {
+      cfg.user = with_password(console, stdin, &cfg.user, "host", asked, group_count);
+    }
+    if cfg.has_proxy_user {
+      cfg.proxy_user = with_password(console, stdin, &cfg.proxy_user, "proxy", asked,
+        group_count);
+    }
+    asked = asked + 1;
+  }
   for cfg in groups.iter_mut() {
     ca_from_env(env, cfg);
     if cfg.use_netrc || cfg.netrc_optional || cfg.has_netrc_file {
@@ -469,6 +481,45 @@ fn clone_env(vars : &Vec<EnvVar>) -> Vec<EnvVar> {
 
 // How deep config files of `-K` may name more config files: curl's CONFIG_MAX_LEVELS.
 const CONFIG_MAX_LEVELS : i32 = 5;
+
+// The longest password that curl reads from the terminal: its buffer of 2048 bytes, less one.
+const PASSWORD_LIMIT : i32 = 2047;
+
+/// The `user:password` of `-u` or `-U`, as curl's `checkpasswd`. When `userpwd` has no `:` and
+/// does not start with `;`, it asks for the password on the terminal, with the echo off, and
+/// puts it after `userpwd`. `kind` is `host` or `proxy`, and `index` the group of the command
+/// line, of `groups`, which the question names when there are more than one.
+fn with_password(console : &mut Console, stdin : &mut Stdin, userpwd : &Vec<u8>,
+kind : *const i8, index : i32, groups : i32) -> Vec<u8> {
+  if find_byte(userpwd, 58u8, 0) >= 0 || (userpwd.len() > 0 && userpwd.get(0) == 59u8) {
+    return clone_bytes(userpwd);
+  }
+  // The login options after a `;` are not part of the name in the question.
+  let mut user = clone_bytes(userpwd);
+  let options = find_byte(userpwd, 59u8, 0);
+  if options >= 0 {
+    user = range_of(userpwd, 0, options);
+  }
+  let mut prompt = lit("Enter ");
+  push_lit(&mut prompt, kind);
+  push_lit(&mut prompt, " password for user '");
+  append(&mut prompt, &user);
+  push_lit(&mut prompt, "'");
+  if index > 0 || groups > 1 {
+    push_lit(&mut prompt, " on URL #");
+    push_i64(&mut prompt, (index + 1) as i64);
+  }
+  push_lit(&mut prompt, ":");
+  let mut terminal = quiet_terminal(stdin);
+  console.to_stderr(&prompt);
+  let password = terminal.read_line(PASSWORD_LIMIT);
+  console.to_stderr(&lit("\n"));
+  terminal.restore();
+  let mut out = clone_bytes(userpwd);
+  out.push(58u8);
+  append(&mut out, &password);
+  return out;
+}
 
 /// The config file of the user, as curl's `findfile(".curlrc")` on Linux: the first that opens
 /// of `$CURL_HOME/.curlrc`, `$XDG_CONFIG_HOME/curlrc` and `$HOME/.curlrc`, and then, when

@@ -210,7 +210,7 @@ Keep a POST after a 303.
 .SS Authentication
 .TP
 \fB\-u\fR, \fB\-\-user\fR \fIuser:password\fR
-Log in to the server with \fB<user>\fR and \fB<password>\fR. With no password, securl sends an empty one: it does not ask for it.
+Log in to the server with \fB<user>\fR and \fB<password>\fR. With no \fB:\fR and password, securl asks for the password on the terminal, as curl does.
 .TP
 \fB\-\-basic\fR
 Use Basic authentication. This is the default.
@@ -330,7 +330,7 @@ Ask for the server's OCSP response, and fail unless it says the certificate is g
 Use a proxy: \fBhttp://\fR, \fBhttps://\fR, \fBsocks4://\fR, \fBsocks4a://\fR, \fBsocks5://\fR or \fBsocks5h://\fR.
 .TP
 \fB\-U\fR, \fB\-\-proxy\-user\fR \fIuser:password\fR
-Log in to the proxy.
+Log in to the proxy. With no password, securl asks for it.
 .TP
 \fB\-\-proxy\-basic\fR
 Use Basic authentication with the proxy.

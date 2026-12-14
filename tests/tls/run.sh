@@ -1584,6 +1584,42 @@ other_port="https://127.0.0.1:$https/secrets"
 sent="auth=Basic YTpi cookie=c=1"
 none="auth= cookie="
 check "credentials: go to the server" 0 "$sent" -s -u a:b -b c=1 "$here_s"
+# -u or -U with no password asks for it, as curl's getpass_r: on the terminal with the echo off,
+# or on standard input when there is no terminal. setsid runs securl with no terminal.
+# asks NAME EXPECTED_STDOUT INPUT CURL_ARGUMENTS...: as check, with INPUT on standard input.
+asks() {
+  name=$1
+  want_out=$2
+  input=$3
+  shift 3
+  out=$(printf '%s' "$input" | setsid -w timeout 20 "$curl" "$@" 2> "$work/stderr")
+  got=$?
+  if [ "$got" -ne 0 ] || [ "$out" != "$want_out" ]; then
+    echo "FAIL $name: exit $got (want 0), output '$out' (want '$want_out')"
+    sed 's/^/     stderr: /' "$work/stderr"
+    fail=1
+  else
+    echo "ok   $name"
+  fi
+}
+if command -v setsid > /dev/null 2>&1; then
+  asks "-u with no password asks for it" "auth=Basic YWxpY2U6c2VjcmV0 cookie=" 'secret
+' -sS -u alice "$here_s"
+  file_is "  as curl asks" "$work/stderr" "Enter host password for user 'alice':"
+  asks "  and -U for the proxy's" "hello over tls" 'secret
+' -sS -U bob -x "http://127.0.0.1:$proxy" --cacert "$certs/ca.pem" "https://localhost:$https/"
+  file_is "  as curl asks" "$work/stderr" "Enter proxy password for user 'bob':"
+  asks "  in each group, which it names" "$(two "auth=Basic YWxpY2U6c2VjcmV0 cookie=" \
+    "auth=Basic Ym9iOg== cookie=")" 'secret
+' -sS -u alice "$here_s" --next -u bob "$here_s"
+  file_is "  as curl asks" "$work/stderr" "$(two "Enter host password for user 'alice' on URL #1:" \
+    "Enter host password for user 'bob' on URL #2:")"
+  asks "  but not with a : after the user" "auth=Basic YWxpY2U6 cookie=" 'secret
+' -sS -u alice: "$here_s"
+  file_is "  so it asks nothing" "$work/stderr" ""
+else
+  echo "skip   -u with no password: no setsid"
+fi
 check "credentials: a redirect on the same server keeps them" 0 "$sent" -s -L -u a:b -b c=1 \
   "$to$here_s"
 check "credentials: not after a redirect to another host" 0 "$none" -s -L -u a:b -b c=1 \
