@@ -192,6 +192,10 @@ has "  as curl says" "Failed to connect to 127.0.0.1:$port after " "$work/stderr
 has "  with the text of the code" "SSL peer certificate or SSH remote key was not OK" \
   "$work/stderr"
 check "-k" 0 "hello over h3" -sSk $h3 "$ip/"
+# As over TCP and in curl: a file that holds no CRL fails, and --cert-status needs an OCSP
+# response that says the certificate is good, which this server does not staple.
+check "--crlfile with a file that holds no CRL" 82 "" -sS $ca $h3 --crlfile "$certs/ca.pem" "$ip/"
+check "--cert-status with no OCSP response" 91 "" -sS $ca $h3 --cert-status "$ip/"
 check "--http3-only with http://" 3 "" -sS $h3 "http://127.0.0.1:$port/"
 has "  as curl says" "HTTP/3 requested for non-HTTPS URL" "$work/stderr"
 check "--http3-only with --unix-socket" 96 "" -sS $h3 --unix-socket "$work/none" "$base/"

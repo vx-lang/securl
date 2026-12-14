@@ -137,6 +137,8 @@
   With less work for each request (no copy of the TLS session of a reused connection, nor of
   the rest of the buffer of HTTP/3): 1000 requests over HTTP/3 take 87 ms in the place of 102
   (curl: 77).
+- **Fixed:** over HTTP/3, `--cert-status` and a `--crlfile` that did not load checked nothing:
+  the transfer went on, where TCP and curl fail with 91 and 82. Now QUIC runs the same checks.
 - **Fixed:** `-Z` over HTTP/2 opened up to 100 streams on a new connection before the
   SETTINGS of the server came, and each stream that the server refused above its limit was a
   try of the transfer, as was a request that waited for a stream when the server sent GOAWAY.

@@ -3494,10 +3494,14 @@ impl NetStream {
       // A write takes what the flow control of QUIC allows, and says how much.
       SSL_ctrl(ssl, SSL_CTRL_MODE, SSL_MODE_ENABLE_PARTIAL_WRITE, 0 as *const i8);
     }
+    // As over TCP: a CRL file that did not load fails the connection, and with `--cert-status`
+    // the OCSP response that the server stapled must say that the certificate is good.
+    let _crl = crl_check(config)?;
     loop {
       let r = unsafe { SSL_connect(ssl) };
       if r == 1 {
         let _named = check_peer_name(ssl, &identity)?;
+        let _status = self.check_status(ssl, config)?;
         // From now on, a read or a write on a stream does not handle the events of the
         // connection, as in curl: `quic_wait` does it, once for each wait. Each read would
         // else receive and send datagrams.
