@@ -132,8 +132,9 @@ bench: build/securl
 test-supported: build/securl
 	./tests/run-curl-tests.sh $(CURL_SRC) $$(cat tests/supported-tests.txt)
 
-# OpenSSL builds once, out of its source tree, with only what a TLS client needs.
-$(OPENSSL_STAMP):
+# OpenSSL builds out of its source tree, with only what a TLS client needs, and again when the
+# submodule moves to another version.
+$(OPENSSL_STAMP): $(wildcard $(OPENSSL_SRC)/VERSION.dat)
 	@test -f $(OPENSSL_SRC)/Configure || \
 	  { echo "OpenSSL is missing. Run: git submodule update --init --depth 1"; exit 1; }
 	@mkdir -p $(OPENSSL_BUILD)
