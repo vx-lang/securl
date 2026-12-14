@@ -673,6 +673,10 @@ stdin : &mut Stdin, console : &mut Console, columns : i32) -> bool {
       return false;
     }
   };
+  if parser.file_is_one_text(kind) {
+    parser.add_file_text(&text);
+    return true;
+  }
   let mut start = 0;
   while start < text.len() {
     let mut end = find_byte(&text, 10u8, start);

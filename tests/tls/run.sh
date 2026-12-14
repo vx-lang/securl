@@ -302,6 +302,16 @@ check "127.1 is the address 127.0.0.1" 0 "http://127.0.0.1:$http/" -s -o /dev/nu
 check "a percent-encoded host name" 0 "localhost:$http" -sS "http://loc%61lhost:$http/host"
 check "a host name with a trailing dot" 0 "hello over tls" -sS --cacert "$certs/ca.pem" \
   --resolve "localhost.:$https:127.0.0.1" "https://localhost.:$https/"
+# As curl: `-w @FILE` takes the format from a file, or from standard input for `-`, without
+# its CR and LF bytes, and a file that does not open fails with exit code 26.
+printf '%%{http_code}\r\n %%{url_effective}\n' > "$work/format"
+check "-w @file" 0 "200 http://127.0.0.1:$http/" -s -o /dev/null -w "@$work/format" \
+  "http://127.0.0.1:$http/"
+check "-w @-" 0 "200 http://127.0.0.1:$http/" -s -o /dev/null -w @- \
+  "http://127.0.0.1:$http/" < "$work/format"
+check "-w @ with no file" 26 "" -sS -o /dev/null -w "@$work/no-such-format" \
+  "http://127.0.0.1:$http/"
+stderr_has "-w @ with no file" "Failed to open"
 # CVE-2026-94266's fix: %{url_effective} never shows the user and password of the URL.
 check "no login in %{url_effective}" 0 "http://127.0.0.1:$http/host" -s -o /dev/null \
   -w '%{url_effective}' "http://joe:secret@127.0.0.1:$http/host"

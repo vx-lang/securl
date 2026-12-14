@@ -711,6 +711,8 @@ const OPT_HEADER : i32 = 11;
 const LINES_URLS : i32 = 0;
 const LINES_HEADERS : i32 = 1;
 const LINES_PROXY_HEADERS : i32 = 2;
+// The format of `-w @FILE`: the whole file, not its lines.
+const LINES_WRITE_OUT : i32 = 3;
 const OPT_MAX_TIME : i32 = 12;
 const OPT_CONNECT_TIMEOUT : i32 = 13;
 const OPT_OUTPUT : i32 = 14;
@@ -2926,7 +2928,8 @@ struct Step {
   has_stderr : bool,
   stderr_file : Vec<u8>,
   // `--url @FILE`, `-H @FILE` and `--proxy-header @FILE`: the caller reads the lines of FILE,
-  // or of standard input for `-`, and gives each to `add_file_line` with `line_kind`.
+  // or of standard input for `-`, and gives each to `add_file_line` with `line_kind`. For
+  // `-w @FILE`, it gives the whole text to `add_file_text`.
   has_line_file : bool,
   line_file : Vec<u8>,
   line_kind : i32,
@@ -3208,6 +3211,13 @@ impl ArgParser {
       step.line_kind = LINES_URLS;
       return done();
     }
+    if id == OPT_WRITE_OUT && value.len() > 0 && value.get(0) == 64u8 {
+      // As curl's `parse_writeout`: the format is the text of a file, or of standard input.
+      step.has_line_file = true;
+      step.line_file = rest_from(value, 1);
+      step.line_kind = LINES_WRITE_OUT;
+      return done();
+    }
     if (id == OPT_HEADER || id == OPT_PROXY_HEADER) && value.len() > 0 && value.get(0) == 64u8 {
       // As curl's `parse_header`: a header on each line of a file.
       step.has_line_file = true;
@@ -3481,6 +3491,24 @@ impl ArgParser {
   /// Add a line of the file of `-H @FILE` or `--proxy-header @FILE` as a header, or a URL of
   /// the file of `--url @FILE`: as with `-O`, and with no globbing. It counts the URL for the
   /// etag options, which check the count when they come later.
+  /// Whether the file of `kind` is one text for `add_file_text`, rather than lines.
+  pub fn file_is_one_text(self : &ArgParser, kind : i32) -> bool {
+    return kind == LINES_WRITE_OUT;
+  }
+
+  /// The text of the file of `-w @FILE`, which becomes the format without its CR and LF bytes,
+  /// as curl's `file2string` reads it.
+  pub fn add_file_text(self : &mut ArgParser, text : &Vec<u8>) -> void {
+    let mut format = Vec<u8>::with_capacity(0);
+    for b in text.iter() {
+      if *b != 13u8 && *b != 10u8 {
+        format.push(*b);
+      }
+    }
+    self.current.has_write_out = true;
+    self.current.write_out = format;
+  }
+
   pub fn add_file_line(self : &mut ArgParser, kind : i32, line : &Vec<u8>) -> void {
     if kind == LINES_HEADERS {
       self.current.headers.push(clone_bytes(line));
