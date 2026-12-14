@@ -7,7 +7,7 @@ Vx.
 ## Why Vx
 
 - **No trusted code outside `src/sys`.** The protocol code, the tool and its file access compile
-  with `--no-trusted-code`. `make audit` lists the 464 trusted items left, 398 of them OpenSSL.
+  with `--no-trusted-code`. `make audit` lists the 466 trusted items left, 392 of them OpenSSL.
 - **Capabilities.** Only `main` holds the rights to the network, the files, the environment and
   the terminal, and it hands each to the code that needs it. The parsers get none.
 - **Types for curl's common bugs.** A connection is reused only when its whole `ConnKey`
@@ -35,8 +35,8 @@ You also need a C compiler and Perl. Only Linux on x86-64 is tested.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
 | The ones that use only options securl has (`make test-supported`) | 683 of 683 |
-| TLS, proxy and limit tests (`make test-tls`) | 900 of 900 |
-| HTTP/2 tests (`make test-h2`) | 71 of 71 |
+| TLS, proxy and limit tests (`make test-tls`) | 914 of 914 |
+| HTTP/2 tests (`make test-h2`) | 76 of 76 |
 | HTTP/3 tests (`make test-h3`) | 81 of 81 |
 | Unit tests (`make unit`) | 23 of 23 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
