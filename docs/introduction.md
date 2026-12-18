@@ -22,7 +22,7 @@ Vx also lets securl say in its types who may do what:
 
 ## Status
 
-securl passes all 763 HTTP tests of curl's own test suite, and its own TLS, HTTP/2, HTTP/3,
+securl passes all 769 HTTP tests of curl's own test suite, and its own TLS, HTTP/2, HTTP/3,
 unit and fuzz tests. [Testing and benchmarks](testing.md) has the numbers, and how to run them.
 It takes about curl's time on most transfers, and less on many small ones.
 

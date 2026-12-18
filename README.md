@@ -39,12 +39,12 @@ has the details.
 
 | Tests | Passed |
 |---|---|
-| curl's HTTP tests, from curl 2f5c657 (`make test`) | 763 of 763 |
-| The ones that use only options securl has (`make test-supported`) | 683 of 683 |
+| curl's HTTP tests, from curl 2f5c657 (`make test`) | 769 of 769 |
+| The ones that use only options securl has (`make test-supported`) | 689 of 689 |
 | TLS, proxy and limit tests (`make test-tls`) | 969 of 969 |
-| HTTP/2 tests (`make test-h2`) | 76 of 76 |
+| HTTP/2 tests (`make test-h2`) | 91 of 91 |
 | HTTP/3 tests (`make test-h3`) | 105 of 105 |
-| Unit tests (`make unit`) | 25 of 25 |
+| Unit tests (`make unit`) | 26 of 26 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
 | curl's 239 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 53 checked, 4 found and fixed |
 
@@ -92,4 +92,5 @@ tools/        build checks and fuzz scripts
 ## License
 
 curl's license (SPDX `curl`), in `LICENSE`. A binary also holds OpenSSL (Apache 2.0), the Vx
-runtime (Apache 2.0 with LLVM Exceptions), and brotli's dictionary (MIT).
+runtime (Apache 2.0 with LLVM Exceptions), brotli's dictionary (MIT), and the Public Suffix List
+(MPL 2.0, in `src/securl/psl_list.vx`).

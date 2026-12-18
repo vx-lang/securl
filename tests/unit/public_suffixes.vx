@@ -1,0 +1,224 @@
+// Checks securl::psl with what libpsl 0.21 says of the same list, and the cookie rules that use
+// it: a server may not set a cookie for a public suffix, a cookie for one is for its host only,
+// and the jar keeps at most 180 cookies of a site and 3000 in all.
+import core::option;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::cookie;
+import securl::psl;
+
+fn suffix(p : &PublicSuffixes, name : *const i8, want : bool) -> void {
+  assert(p.is_public_suffix(&lit(name)) == want, "is_public_suffix as libpsl");
+}
+
+/// `name` from `at`, or "-" for none.
+fn from_at(name : &Vec<u8>, at : i32) -> Vec<u8> {
+  if at < 0 {
+    return lit("-");
+  }
+  return rest_from(name, at);
+}
+
+fn registrable(p : &PublicSuffixes, name : *const i8, want : *const i8) -> void {
+  let n = lit(name);
+  assert(same_bytes(&from_at(&n, p.registrable_at(&n)), &lit(want)),
+    "registrable_at as libpsl");
+}
+
+fn unregistrable(p : &PublicSuffixes, name : *const i8, want : *const i8) -> void {
+  let n = lit(name);
+  assert(same_bytes(&from_at(&n, p.unregistrable_at(&n)), &lit(want)),
+    "unregistrable_at as libpsl");
+}
+
+fn acceptable(p : &PublicSuffixes, host : *const i8, domain : *const i8, want : bool) -> void {
+  let h = lit(host);
+  assert(p.cookie_domain_acceptable(&h, host_is_ip(&h), &lit(domain)) == want,
+    "cookie_domain_acceptable as libpsl");
+}
+
+/// A cookie from a server: `line` is the value of Set-Cookie from `host`.
+fn set(jar : &mut CookieJar, line : *const i8, host : *const i8) -> bool {
+  return add_cookie(jar, &lit(line), true, &lit(host), &lit("/"), COOKIE_HTTPHEADER);
+}
+
+/// The cookies of the jar.
+fn count(jar : &mut CookieJar) -> i32 {
+  let text = jar_text(jar);
+  let mut n = 0;
+  let mut start = 0;
+  while start < text.len() {
+    let mut end = find_byte(&text, 10u8, start);
+    if end < 0 {
+      end = text.len();
+    }
+    if end > start && text.get(start) != 35u8 {
+      n = n + 1;
+    }
+    start = end + 1;
+  }
+  return n;
+}
+
+fn has_cookie(jar : &CookieJar, host : *const i8, pair : *const i8) -> bool {
+  let header = cookie_header(jar, &lit(host), &lit("/"), false);
+  return find_lit(&header, pair) >= 0;
+}
+
+/// The first place of `word` in `s`, or -1.
+fn find_lit(s : &Vec<u8>, word : *const i8) -> i32 {
+  let w = lit(word);
+  let mut i = 0;
+  while i + w.len() <= s.len() {
+    if same_bytes(&range_of(s, i, i + w.len()), &w) {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+fn main() -> i32 {
+  let p = public_suffixes();
+  suffix(&p, "com", true);
+  suffix(&p, "example.com", false);
+  suffix(&p, "co.uk", true);
+  suffix(&p, "example.co.uk", false);
+  suffix(&p, "uk", true);
+  // *.ck and !www.ck; *.kobe.jp and !city.kobe.jp.
+  suffix(&p, "ck", true);
+  suffix(&p, "foo.ck", true);
+  suffix(&p, "www.ck", false);
+  suffix(&p, "a.foo.ck", false);
+  suffix(&p, "kobe.jp", true);
+  suffix(&p, "foo.kobe.jp", true);
+  suffix(&p, "city.kobe.jp", false);
+  // The private part of the list.
+  suffix(&p, "github.io", true);
+  suffix(&p, "user.github.io", false);
+  // A name that is not ASCII, in Punycode and in UTF-8.
+  suffix(&p, "xn--55qx5d.cn", true);
+  suffix(&p, "公司.cn", true);
+  suffix(&p, "example.公司.cn", false);
+  // One label always is; libpsl's table takes `zzzz.` as one too.
+  suffix(&p, "localhost", true);
+  suffix(&p, "zzzz.", true);
+  suffix(&p, "a.b.", false);
+  suffix(&p, "", true);
+
+  registrable(&p, "www.example.com", "example.com");
+  registrable(&p, "example.com", "example.com");
+  registrable(&p, "com", "-");
+  registrable(&p, "a.b.example.co.uk", "example.co.uk");
+  registrable(&p, "www.ck", "www.ck");
+  registrable(&p, "a.www.ck", "www.ck");
+  registrable(&p, "a.foo.ck", "a.foo.ck");
+  registrable(&p, "a.user.github.io", "user.github.io");
+  registrable(&p, "a.b.c.d.e.f.g.h.i.j.example.com", "example.com");
+  registrable(&p, "example.公司.cn", "example.公司.cn");
+  unregistrable(&p, "www.example.com", "com");
+  unregistrable(&p, "foo.kobe.jp", "foo.kobe.jp");
+  // libpsl looks at the last 9 labels only.
+  unregistrable(&p, "a.b.c.d.e.f.g.h.i.j.k.co.uk", "co.uk");
+
+  acceptable(&p, "www.example.com", "example.com", true);
+  acceptable(&p, "www.example.com", ".example.com", true);
+  acceptable(&p, "www.example.co.uk", "co.uk", false);
+  acceptable(&p, "example.com", "com", false);
+  acceptable(&p, "www.example.com", "ample.com", false);
+  acceptable(&p, "127.0.0.1", "0.0.1", false);
+  acceptable(&p, "127.0.0.1", "127.0.0.1", true);
+  acceptable(&p, "github.io", "github.io", true);
+  acceptable(&p, "user.github.io", "github.io", false);
+  acceptable(&p, "a.user.github.io", "user.github.io", true);
+  acceptable(&p, "a.foo.ck", "foo.ck", false);
+  acceptable(&p, "x.www.ck", "www.ck", true);
+
+  // A server may not set a cookie for a public suffix, as libcurl with libpsl says.
+  let mut jar = new_jar(true);
+  start_jar(&mut jar);
+  assert(!set(&mut jar, "a=1; domain=co.uk", "www.example.co.uk"), "a cookie for co.uk");
+  assert(same_bytes(&jar.note,
+    &lit("cookie 'a' dropped, domain 'www.example.co.uk' must not set cookies for 'co.uk'")),
+    "libcurl's line of -v");
+  assert(!set(&mut jar, "a=1; domain=com", "example.com"), "a cookie for com");
+  assert(set(&mut jar, "b=2; domain=example.co.uk", "www.example.co.uk"),
+    "a cookie for the name above the host");
+  assert(has_cookie(&jar, "shop.example.co.uk", "b=2"), "goes to the names below it");
+  // A host that is a public suffix sets cookies for itself only.
+  assert(set(&mut jar, "c=3; domain=github.io", "github.io"), "github.io for itself");
+  assert(has_cookie(&jar, "github.io", "c=3"), "goes to github.io");
+  assert(!has_cookie(&jar, "user.github.io", "c=3"), "not to the names below it");
+  assert(set(&mut jar, "d=4; domain=localhost", "localhost"), "localhost for itself");
+  assert(!has_cookie(&jar, "a.localhost", "d=4"), "not to a.localhost");
+  // A cookie of a file for a public suffix is for that host only.
+  let mut file = new_jar(true);
+  load_cookie_text(&mut file, &lit(".co.uk\tTRUE\t/\tFALSE\t0\te\t5\n"), false);
+  start_jar(&mut file);
+  assert(has_cookie(&file, "co.uk", "e=5"), "a file cookie for co.uk goes to co.uk");
+  assert(!has_cookie(&file, "example.co.uk", "e=5"), "and not below it");
+
+  // 180 cookies of a site: the 181st drops the oldest, from any host of the site.
+  let mut site = new_jar(true);
+  start_jar(&mut site);
+  let mut i = 0;
+  while i < 181 {
+    let mut line = lit("n");
+    push_i64(&mut line, i as i64);
+    push_lit(&mut line, "=v");
+    let mut host = lit("www.example.com");
+    if i % 2 == 1 {
+      host = lit("api.example.com");
+    }
+    assert(add_cookie(&mut site, &line, true, &host, &lit("/"), COOKIE_HTTPHEADER),
+      "a cookie of the site");
+    i = i + 1;
+  }
+  assert(count(&mut site) == 180, "180 cookies of a site");
+  assert(!has_cookie(&site, "www.example.com", "n0="), "the oldest went");
+  assert(has_cookie(&site, "www.example.com", "n2="), "the next stayed");
+  assert(set(&mut site, "other=1", "example.net"), "another site");
+  assert(count(&mut site) == 181, "which has its own limit");
+
+  // 3000 cookies in all: 17 sites of 180 give 3060, and the oldest 60 go.
+  let mut all = new_jar(true);
+  start_jar(&mut all);
+  let mut s = 0;
+  while s < 17 {
+    let mut host = lit("site");
+    push_i64(&mut host, s as i64);
+    push_lit(&mut host, ".example");
+    let mut k = 0;
+    while k < 180 {
+      let mut line = lit("k");
+      push_i64(&mut line, k as i64);
+      push_lit(&mut line, "=v");
+      let _a = add_cookie(&mut all, &line, true, &host, &lit("/"), COOKIE_HTTPHEADER);
+      k = k + 1;
+    }
+    s = s + 1;
+  }
+  assert(count(&mut all) == 3000, "3000 cookies in all");
+  assert(!has_cookie(&all, "site0.example", "k59="), "the oldest went");
+  assert(has_cookie(&all, "site0.example", "k60="), "the next stayed");
+
+  // Cookies of files count, but the jar keeps all of them.
+  let mut text = Vec<u8>::with_capacity(0);
+  i = 0;
+  while i < 200 {
+    push_lit(&mut text, "example.org\tFALSE\t/\tFALSE\t0\tf");
+    push_i64(&mut text, i as i64);
+    push_lit(&mut text, "\tv\n");
+    i = i + 1;
+  }
+  let mut loaded = new_jar(true);
+  load_cookie_text(&mut loaded, &text, false);
+  start_jar(&mut loaded);
+  assert(count(&mut loaded) == 200, "200 cookies of a file");
+  assert(set(&mut loaded, "new=1", "example.org"), "a new cookie of the site");
+  assert(count(&mut loaded) == 200, "drops the oldest one of the file");
+  // A request takes 150 cookies at most, so the jar itself tells.
+  assert(find_lit(&jar_text(&mut loaded), "\tnew\t1") >= 0, "and keeps the new one");
+  return 0;
+}

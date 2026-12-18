@@ -1,0 +1,51 @@
+// libFuzzer target: the Public Suffix List, securl::psl. The input is a host, and after a line
+// break, a cookie domain. tools/build-fuzzers.sh builds it, and `make fuzz` runs it.
+// A panic, which stops the program, is a crash for libFuzzer.
+import core::option;
+import core::result;
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::psl;
+
+/// The input of libFuzzer as bytes.
+fn input_of(data : *const u8, len : i64) -> Vec<u8> {
+  let mut bytes = Vec<u8>::new();
+  let mut i = 0i64;
+  while i < len {
+    bytes.push(unsafe { data[i] });
+    i = i + 1i64;
+  }
+  return bytes;
+}
+
+extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
+  let input = input_of(data, len);
+  let mut host = clone_bytes(&input);
+  let mut domain = clone_bytes(&input);
+  let split = find_byte(&input, 10u8, 0);
+  if split >= 0 {
+    host = range_of(&input, 0, split);
+    domain = rest_from(&input, split + 1);
+  }
+  let p = public_suffixes();
+  let _s = p.is_public_suffix(&host);
+  // The registrable name is no public suffix, and the longest suffix is one.
+  let r = p.registrable_at(&host);
+  assert(r < host.len(), "registrable_at in the name");
+  if r >= 0 {
+    assert(!p.is_public_suffix(&rest_from(&host, r)), "a registrable name is no suffix");
+  }
+  let u = p.unregistrable_at(&host);
+  assert(u <= host.len(), "unregistrable_at in the name");
+  if u >= 0 {
+    assert(p.is_public_suffix(&rest_from(&host, u)), "the longest suffix is a suffix");
+  }
+  // A host may always set a cookie for its own name. As in libpsl, a dot at the start of the
+  // cookie domain does not count, and one at the start of the host does.
+  if host.len() == 0 || host.get(0) != 46u8 {
+    assert(p.cookie_domain_acceptable(&host, false, &host), "a host for itself");
+  }
+  let _a = p.cookie_domain_acceptable(&host, false, &domain);
+  return 0;
+}

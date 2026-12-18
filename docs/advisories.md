@@ -47,6 +47,6 @@ local server next to curl 8.23. Four were bugs in securl too, now fixed, with a 
 ## Not in securl
 
 163 are about what securl does not have: protocols other than HTTP and HTTPS, NTLM and
-Kerberos, other TLS libraries, and the API of libcurl. That is scope, not safety. securl has no
-Public Suffix List either, so as with a curl built without libpsl, a site can set a cookie for a
-domain such as `co.uk`.
+Kerberos, other TLS libraries, and the API of libcurl. That is scope, not safety. securl has
+the Public Suffix List built in, as a curl built with libpsl does, so a site cannot set a cookie
+for a domain such as `co.uk`.

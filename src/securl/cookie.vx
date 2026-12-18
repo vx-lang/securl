@@ -10,6 +10,7 @@ import std::vec;
 import sys::text;
 import securl::bytes;
 import securl::date;
+import securl::psl;
 
 // How `add_cookie` reads a line.
 // The line is the value of a `Set-Cookie` header, not a line of a cookie file.
@@ -28,6 +29,11 @@ const MAX_COOKIE_SEND_AMOUNT : i32 = 150;
 const MAX_COOKIE_HEADER_LEN : i32 = 8190;
 // A cookie expires at most 400 days from now.
 const COOKIES_MAXAGE : i64 = 34560000i64;
+// The cookies that the jar keeps for one site, and in all, as browsers keep them; RFC 6265, 6.1,
+// asks for at least 50 and 3000. libcurl has no such limit. A new cookie from a server over one
+// of them makes the jar drop the oldest cookie of the site, or of all.
+const MAX_SITE_COOKIES : i32 = 180;
+const MAX_JAR_COOKIES : i32 = 3000;
 const OFF_T_MAX : i64 = 9223372036854775807i64;
 
 struct Cookie {
@@ -48,6 +54,9 @@ struct Cookie {
   // libcurl keeps cookies in lists by the last two labels of their domain. This is that key,
   // in lower case, or empty for an IP address or no domain.
   bucket : Vec<u8>,
+  // The site of the cookie, which the limit of MAX_SITE_COOKIES counts by: the name of its
+  // domain just below a public suffix, in lower case (`site_of`).
+  site : Vec<u8>,
 }
 
 /// The cookies of a run.
@@ -75,6 +84,8 @@ struct CookieJar {
   // The cookies of `Set-Cookie:` lines that the files of this load gave. libcurl counts them
   // against its limit for a response, and once that is full it takes no more of the files.
   file_header_cookies : i32,
+  // The Public Suffix List, read at the first cookie.
+  suffixes : PublicSuffixes,
 }
 
 /// An empty jar. `enabled` turns the engine on.
@@ -90,7 +101,8 @@ pub fn new_jar(enabled : bool) -> CookieJar {
     last_creation : 0i64,
     running : false,
     note : Vec<u8>::with_capacity(0),
-    file_header_cookies : 0
+    file_header_cookies : 0,
+    suffixes : no_public_suffixes()
   };
 }
 
@@ -113,7 +125,8 @@ fn empty_cookie() -> Cookie {
     httponly : false,
     prefix_secure : false,
     prefix_host : false,
-    bucket : Vec<u8>::with_capacity(0)
+    bucket : Vec<u8>::with_capacity(0),
+    site : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -131,7 +144,8 @@ fn copy_cookie(c : &Cookie) -> Cookie {
     httponly : c.httponly,
     prefix_secure : c.prefix_secure,
     prefix_host : c.prefix_host,
-    bucket : clone_bytes(&c.bucket)
+    bucket : clone_bytes(&c.bucket),
+    site : clone_bytes(&c.site)
   };
 }
 
@@ -244,18 +258,6 @@ fn sanitize_path(p : &Vec<u8>) -> Vec<u8> {
     s = range_of(&s, 0, s.len() - 1);
   }
   return s;
-}
-
-/// A domain that cookies may not be set for: no dot inside it, and not `localhost`.
-fn bad_domain(d : &Vec<u8>) -> bool {
-  if eq_lit_nocase(d, "localhost") {
-    return false;
-  }
-  let dot = find_byte(d, 46u8, 0);
-  if dot >= 0 && d.len() - dot > 1 {
-    return false;
-  }
-  return true;
 }
 
 fn invalid_octets(s : &Vec<u8>) -> bool {
@@ -391,8 +393,8 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool, jar : &mut CookieJar) ->
   let mut have_name = false;
   let mut attr_path = Vec<u8>::with_capacity(0);
   let mut attr_domain = Vec<u8>::with_capacity(0);
-  let mut default_domain = clone_bytes(domain);
-  let mut has_default_domain = has_domain;
+  let default_domain = clone_bytes(domain);
+  let has_default_domain = has_domain;
   let mut i = 0;
   while i < s.len() && s.get(i) != 13u8 && s.get(i) != 10u8 {
     while i < s.len() && is_blank(s.get(i)) {
@@ -466,10 +468,6 @@ has_path : bool, path : &Vec<u8>, secure_origin : bool, jar : &mut CookieJar) ->
               if v.get(0) == 46u8 {
                 v = rest_from(&v, 1);
                 value_at = value_at + 1;
-              }
-              if bad_domain(&v) {
-                has_default_domain = true;
-                default_domain = lit(":");
               }
               // With no host, as for a line of a file, libcurl asks whether the rest of the
               // line from the domain is an address. The line ends in a newline, so it never is.
@@ -807,6 +805,125 @@ fn accept_cookie(jar : &CookieJar, co : &Cookie, flags : i32, live : bool) -> i3
   return replace;
 }
 
+/// Read the Public Suffix List, once.
+fn load_suffixes(jar : &mut CookieJar) -> void {
+  if !jar.suffixes.loaded() {
+    jar.suffixes = public_suffixes();
+  }
+}
+
+/// `d` with no dot at its end, in lower case: a name as the Public Suffix List compares it.
+fn suffix_name(d : &Vec<u8>) -> Vec<u8> {
+  let mut end = d.len();
+  if end > 0 && d.get(end - 1) == 46u8 {
+    end = end - 1;
+  }
+  return to_lower(&range_of(d, 0, end));
+}
+
+/// libcurl's check of a cookie against the Public Suffix List, with libpsl (its
+/// `is_public_suffix`). From a server (`has_host`): `host` may set a cookie for its own name, or
+/// for a name above it that is not a public suffix. Gives true when the jar drops `c`. A cookie
+/// for a public suffix, from a file or for the name of the host, is for that host only.
+fn public_suffix_drop(jar : &mut CookieJar, c : &mut Cookie, has_host : bool, host : &Vec<u8>)
+-> bool {
+  if c.domain.len() == 0 {
+    return false;
+  }
+  let domain = suffix_name(&c.domain);
+  let mut acceptable = false;
+  let name = suffix_name(host);
+  // libcurl lowers names into buffers of 256 bytes, and drops a cookie whose names do not fit.
+  if (!has_host || name.len() < 256) && domain.len() < 256 {
+    load_suffixes(jar);
+    if has_host {
+      acceptable = jar.suffixes.cookie_domain_acceptable(&name, host_is_ip(&name), &domain);
+      if acceptable && c.tailmatch && same_bytes(&name, &domain)
+          && jar.suffixes.is_public_suffix(&domain) {
+        c.tailmatch = false;
+      }
+    } else {
+      acceptable = true;
+      if jar.suffixes.is_public_suffix(&domain) {
+        c.tailmatch = false;
+      }
+    }
+  }
+  if acceptable {
+    return false;
+  }
+  let mut m = lit("cookie '");
+  append(&mut m, &c.name);
+  push_lit(&mut m, "' dropped, domain '");
+  if has_host {
+    append(&mut m, host);
+  } else {
+    push_lit(&mut m, "[file]");
+  }
+  push_lit(&mut m, "' must not set cookies for '");
+  let mut end = c.domain.len();
+  if c.domain.get(end - 1) == 46u8 {
+    end = end - 1;
+  }
+  append(&mut m, &range_of(&c.domain, 0, end));
+  push_lit(&mut m, "'");
+  jar.note = m;
+  return true;
+}
+
+/// The site of a cookie for `domain`, for MAX_SITE_COOKIES: its name just below a public suffix,
+/// as `example.com` for `www.example.com`, or the whole name when it has none, as for an
+/// address (`ip_only`) or a public suffix. In lower case, with no dot at the end.
+fn site_of(jar : &mut CookieJar, domain : &Vec<u8>, ip_only : bool) -> Vec<u8> {
+  let name = suffix_name(domain);
+  if ip_only || name.len() == 0 {
+    return name;
+  }
+  load_suffixes(jar);
+  let at = jar.suffixes.registrable_at(&name);
+  if at <= 0 {
+    return name;
+  }
+  return rest_from(&name, at);
+}
+
+/// Make room for a new cookie of `site` from a server: when the site has MAX_SITE_COOKIES, drop
+/// its oldest cookie, and when the jar has MAX_JAR_COOKIES, drop the oldest of all. Expired
+/// cookies are gone already.
+fn make_room(jar : &mut CookieJar, site : &Vec<u8>) -> void {
+  let mut in_site = 0;
+  let mut oldest_in_site = -1;
+  let mut i = 0;
+  while i < jar.cookies.len() {
+    if !jar.dead.get(i) && same_bytes(&jar.cookies.get_ref(i).site, site) {
+      in_site = in_site + 1;
+      if oldest_in_site < 0
+          || jar.cookies.get_ref(i).creation < jar.cookies.get_ref(oldest_in_site).creation {
+        oldest_in_site = i;
+      }
+    }
+    i = i + 1;
+  }
+  if in_site >= MAX_SITE_COOKIES {
+    drop_cookie(jar, oldest_in_site);
+  }
+  let mut all = 0;
+  let mut oldest = -1;
+  i = 0;
+  while i < jar.cookies.len() {
+    if !jar.dead.get(i) {
+      all = all + 1;
+      if oldest < 0 || jar.cookies.get_ref(i).creation < jar.cookies.get_ref(oldest).creation {
+        oldest = i;
+      }
+    }
+    i = i + 1;
+  }
+  if all >= MAX_JAR_COOKIES {
+    drop_cookie(jar, oldest);
+  }
+}
+
 /// Add the cookie of `line` to the jar (libcurl's `Curl_cookie_add`). With `COOKIE_HTTPHEADER`
 /// the line is the value of a `Set-Cookie` header from `host` for `path`; else it is a line of
 /// a cookie file. `has_host` is false for a header line in a file. Gives whether the jar took it.
@@ -828,6 +945,9 @@ path : &Vec<u8>, flags : i32) -> bool {
     return false;
   }
   let ip_only = c.domain.len() > 0 && host_is_ip(&c.domain);
+  if !ip_only && public_suffix_drop(jar, &mut c, has_host, host) {
+    return false;
+  }
   if c.prefix_host {
     if !(c.secure && eq_lit(&c.path, "/") && !c.tailmatch) {
       return false;
@@ -842,6 +962,7 @@ path : &Vec<u8>, flags : i32) -> bool {
   if !ip_only && c.domain.len() > 0 {
     c.bucket = top_domain(&c.domain);
   }
+  c.site = site_of(jar, &c.domain, ip_only);
   let live = jar.running;
   let replace = accept_cookie(jar, &c, flags, live);
   if replace == -3 {
@@ -866,6 +987,9 @@ path : &Vec<u8>, flags : i32) -> bool {
   } else {
     jar.last_creation = jar.last_creation + 1i64;
     c.creation = jar.last_creation;
+    if live {
+      make_room(jar, &c.site);
+    }
   }
   if live {
     // libcurl says so for a cookie of a response, not for one of a file.

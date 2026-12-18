@@ -5,7 +5,7 @@ The choices that shaped securl, why they were made, and what they cost.
 ## curl's interface, not a new one
 
 securl takes curl's options and gives curl's messages and exit codes, so scripts work unchanged.
-curl's own test suite is the measure: securl passes all 763 of its HTTP tests. The cost is that
+curl's own test suite is the measure: securl passes all 769 of its HTTP tests. The cost is that
 securl copies curl's quirks too, and an option that securl lacks fails with exit code 2.
 
 securl is the command-line tool only. It has no library API as libcurl does.

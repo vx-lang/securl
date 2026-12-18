@@ -1,0 +1,225 @@
+// The Public Suffix List (https://publicsuffix.org), as libpsl 0.21 reads it for libcurl: the
+// names under which anyone may have a name, such as `com`, `co.uk` and `github.io`. A server
+// may not set a cookie for one, and the cookie jar counts cookies by the name just below one.
+//
+// The rules are in psl_list.vx, made by tools/gen-psl.py from the list at one commit. Names are
+// in lower case, with no dot at the end; a name that is not ASCII may be in UTF-8 or in
+// Punycode (`xn--`), as the list has both.
+import std::vec;
+import sys::text;
+import securl::bytes;
+import securl::psl_list;
+
+// The flags of a rule, as psl_list.vx writes them.
+const PSL_WILDCARD : i32 = 2;
+const PSL_EXCEPTION : i32 = 4;
+// libpsl looks only at what follows the 9th dot from the end of a name: its last 9 labels.
+const PSL_LAST_DOTS : i32 = 8;
+// libpsl takes a name of at most 254 dots as one with labels.
+const PSL_MAX_DOTS : i32 = 254;
+
+/// The rules of the list, ready to be looked up.
+struct PublicSuffixes {
+  text : Vec<u8>,
+  // The first byte of each line of `text`.
+  starts : Vec<i32>,
+}
+
+/// No rules yet: `public_suffixes` reads them when they are needed.
+pub fn no_public_suffixes() -> PublicSuffixes {
+  return PublicSuffixes {
+    text : Vec<u8>::with_capacity(0),
+    starts : Vec<i32>::with_capacity(0)
+  };
+}
+
+/// The rules of the list.
+pub fn public_suffixes() -> PublicSuffixes {
+  let text = psl_rules();
+  let mut starts = Vec<i32>::with_capacity(PSL_NAMES);
+  let mut at = 0;
+  while at < text.len() {
+    starts.push(at);
+    let end = find_byte(&text, 10u8, at);
+    if end < 0 {
+      break;
+    }
+    at = end + 1;
+  }
+  return PublicSuffixes { text : text, starts : starts };
+}
+
+impl PublicSuffixes {
+  /// Whether the rules are read.
+  pub fn loaded(self : &PublicSuffixes) -> bool {
+    return self.starts.len() > 0;
+  }
+
+  /// The name of line `i` against the bytes of `name` from `from`: below 0 when it sorts
+  /// first, 0 when they are the same, above 0 when it sorts after them.
+  fn compare(self : &PublicSuffixes, i : i32, name : &Vec<u8>, from : i32) -> i32 {
+    let mut a = self.starts.get(i) + 1;
+    let mut b = from;
+    loop {
+      let a_ends = a >= self.text.len() || self.text.get(a) == 10u8;
+      let b_ends = b >= name.len();
+      if a_ends {
+        if b_ends {
+          return 0;
+        }
+        return -1;
+      }
+      if b_ends {
+        return 1;
+      }
+      let x = self.text.get(a) as i32;
+      let y = name.get(b) as i32;
+      if x != y {
+        return x - y;
+      }
+      a = a + 1;
+      b = b + 1;
+    }
+  }
+
+  /// The flags of the rule for the bytes of `name` from `from`, or -1 when the list has none.
+  fn flags_of(self : &PublicSuffixes, name : &Vec<u8>, from : i32) -> i32 {
+    let mut low = 0;
+    let mut high = self.starts.len();
+    while low < high {
+      let mid = (low + high) / 2;
+      let order = self.compare(mid, name, from);
+      if order == 0 {
+        return (self.text.get(self.starts.get(mid)) as i32) - 48;
+      }
+      if order < 0 {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return -1;
+  }
+
+  /// Whether the bytes of `domain` from `from` are a public suffix, as libpsl's
+  /// `is_public_suffix` for rules of any section. A name of one label always is.
+  fn suffix_at(self : &PublicSuffixes, domain : &Vec<u8>, from : i32) -> bool {
+    let mut start = from;
+    if start < domain.len() && domain.get(start) == 46u8 {
+      start = start + 1;
+    }
+    let mut dots = 0;
+    let mut first_dot = -1;
+    let mut i = start;
+    while i < domain.len() {
+      if domain.get(i) == 46u8 {
+        if dots == PSL_MAX_DOTS {
+          return false;
+        }
+        dots = dots + 1;
+        if first_dot < 0 {
+          first_dot = i;
+        }
+      }
+      i = i + 1;
+    }
+    if dots == 0 {
+      return true;
+    }
+    let flags = self.flags_of(domain, start);
+    if flags >= 0 {
+      return (flags & PSL_EXCEPTION) == 0;
+    }
+    // A wildcard rule `*.name` makes each name of one more label a public suffix. libpsl's table
+    // answers the empty name as a wildcard rule, so a name that ends at its first dot, as
+    // `com.`, is one there too.
+    if first_dot + 1 == domain.len() {
+      return true;
+    }
+    let parent = self.flags_of(domain, first_dot + 1);
+    return parent >= 0 && (parent & PSL_WILDCARD) != 0;
+  }
+
+  /// Whether `domain` is a public suffix (libpsl's `psl_is_public_suffix`).
+  pub fn is_public_suffix(self : &PublicSuffixes, domain : &Vec<u8>) -> bool {
+    return self.suffix_at(domain, 0);
+  }
+
+  /// The first byte of the longest public suffix of `domain`, among its last labels
+  /// (libpsl's `psl_unregistrable_domain`), or -1 when it has none.
+  pub fn unregistrable_at(self : &PublicSuffixes, domain : &Vec<u8>) -> i32 {
+    let mut start = last_labels(domain);
+    loop {
+      if self.suffix_at(domain, start) {
+        return start;
+      }
+      let dot = find_byte(domain, 46u8, start);
+      if dot < 0 {
+        return -1;
+      }
+      start = dot + 1;
+    }
+  }
+
+  /// The first byte of the shortest name of `domain` that is not a public suffix, among its
+  /// last labels (libpsl's `psl_registrable_domain`), or -1 when it has none.
+  pub fn registrable_at(self : &PublicSuffixes, domain : &Vec<u8>) -> i32 {
+    if domain.len() > 0 && domain.get(0) == 46u8 {
+      return -1;
+    }
+    let mut start = last_labels(domain);
+    let mut found = -1;
+    loop {
+      if self.suffix_at(domain, start) {
+        return found;
+      }
+      let dot = find_byte(domain, 46u8, start);
+      if dot < 0 {
+        return found;
+      }
+      found = start;
+      start = dot + 1;
+    }
+  }
+
+  /// Whether `host`, which is an IP address when `host_is_ip`, may set a cookie for
+  /// `cookie_domain` (libpsl's `psl_is_cookie_domain_acceptable`): its own name, or a name
+  /// above it that is longer than its longest public suffix.
+  pub fn cookie_domain_acceptable(self : &PublicSuffixes, host : &Vec<u8>, host_is_ip : bool,
+  cookie_domain : &Vec<u8>) -> bool {
+    let mut skip = 0;
+    while skip < cookie_domain.len() && cookie_domain.get(skip) == 46u8 {
+      skip = skip + 1;
+    }
+    let domain = rest_from(cookie_domain, skip);
+    if same_bytes(host, &domain) {
+      return true;
+    }
+    if host_is_ip || domain.len() >= host.len() {
+      return false;
+    }
+    let at = host.len() - domain.len();
+    if !same_bytes(&rest_from(host, at), &domain) || host.get(at - 1) != 46u8 {
+      return false;
+    }
+    let suffix = self.unregistrable_at(host);
+    return suffix < 0 || domain.len() > host.len() - suffix;
+  }
+}
+
+/// The first byte of the last labels of `domain` that libpsl looks at: those after its 9th dot
+/// from the end, or all of them.
+fn last_labels(domain : &Vec<u8>) -> i32 {
+  let mut dots = 0;
+  let mut i = domain.len() - 1;
+  while i >= 0 {
+    if domain.get(i) == 46u8 {
+      dots = dots + 1;
+      if dots > PSL_LAST_DOTS {
+        return i + 1;
+      }
+    }
+    i = i - 1;
+  }
+  return 0;
+}

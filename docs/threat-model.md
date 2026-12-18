@@ -33,17 +33,27 @@ Most of these are curl's own values.
 | Headers in a response | 5000 |
 | Trailers | 4095 bytes a line, 300 KiB in all |
 | The size of a chunk | 16 hex digits, below 2<sup>63</sup> |
-| HTTP/2 | frames of 16 KiB; a header block of 1 MiB in at most 8 CONTINUATION frames; an HPACK table of 4096 bytes; no server push; 100 streams |
+| HTTP/2 | frames of 16 KiB; a header block of 1 MiB in at most 8 CONTINUATION frames; an HPACK table of 4096 bytes; no server push; 100 streams; 32 entries in a SETTINGS frame; 1000 answers to PING and SETTINGS that wait to go; 10000 frames that do no work (PRIORITY, unknown types, empty DATA), then 330 a second |
 | HTTP/3 | frames of 16 MiB; a header block of 1 MiB; no QPACK table |
 | Redirects | 50 (`--max-redirs`) |
 | Layers of `Content-Encoding` | 5 |
 | Decoder windows | gzip 32 KiB, brotli 16 MiB, zstd 128 MiB |
-| Cookies | 5000 bytes a `Set-Cookie` line; 50 taken from a response; 150 sent, in at most 8190 bytes; 400 days |
+| Cookies | 5000 bytes a `Set-Cookie` line; 50 taken from a response; 150 sent, in at most 8190 bytes; 400 days; 180 for a site and 3000 in the jar; none for a public suffix |
 | HSTS | 10000 hosts, for at most 2 years |
 | Alt-Svc | 5000 entries, for at most 2 years |
 
 A `Content-Length` too large for 63 bits makes securl read to the end of the connection, and fail
 when `--max-filesize` is smaller.
+
+The limits of HTTP/2 are nghttp2's, which curl uses. Over TLS, securl answers the PING frames of
+one TLS record in one write, so a flood of PING frames costs securl about what it costs the
+server.
+
+curl has no limit on the cookies of a jar. securl keeps 180 for a site (`example.com` and the
+names below it) and 3000 in all, as browsers do. A new cookie over a limit drops the oldest one.
+Cookies from `-b` files count, but securl never drops them as it loads them. securl has the
+[Public Suffix List](https://publicsuffix.org) built in, so a server cannot set a cookie for a
+suffix such as `co.uk` or `github.io`, as with curl built with libpsl.
 
 ## Files that securl writes
 
@@ -60,12 +70,6 @@ when `--max-filesize` is smaller.
 
 - **Decoded size.** With no `--max-filesize`, a small compressed body may decode to a very large
   output, as in curl.
-- **Public suffixes.** securl has no list of public suffixes, so a site can set a cookie for a
-  suffix such as `co.uk`. curl checks them when it is built with libpsl.
-- **The cookie jar** has no limit on the number of cookies it holds, only on those of each
-  response.
-- **HTTP/2 control frames.** securl answers each SETTINGS and PING frame, with no limit on how
-  many a server sends.
 - **A stop is a crash.** When a check of Vx stops securl, the process aborts, so a server that
   finds such a bug can end the transfer early. It cannot read or change memory.
 

@@ -33,8 +33,11 @@ to the later URLs of the command line. `-j` drops the session cookies of `-b`'s 
 with no expiry, as a browser does when it starts.
 
 The engine follows curl's limits: at most 50 cookies from one response, at most 150 in one
-request. securl has no list of public suffixes, so a site can set a cookie for a suffix such as
-`co.uk` ([Threat model](../threat-model.md)).
+request. As browsers do, the jar keeps at most 180 cookies for a site and 3000 in all, and a new
+cookie over a limit drops the oldest. Like curl built with libpsl, securl has the
+[Public Suffix List](https://publicsuffix.org) built in: a server cannot set a cookie for a
+suffix such as `co.uk`, and a cookie for one is for that host only
+([Threat model](../threat-model.md)).
 
 ## HSTS
 

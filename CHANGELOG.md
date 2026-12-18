@@ -17,6 +17,16 @@
   request to HTTP/3, QUIC goes through the proxy in a CONNECT-UDP tunnel (RFC 9298), as curl
   sends it (#46). It went over TCP. With `--http3` and a proxy, securl still uses TCP, where curl
   tries QUIC and TCP at once.
+- **The Public Suffix List** is built in, as in curl built with libpsl: a server cannot set a
+  cookie for a suffix such as `co.uk` or `github.io`, and a cookie for one, from a server of
+  that name or from a `-b` file, is for that host only. `-V` lists `PSL`, and curl's PSL tests
+  run. `tools/gen-psl.py` makes the table from the list at one commit.
+- **The cookie jar** keeps at most 180 cookies for a site and 3000 in all, as browsers do; a new
+  cookie over a limit drops the oldest. curl has no such limit.
+- **HTTP/2:** nghttp2's limits, which curl has: at most 32 entries in a SETTINGS frame, at most
+  1000 answers to PING and SETTINGS waiting to go, and 10000 frames that do no work (PRIORITY,
+  unknown types, empty DATA) at once, then 330 a second. The answers to the frames of one read
+  now go in one write.
 
 ## 0.8.0 (2026-12-14)
 
