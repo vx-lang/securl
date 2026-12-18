@@ -41,11 +41,11 @@ has the details.
 |---|---|
 | curl's HTTP tests, from curl 2f5c657 (`make test`) | 769 of 769 |
 | The ones that use only options securl has (`make test-supported`) | 689 of 689 |
-| TLS, proxy and limit tests (`make test-tls`) | 969 of 969 |
+| TLS, proxy and limit tests (`make test-tls`) | 972 of 972 |
 | HTTP/2 tests (`make test-h2`) | 91 of 91 |
-| HTTP/3 tests (`make test-h3`) | 105 of 105 |
+| HTTP/3 tests (`make test-h3`) | 107 of 107 |
 | Unit tests (`make unit`) | 26 of 26 |
-| libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
+| libFuzzer on 18 parsers, 2 minutes each (`make fuzz`) | no crash in 58.9 million inputs |
 | curl's 258 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 67 checked, 4 found and fixed |
 
 [docs/testing.md](docs/testing.md) says how to run curl's test suite.

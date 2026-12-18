@@ -84,18 +84,21 @@ machine. It takes as long as a build. Run it after a change to the values that a
 `tools/build-fuzzers.sh` goes through LLVM: vxc emits MLIR, `mlir-translate` makes LLVM IR, and
 clang adds libFuzzer. A Vx panic shows as a crash, and its input stays in `build/fuzz`.
 
-The last long run, on 2026-12-01 at 1287f9f, ran the 12 targets at once for 2 minutes each:
-35.8 million inputs, and no crash, hang or memory error. The date parser is cheap, so it got
-two thirds of them.
+The last long run, on 2026-12-18 for 1.0.0, ran the 18 targets at once for 2 minutes each:
+58.9 million inputs, and no crash, hang or memory error. The date and DNS parsers are cheap, so
+they got most of them.
 
 | Parser | Inputs | Parser | Inputs |
 |---|---|---|---|
-| date | 24,489,829 | digest | 954,573 |
-| url | 2,672,264 | cookie | 935,210 |
-| glob | 1,873,844 | variables | 559,517 |
-| head | 1,250,748 | hsts | 465,872 |
-| netrc | 1,193,278 | form | 185,913 |
-| hpack | 1,120,441 | decode | 116,716 |
+| date | 26,668,626 | hsts | 958,544 |
+| dns | 15,047,572 | form | 725,529 |
+| url | 2,938,217 | hpack | 675,286 |
+| altsvc | 2,519,860 | sigv4 | 653,180 |
+| head | 2,440,478 | qpack | 605,837 |
+| netrc | 1,494,447 | variables | 514,273 |
+| glob | 1,224,728 | decode | 94,197 |
+| digest | 1,114,852 | cookie | 79,472 |
+| capsule | 1,050,753 | psl | 50,602 |
 
 ## CI
 

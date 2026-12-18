@@ -1,6 +1,11 @@
 # Changes
 
-## Unreleased
+## 1.0.0 (2026-12-18)
+
+The first stable release: from now on, a change that could break a script waits for 2.0, as
+[Releasing](docs/releasing.md) says. securl passes all 769 of curl's HTTP tests, and
+[docs/advisories.md](docs/advisories.md) checks it against each of curl's 258 security
+advisories.
 
 - **`--noproxy`, `no_proxy` and `NO_PROXY`** take address ranges such as `10.0.0.0/8` and
   `fe80::/10`, as curl does (#43). As in curl, `*` means all hosts only when it is the whole
@@ -33,6 +38,8 @@
   or the Public Suffix List. Those advisories were checked again, and new tests cover them.
 - **[Releasing](docs/releasing.md)** says how a release is made, and what a version number
   promises from 1.0.
+- **The build** has a new profile of securl at work (`pgo/securl.profdata`), as 89 functions
+  had changed since the last one.
 
 ## 0.8.0 (2026-12-14)
 
