@@ -153,8 +153,6 @@ for kind in priority unknown empty-data; do
   has "  are too many" "nghttp2 shuts down connection with error 11: ENHANCE_YOUR_CALM" \
     "$work/stderr"
 done
-check "  with --parallel" 0 "below the limit
-stream 3" -sS $ca -Z "$base/glitches-below" "$base/stream"
 check "redirect with -L" 0 "hello over h2
 1" -sSL $ca -w '%{num_redirects}' "$base/redirect"
 "$curl" -sS $ca -i "$base/trailers" > "$work/trailers" 2>&1
@@ -262,6 +260,12 @@ zcheck "  with --parallel-immediate, each opens its own" 0 "1
 stream 1
 stream 1
 stream 1" -sS $ca -Z --parallel-immediate -w '%{num_connects}\n' "$base/stream" "$base/stream" \
+  "$base/stream"
+# 9000 frames that do no work on a connection of -Z, which the other transfer shares. Either
+# may open the connection.
+zcheck "  frames that do no work, below the limit" 0 "0
+1
+below the limit" -sS $ca -Z -w '%{num_connects}\n' -o - "$base/glitches-below" -o /dev/null \
   "$base/stream"
 zcheck "  POST bodies" 0 "7 $(printf 'a=1&b=2' | sha256sum | cut -c1-16)
 7 $(printf 'a=1&b=2' | sha256sum | cut -c1-16)" -sS $ca -Z -d 'a=1&b=2' "$base/echo" "$base/echo"
