@@ -43,4 +43,5 @@
 # Development
 
 - [Testing and benchmarks](testing.md)
+- [Releasing](releasing.md)
 - [Vx issues](vx-issues.md)

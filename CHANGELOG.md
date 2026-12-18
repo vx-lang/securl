@@ -27,6 +27,8 @@
   1000 answers to PING and SETTINGS waiting to go, and 10000 frames that do no work (PRIORITY,
   unknown types, empty DATA) at once, then 330 a second. The answers to the frames of one read
   now go in one write.
+- **[Releasing](docs/releasing.md)** says how a release is made, and what a version number
+  promises from 1.0.
 
 ## 0.8.0 (2026-12-14)
 
