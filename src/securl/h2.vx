@@ -117,6 +117,8 @@ struct H2 {
   // The first SETTINGS of the server came.
   peer_settings : bool,
   peer_push : bool,
+  // nghttp2's limit of frames that do no work (`glitch`).
+  glitches : RateLimit,
   // The stream of a transfer of `--parallel` on a connection that the task of securl::mux
   // owns, or none when the transfer has the connection to itself.
   shared : Option<SharedStream>,
@@ -160,6 +162,7 @@ fn h2_with(hpack_in : Hpack, hpack_out : Hpack) -> H2 {
     peer_max_streams : 4294967295i64,
     peer_settings : false,
     peer_push : true,
+    glitches : rate_limit(GLITCH_BURST, GLITCH_RATE),
     shared : Option<SharedStream>::None()
   };
 }
@@ -221,6 +224,11 @@ fn read_u32(s : &Vec<u8>, at : i32) -> i64 {
 fn write_frame(c : &mut Conn, kind : i32, flags : i32, stream : i32, payload : &Vec<u8>)
 -> Result<i32, Failure> {
   trace_frame(c, " -> ", kind, flags, stream, payload);
+  return c.send(&frame_bytes(kind, flags, stream, payload));
+}
+
+/// The bytes of a frame: its header of 9 bytes, and `payload`.
+fn frame_bytes(kind : i32, flags : i32, stream : i32, payload : &Vec<u8>) -> Vec<u8> {
   let n = payload.len();
   let mut out = Vec<u8>::with_capacity(n + 9);
   out.push(((n / 65536) % 256) as u8);
@@ -230,7 +238,101 @@ fn write_frame(c : &mut Conn, kind : i32, flags : i32, stream : i32, payload : &
   out.push(flags as u8);
   push_u32(&mut out, stream as i64);
   append(&mut out, payload);
-  return c.send(&out);
+  return out;
+}
+
+// The answers to PING and SETTINGS that may wait to be sent, nghttp2's `max_outbound_ack`.
+const MAX_WAITING_ANSWERS : i32 = 1000;
+
+/// Answer a PING or a SETTINGS frame with the frame `kind` with ACK and `payload`. The answer
+/// waits, and the answers to the frames of one read go together (`Conn::answer_later`). As
+/// nghttp2 does, securl gives up on a server that makes 1000 answers wait: it floods.
+fn answer(c : &mut Conn, kind : i32, payload : &Vec<u8>) -> Result<i32, Failure> {
+  let _f = check_flood(c)?;
+  trace_frame(c, " -> ", kind, FLAG_ACK, 0, payload);
+  c.answer_later(&frame_bytes(kind, FLAG_ACK, 0, payload));
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// The failure of a flood of frames to answer, as libcurl says nghttp2's error -904.
+fn check_flood(c : &Conn) -> Result<i32, Failure> {
+  if c.answers_waiting() < MAX_WAITING_ANSWERS {
+    return Result<i32, Failure>::Ok(0);
+  }
+  let mut m = lit("nghttp2 recv error -904: Flooding was detected in this HTTP/2 session, ");
+  push_lit(&mut m, "and it must be closed");
+  return Result<i32, Failure>::Err(fail_with(RECV_ERROR, m));
+}
+
+// nghttp2's limit of frames that do no work for the transfer, its glitches: empty DATA frames
+// that do not end the stream, PRIORITY frames and frames of other types. It takes 10000 at
+// once, and 330 more each second.
+const GLITCH_BURST : i64 = 10000i64;
+const GLITCH_RATE : i64 = 330i64;
+
+/// A limit of a rate, as nghttp2's `nghttp2_ratelim`: at most `burst` at once, and `rate` more
+/// each second.
+struct RateLimit {
+  left : i64,
+  burst : i64,
+  rate : i64,
+  // The second of the clock when `left` was last filled.
+  second : i64,
+}
+
+fn rate_limit(burst : i64, rate : i64) -> RateLimit {
+  return RateLimit { left : burst, burst : burst, rate : rate, second : clock_second() };
+}
+
+/// The seconds of the monotonic clock.
+fn clock_second() -> i64 {
+  return Instant::now().as_nanos_i64() / 1000000000i64;
+}
+
+impl RateLimit {
+  /// Take one from the limit, after the seconds since the last take filled it. False when
+  /// none is left.
+  fn take(self : &mut RateLimit) -> bool {
+    let now = clock_second();
+    if now > self.second {
+      let gap = now - self.second;
+      self.second = now;
+      if gap >= self.burst {
+        self.left = self.burst;
+      } else {
+        self.left = self.left + gap * self.rate;
+        if self.left > self.burst {
+          self.left = self.burst;
+        }
+      }
+    }
+    if self.left < 1i64 {
+      return false;
+    }
+    self.left = self.left - 1i64;
+    return true;
+  }
+}
+
+/// A frame that does no work for the transfer. Past nghttp2's limit, securl shuts the
+/// connection down with ENHANCE_YOUR_CALM, as nghttp2 does.
+fn glitch(h : &mut H2, c : &mut Conn) -> Result<i32, Failure> {
+  if h.glitches.take() {
+    return Result<i32, Failure>::Ok(0);
+  }
+  return Result<i32, Failure>::Err(connection_error(c, ERR_ENHANCE_YOUR_CALM));
+}
+
+/// Whether a DATA frame has no data and no padding, and does not end its stream: nghttp2
+/// counts it as a glitch.
+fn empty_data(f : &Frame) -> bool {
+  if (f.flags & FLAG_END_STREAM) != 0 {
+    return false;
+  }
+  if (f.flags & FLAG_PADDED) != 0 {
+    return f.payload.len() == 1 && f.payload.get(0) == 0u8;
+  }
+  return f.payload.len() == 0;
 }
 
 /// `write_frame` with the bytes of `src` from `start` to `end` as the payload, with no copy of
@@ -487,6 +589,9 @@ const ERR_FLOW_CONTROL : i64 = 3i64;
 // The error code with which a server refuses a stream that it did not process.
 const ERR_REFUSED_STREAM : i64 = 7i64;
 const ERR_STREAM_CLOSED : i64 = 5i64;
+const ERR_ENHANCE_YOUR_CALM : i64 = 11i64;
+// The entries of a SETTINGS frame that nghttp2 takes, its `max_settings`.
+const MAX_SETTINGS : i32 = 32;
 
 /// Tell the server with GOAWAY that the connection broke the rules with `code`, and give the
 /// failure of the transfer (curl's exit code 16), as libcurl says it when nghttp2 sends its
@@ -591,6 +696,11 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     if f.payload.len() % 6 != 0 {
       return Result<i32, Failure>::Err(h2_fail("HTTP/2: bad SETTINGS frame"));
     }
+    // As nghttp2: a flood first, then too many entries.
+    let _f = check_flood(c)?;
+    if f.payload.len() / 6 > MAX_SETTINGS {
+      return Result<i32, Failure>::Err(connection_error(c, ERR_ENHANCE_YOUR_CALM));
+    }
     let mut i = 0;
     while i + 6 <= f.payload.len() {
       let id = (f.payload.get(i) as i32) * 256 + (f.payload.get(i + 1) as i32);
@@ -632,12 +742,11 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
         c.trc(TRC_HTTP2, &lit("[0] ENABLE_PUSH: false"));
       }
     }
-    let _a = write_frame(c, FRAME_SETTINGS, FLAG_ACK, 0, &Vec<u8>::with_capacity(0))?;
-    return Result<i32, Failure>::Ok(0);
+    return answer(c, FRAME_SETTINGS, &Vec<u8>::with_capacity(0));
   }
   if f.kind == FRAME_PING {
     if (f.flags & FLAG_ACK) == 0 {
-      let _p = write_frame(c, FRAME_PING, FLAG_ACK, 0, &f.payload)?;
+      return answer(c, FRAME_PING, &f.payload);
     }
     return Result<i32, Failure>::Ok(0);
   }
@@ -718,10 +827,17 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL));
   }
   if f.kind == FRAME_DATA {
+    if empty_data(f) {
+      let _g = glitch(h, c)?;
+    }
     // DATA of a stream that ended still counts against the window of the connection.
     return conn_window(h, c, f.payload.len() as i64);
   }
-  // PRIORITY, and frames of unknown types, change nothing.
+  // PRIORITY, and frames of other types, change nothing: nghttp2 counts them as glitches. The
+  // rest, such as a reset of a stream that ended, changes nothing either.
+  if f.kind == FRAME_PRIORITY || f.kind > FRAME_CONTINUATION {
+    return glitch(h, c);
+  }
   return Result<i32, Failure>::Ok(0);
 }
 
@@ -1256,6 +1372,9 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
   while !h.end_stream {
     let f = next_frame(h, c)?;
     if f.kind == FRAME_DATA && f.stream == h.stream {
+      if empty_data(&f) {
+        let _g = glitch(h, c)?;
+      }
       let mut start = 0;
       let mut end = f.payload.len();
       if (f.flags & FLAG_PADDED) != 0 {
@@ -2461,6 +2580,9 @@ impl MuxConn {
       return Result<i32, Failure>::Ok(0);
     }
     if f.kind == FRAME_DATA {
+      if empty_data(&f) {
+        let _g = glitch(&mut self.h, &mut self.conn)?;
+      }
       // DATA counts against the window of the connection, of any stream.
       let _w = conn_window(&mut self.h, &mut self.conn, f.payload.len() as i64)?;
       if at < 0 {
@@ -2557,8 +2679,8 @@ impl MuxConn {
     if f.kind == FRAME_CONTINUATION || f.kind == FRAME_PUSH_PROMISE {
       return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_PROTOCOL));
     }
-    // PRIORITY, and frames of unknown types, change nothing.
-    return Result<i32, Failure>::Ok(0);
+    // PRIORITY, and frames of other types, change nothing: nghttp2 counts them as glitches.
+    return glitch(&mut self.h, &mut self.conn);
   }
 
   /// After GOAWAY: the streams above the last one that the server takes go again on a new

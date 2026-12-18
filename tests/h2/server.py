@@ -32,6 +32,10 @@ of 127.0.0.1, and writes them to PORT_FILE as "tls plain". The paths:
   /window-zero-conn, /window-zero-stream, /window-overflow-conn, /window-overflow-stream
                   a WINDOW_UPDATE that RFC 9113 forbids (an increment of 0, or a window above
                   2^31 - 1) on the connection or on the stream, and then the response
+  /settings-N     a SETTINGS frame of N entries, and then the response
+  /pings?N        N PING frames in one write, and then the response
+  /glitches-below, /glitches-priority, /glitches-unknown, /glitches-empty-data
+                  frames that do no work (GLITCHES), and then the response
 """
 import hashlib
 import struct
@@ -63,6 +67,16 @@ BAD_WINDOWS = {
     "/window-zero-stream": (True, 0),
     "/window-overflow-conn": (False, 2**31 - 1),
     "/window-overflow-stream": (True, 2**31 - 1),
+}
+
+
+# The frames that nghttp2 counts as glitches, of which it takes 10000 at once:
+# (PRIORITY, unknown type, empty DATA).
+GLITCHES = {
+    "/glitches-below": (3000, 3000, 3000),
+    "/glitches-priority": (12000, 0, 0),
+    "/glitches-unknown": (0, 12000, 0),
+    "/glitches-empty-data": (0, 0, 12000),
 }
 
 
@@ -220,6 +234,39 @@ def serve(conn, sock, stream, head, body):
             # securl hung up at its limit, as it should.
             pass
         return
+    elif path.startswith("/settings-"):
+        # A SETTINGS frame of N entries of ids that no one uses, then the response.
+        n = int(path[len("/settings-"):])
+        entries = b"".join((0x100 + i).to_bytes(2, "big") + b"\x00\x00\x00\x00" for i in range(n))
+        sock.sendall(conn.data_to_send())
+        sock.sendall(raw_frame(4, 0, 0, entries))
+        respond(conn, sock, stream, 200, [], b"%d settings\n" % n)
+    elif path.startswith("/pings?"):
+        # N PING frames in one write, then the response.
+        n = int(path[len("/pings?"):])
+        sock.sendall(conn.data_to_send())
+        try:
+            sock.sendall(b"".join(raw_frame(6, 0, 0, b"%08d" % i) for i in range(n)))
+        except OSError:
+            # securl hung up at its limit, as it should.
+            return
+        respond(conn, sock, stream, 200, [], b"%d pings\n" % n)
+    elif path in GLITCHES:
+        # Raw frames that do no work: PRIORITY on the stream, frames of an unknown type, and
+        # empty DATA frames after the HEADERS of the response, N of each kind, and then the
+        # rest of the response. h2 does not know of the response, so the connection stays.
+        priority, unknown, empty = GLITCHES[path]
+        sock.sendall(conn.data_to_send())
+        frames = [raw_frame(1, 4, stream, b"\x88")]
+        frames += [raw_frame(2, 0, stream, b"\x00\x00\x00\x00\x10")] * priority
+        frames += [raw_frame(0x20, 0, 0, b"")] * unknown
+        frames += [raw_frame(0, 0, stream, b"")] * empty
+        frames.append(raw_frame(0, 1, stream, b"below the limit\n"))
+        try:
+            sock.sendall(b"".join(frames))
+        except OSError:
+            # securl hung up at its limit, as it should.
+            return
     elif path in BAD_WINDOWS:
         on_stream, increment = BAD_WINDOWS[path]
         sock.sendall(conn.data_to_send())

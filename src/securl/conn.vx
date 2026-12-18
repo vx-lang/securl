@@ -76,6 +76,10 @@ struct Conn {
   // `cork`: the bytes that `send` keeps for one write at `flush`.
   corked : bool,
   held : Vec<u8>,
+  // `answer_later`: the answers of HTTP/2 to PING and SETTINGS frames, and how many, that go
+  // before the next bytes that securl sends or reads.
+  answers : Vec<u8>,
+  answer_count : i32,
 }
 
 // The bytes that a corked connection keeps before it writes them anyway.
@@ -1585,7 +1589,9 @@ fn conn_with(net : NetStream, deadline : Instant, buffer : Vec<u8>) -> Conn {
     taps : Vec<Vec<u8>>::with_capacity(0),
     tapped : Vec<u8>::with_capacity(0),
     corked : false,
-    held : Vec<u8>::with_capacity(0)
+    held : Vec<u8>::with_capacity(0),
+    answers : Vec<u8>::with_capacity(0),
+    answer_count : 0
   };
 }
 
@@ -1894,6 +1900,7 @@ impl Conn {
     if bytes.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
+    let _a = self.send_answers()?;
     if self.corked {
       append(&mut self.held, bytes);
       if self.held.len() < CORK_LIMIT {
@@ -1934,8 +1941,32 @@ impl Conn {
     return sent;
   }
 
+  /// Keep `bytes`, an answer of HTTP/2 to a PING or a SETTINGS frame, to go before the next
+  /// bytes that securl sends or reads. So the answers to the frames of one read go together, as
+  /// nghttp2 sends them after it took in what came.
+  pub fn answer_later(self : &mut Conn, bytes : &Vec<u8>) -> void {
+    append(&mut self.answers, bytes);
+    self.answer_count = self.answer_count + 1;
+  }
+
+  /// The answers that `answer_later` keeps.
+  pub fn answers_waiting(self : &Conn) -> i32 {
+    return self.answer_count;
+  }
+
+  /// Send the answers that `answer_later` kept, as `send` does.
+  fn send_answers(self : &mut Conn) -> Result<i32, Failure> {
+    if self.answers.len() == 0 {
+      return Result<i32, Failure>::Ok(0);
+    }
+    let bytes = replace(&mut self.answers, Vec<u8>::with_capacity(0));
+    self.answer_count = 0;
+    return self.send(&bytes);
+  }
+
   /// Write the bytes that `send` kept.
   pub fn flush(self : &mut Conn) -> Result<i32, Failure> {
+    let _a = self.send_answers()?;
     if self.held.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
@@ -2032,6 +2063,7 @@ impl Conn {
     if self.closed {
       return Result<bool, Failure>::Ok(false);
     }
+    let _a = self.send_answers()?;
     // The last read filled the buffer, so more may wait: the next ones take the full size, but
     // under `--limit-rate`, which sets the size.
     if self.end > 0 && self.end == self.buffer.len() && self.buffer.len() < READ_BUFFER_SIZE

@@ -132,6 +132,29 @@ check "stream window above 2^31 - 1" 92 "" -sS $ca "$base/window-overflow-stream
 has "  is an invalid frame" \
   "received invalid frame: FRAME[WINDOW_UPDATE, incr=2147483647], error -524: Flow control error" \
   "$work/stderr"
+# nghttp2's limits on what a server sends: 32 entries in a SETTINGS frame; 1000 answers to PING
+# and SETTINGS that wait to be sent; and 10000 frames that do no work at once, its glitches.
+check "SETTINGS of 32 entries" 0 "32 settings" -sS $ca "$base/settings-32"
+check "SETTINGS of 33 entries" 16 "" -sS $ca "$base/settings-33"
+has "  are too many" "nghttp2 shuts down connection with error 11: ENHANCE_YOUR_CALM" \
+  "$work/stderr"
+# A read over TLS takes one record, 963 PINGs at most, and the answers go before the next one.
+check "900 PINGs in one write" 0 "900 pings" -sS $ca "$base/pings?900"
+check "  without TLS" 0 "900 pings" -sS --http2-prior-knowledge \
+  "http://127.0.0.1:$plain/pings?900"
+check "20000 PINGs in one write, without TLS" 56 "" -sS --http2-prior-knowledge \
+  "http://127.0.0.1:$plain/pings?20000"
+has "  flood" \
+  "nghttp2 recv error -904: Flooding was detected in this HTTP/2 session, and it must be closed" \
+  "$work/stderr"
+check "9000 frames that do no work" 0 "below the limit" -sS $ca "$base/glitches-below"
+for kind in priority unknown empty-data; do
+  check "12000 frames that do no work: $kind" 16 "" -sS $ca "$base/glitches-$kind"
+  has "  are too many" "nghttp2 shuts down connection with error 11: ENHANCE_YOUR_CALM" \
+    "$work/stderr"
+done
+check "  with --parallel" 0 "below the limit
+stream 3" -sS $ca -Z "$base/glitches-below" "$base/stream"
 check "redirect with -L" 0 "hello over h2
 1" -sSL $ca -w '%{num_redirects}' "$base/redirect"
 "$curl" -sS $ca -i "$base/trailers" > "$work/trailers" 2>&1
