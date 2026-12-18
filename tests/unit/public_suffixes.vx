@@ -143,6 +143,9 @@ fn main() -> i32 {
     &lit("cookie 'a' dropped, domain 'www.example.co.uk' must not set cookies for 'co.uk'")),
     "libcurl's line of -v");
   assert(!set(&mut jar, "a=1; domain=com", "example.com"), "a cookie for com");
+  // curl's CVE-2023-46218: the list is in lower case, and a domain may not be.
+  assert(!set(&mut jar, "a=1; domain=co.UK", "curl.co.uk"), "a cookie for co.UK");
+  assert(!set(&mut jar, "a=1; domain=CO.uk.", "curl.co.uk"), "a cookie for CO.uk.");
   assert(set(&mut jar, "b=2; domain=example.co.uk", "www.example.co.uk"),
     "a cookie for the name above the host");
   assert(has_cookie(&jar, "shop.example.co.uk", "b=2"), "goes to the names below it");

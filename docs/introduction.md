@@ -7,11 +7,11 @@ with QPACK, cookies, HSTS, the proxies, and the gzip, brotli and zstd decoders.
 
 ## Why
 
-A third of curl's security advisories, 76 of 239, are memory bugs: buffer overflows, reads past
+A third of curl's security advisories, 82 of 258, are memory bugs: buffer overflows, reads past
 the end of a buffer, use after free, double free. securl's protocol code builds with Vx's
 `--no-trusted-code`: it has no raw pointers and no `free`, and every index of a `Vec` is
 checked. A bug of that kind stops securl with a message. It cannot read or write memory that it
-does not own. [curl's security advisories](advisories.md) goes through all 239.
+does not own. [curl's security advisories](advisories.md) goes through all 258.
 
 Vx also lets securl say in its types who may do what:
 

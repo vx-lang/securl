@@ -27,6 +27,10 @@
   1000 answers to PING and SETTINGS waiting to go, and 10000 frames that do no work (PRIORITY,
   unknown types, empty DATA) at once, then 330 a second. The answers to the frames of one read
   now go in one write.
+- **curl's advisories:** the 19 that curl published on 2026-12-09 are in
+  [docs/advisories.md](docs/advisories.md), and none affects securl. Some rows said that
+  securl lacks a feature that it has since gained, such as TLS sessions, OCSP stapling, HTTP/3
+  or the Public Suffix List. Those advisories were checked again, and new tests cover them.
 - **[Releasing](docs/releasing.md)** says how a release is made, and what a version number
   promises from 1.0.
 

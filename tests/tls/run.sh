@@ -1662,6 +1662,10 @@ check "aws-sigv4: not after a redirect to another host" 0 "$none" -s -L -u AKID:
 check "aws-sigv4: --location-trusted signs for another host" 0 "$aws" -s -L --location-trusted \
   -u AKID:SECRET --aws-sigv4 aws:amz:us-east-1:s3 -H "Host: bucket.example" \
   -H "X-Amz-Date: 20240101T000000Z" "$to$other_host"
+# curl's CVE-2026-86409: a signature went on after the option was gone.
+check "aws-sigv4: not in the next --next group" 0 "$aws
+$none" -s -u AKID:SECRET --aws-sigv4 aws:amz:us-east-1:s3 -H "Host: bucket.example" \
+  -H "X-Amz-Date: 20240101T000000Z" "$here_s" --next "$here_s"
 check "aws-sigv4: no service in the host name" 3 "" -sS -u a:b --aws-sigv4 aws:amz \
   "http://localhost:$http/secrets"
 stderr_has "  with curl's message" "aws-sigv4: service missing in parameters and hostname"
@@ -1790,6 +1794,15 @@ check "  but not with --no-sessionid" 0 "" -sv --no-sessionid --cacert "$certs/c
   -o /dev/null -H 'Connection: close' "https://localhost:$https/" -o /dev/null \
   "https://localhost:$https/"
 stderr_lacks "  resumes none" "SSL reusing session"
+# Through an HTTPS proxy, the sessions of the proxy and of the server each go to their own peer.
+# curl's CVE-2021-22890 gave the server a session ticket of the proxy.
+# shellcheck disable=SC2086
+check "sessions of an HTTPS proxy and of the server" 0 "" -sv $pcert --cacert "$certs/ca.pem" \
+  -x "https://localhost:$tlsproxy" -H 'Connection: close' -o /dev/null \
+  "https://localhost:$https/" -o /dev/null "https://localhost:$https/"
+stderr_order "  each resumed for its own peer" "* Server certificate:" \
+  "* SSL reusing session" "* Proxy certificate:" "* CONNECT tunnel established" \
+  "* SSL reusing session" "* Server certificate:"
 check "--ssl-sessions" 2 "" -sS --ssl-sessions "$work/sessions" "https://localhost:$https/"
 stderr_has "  is not in this libcurl" \
   "curl: option --ssl-sessions: the installed libcurl version does not support this"

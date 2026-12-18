@@ -6,7 +6,7 @@ securl, compared with C and with Rust, and what it costs.
 
 ## Compared with C
 
-curl is C. It is fuzzed, tested and reviewed with care, and still 76 of its 239 security
+curl is C. It is fuzzed, tested and reviewed with care, and still 82 of its 258 security
 advisories are memory bugs. In securl's three packages that have no trusted code, the compiler
 refuses what makes those bugs: reads through raw pointers, `free`, and calls to C. Every index
 of a `Vec` is checked. A bug of that kind stops securl with a message: it cannot read or write

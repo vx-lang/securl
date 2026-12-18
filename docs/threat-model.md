@@ -73,5 +73,5 @@ suffix such as `co.uk` or `github.io`, as with curl built with libpsl.
 - **A stop is a crash.** When a check of Vx stops securl, the process aborts, so a server that
   finds such a bug can end the transfer early. It cannot read or change memory.
 
-[curl's security advisories](advisories.md) goes through each of curl's 239 advisories, and what
+[curl's security advisories](advisories.md) goes through each of curl's 258 advisories, and what
 securl does about it.

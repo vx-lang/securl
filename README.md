@@ -46,7 +46,7 @@ has the details.
 | HTTP/3 tests (`make test-h3`) | 105 of 105 |
 | Unit tests (`make unit`) | 26 of 26 |
 | libFuzzer on 12 parsers, 2 minutes each (`make fuzz`) | no crash in 35.8 million inputs |
-| curl's 239 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 53 checked, 4 found and fixed |
+| curl's 258 security advisories ([docs/advisories.md](docs/advisories.md)) | 19 ruled out by Vx, 67 checked, 4 found and fixed |
 
 [docs/testing.md](docs/testing.md) says how to run curl's test suite.
 

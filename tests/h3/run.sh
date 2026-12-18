@@ -239,6 +239,11 @@ check "  a 200 in place of the 101" 0 "hello over h3" -sS $ca $h3 $px \
   --proxy-header "X-Status: 200" "$base/"
 check "  a proxy that wants credentials" 0 "hello over h3" -sS $ca $h3 \
   -x "http://127.0.0.1:$auth_proxy" -U user:pass "$base/"
+# curl's CVE-2026-125701 sent the credentials of the proxy to the origin over HTTP/3.
+timeout 60 "$curl" -sS $ca $h3 -x "http://127.0.0.1:$auth_proxy" -U user:pass \
+  -o "$work/origin-headers" "$base/headers" 2> "$work/stderr"
+has "  and the origin gets the request" ":path: /headers" "$work/origin-headers"
+lacks "  but not the credentials" "authorization" "$work/origin-headers"
 check "  and gets none" 7 "" -sS $ca $h3 -x "http://127.0.0.1:$auth_proxy" "$base/"
 has "  as curl says" "CONNECT-UDP tunnel failed, response 407" "$work/stderr"
 check "  a proxy that refuses" 7 "" -sS $ca $h3 $px --proxy-header "X-Refuse: yes" "$base/"
