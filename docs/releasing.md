@@ -75,4 +75,4 @@ update its table in `docs/testing.md`.
    (`blob/vX.Y.Z/...`), not to `main`. Then
    `gh release create vX.Y.Z --title "securl X.Y.Z" --notes-file notes.md`. There are no
    binaries: vxc builds for the CPU it runs on.
-4. Start a new `## Unreleased` section in `CHANGELOG.md` for the next changes.
+4. The next change to `CHANGELOG.md` starts a new `## Unreleased` section above the release.
