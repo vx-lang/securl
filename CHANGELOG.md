@@ -1,5 +1,11 @@
 # Changes
 
+## Unreleased
+
+- **Values that Vx could drop too soon:** two places used a method of the value of `f()?`,
+  which vxc can free before the method reads it (Vx #5486). They name the value first, and
+  `make audit` refuses the form.
+
 ## 1.0.0 (2026-12-18)
 
 The first stable release: from now on, a change that could break a script waits for 2.0, as

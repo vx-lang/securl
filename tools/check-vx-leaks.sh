@@ -1,7 +1,12 @@
 #!/bin/sh
-# Refuse `&f()?`: an argument that unwraps the Result of a call and lends its value. Inside an
-# `if`, vxc does not free that value, so a loop that does it keeps each one (an HTTP/2 upload
-# kept each 16 KiB piece of its file). Bind the value to a name first:
+# Refuse two forms that use the value of f()? without a name, which vxc gets wrong:
+#
+# - `&f()?`, an argument that lends the value (Vx #4814). Inside an `if`, vxc does not free it,
+#   so a loop that does it keeps each one (an HTTP/2 upload kept each 16 KiB piece of its file).
+# - `f()?.g()` or `f()?.field`, a method or a field of the value (Vx #5486). vxc can drop the
+#   value before the method reads it.
+#
+# Bind the value to a name first:
 #
 #   let piece = body.piece(at, end)?;
 #   send(&piece)?;
@@ -24,5 +29,15 @@ if find src -name '*.vx' -exec perl -0777 -ne '
       print "$ARGV:$line: $m\n";
     }' {} + | grep .; then
   echo "error: the calls above lend the value of f()?, which vxc can leak; name it first." >&2
+  exit 1
+fi
+# A method or a field of the value of f()?, on one line or over two.
+if { grep -rnE '\)\?[[:space:]]*\.' src --include='*.vx' | grep -v '^[^:]*:[0-9]*: *//';
+     find src -name '*.vx' -exec perl -0777 -ne '
+       while (/\)\?[ \t]*\n\s*\./g) {
+         my $line = 1 + (substr($_, 0, $-[0]) =~ tr/\n//);
+         print "$ARGV:$line: f()? goes on with a method or a field on the next line\n";
+       }' {} +; } | grep .; then
+  echo "error: the lines above use a method or a field of f()?, which vxc can drop first; name it first." >&2
   exit 1
 fi

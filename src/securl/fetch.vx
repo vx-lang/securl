@@ -3044,7 +3044,8 @@ fn tunnels(cfg : &Config, u : &Url, proxy : &Proxy, secure : bool) -> Result<boo
   if secure || cfg.proxytunnel {
     return Result<bool, Failure>::Ok(true);
   }
-  return Result<bool, Failure>::Ok(via_target(cfg, u, proxy)?.is_some());
+  let target = via_target(cfg, u, proxy)?;
+  return Result<bool, Failure>::Ok(target.is_some());
 }
 
 /// `host:port`, with brackets around an IPv6 address.
@@ -6430,7 +6431,8 @@ trailers : &mut Vec<u8>, note : bool) -> Result<i32, Failure> {
       // waited after the head, or the first read. A body of a known length counts up to it.
       let mut waiting = 0i64;
       if head.chunked || head.content_length != 0i64 || head.has_transfer_encoding {
-        waiting = c.peek()?.len() as i64;
+        let held = c.peek()?;
+        waiting = held.len() as i64;
       }
       if !head.chunked && !head.has_transfer_encoding && head.content_length >= 0i64
          && waiting > head.content_length {
