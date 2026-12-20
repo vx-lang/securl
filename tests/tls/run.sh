@@ -103,7 +103,7 @@ file_order() {
 }
 
 # file_match NAME FILE REGEX: a line of FILE matches the extended regular expression REGEX.
-# file_lacks NAME FILE TEXT: no line of FILE holds TEXT.
+# file_lacks NAME FILE TEXT: no line of FILE holds TEXT, and FILE is there.
 file_match() {
   if grep -qE "$3" "$2"; then
     echo "ok   $1"
@@ -115,7 +115,10 @@ file_match() {
 }
 
 file_lacks() {
-  if grep -qF "$3" "$2"; then
+  if [ ! -f "$2" ]; then
+    echo "FAIL $1: no file $2"
+    fail=1
+  elif grep -qF "$3" "$2"; then
     echo "FAIL $1: '$3' in $2"
     fail=1
   else

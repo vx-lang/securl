@@ -91,8 +91,12 @@ in_order() {
   echo "ok   $name"
 }
 # lacks NAME TEXT FILE: FILE does not hold TEXT.
+# A file that is not there fails, as securl did not write it.
 lacks() {
-  if grep -qF -- "$2" "$3"; then
+  if [ ! -f "$3" ]; then
+    echo "FAIL $1: no file $3"
+    fail=1
+  elif grep -qF -- "$2" "$3"; then
     echo "FAIL $1: '$2' in:"
     sed 's/^/     /' "$3" | head -30
     fail=1
@@ -243,7 +247,9 @@ check "  a 200 in place of the 101" 0 "hello over h3" -sS $ca $h3 $px \
   --proxy-header "X-Status: 200" "$base/"
 check "  a proxy that wants credentials" 0 "hello over h3" -sS $ca $h3 \
   -x "http://127.0.0.1:$auth_proxy" -U user:pass "$base/"
-# curl's CVE-2026-125701 sent the credentials of the proxy to the origin over HTTP/3.
+# curl's CVE-2026-125701 sent the credentials of the proxy to the origin over HTTP/3. The file
+# of an earlier run goes first, so that a securl that writes none fails.
+rm -f "$work/origin-headers"
 timeout 60 "$curl" -sS $ca $h3 -x "http://127.0.0.1:$auth_proxy" -U user:pass \
   -o "$work/origin-headers" "$base/headers" 2> "$work/stderr"
 has "  and the origin gets the request" ":path: /headers" "$work/origin-headers"
@@ -318,6 +324,7 @@ if [ "$(id -u)" -ne 0 ]; then
     "Warning: VLAN priority 7 failed with errno 1: Operation not permitted" \
     "Established connection to localhost (127.0.0.1 port $port)"
 fi
+rm -f "$work/libcurl.c"
 "$curl" -sS $h3 --libcurl "$work/libcurl.c" $ca "$ip/" > /dev/null 2>&1
 has "--libcurl" "CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_3ONLY);" "$work/libcurl.c"
 "$curl" -V > "$work/version"
