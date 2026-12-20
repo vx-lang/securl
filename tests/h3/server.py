@@ -229,9 +229,15 @@ class Relay(asyncio.DatagramProtocol):
         out += datagram_capsule(data)
         self.writer.write(out)
         self.sent += len(data)
+        # The end of the tunnel is a FIN, and proxy_client still reads and drops what the
+        # client sends. A close would answer those bytes with a reset, which a slow client meets
+        # as it sends (exit 55) in place of the end (56).
         if self.close_after is not None and self.sent >= self.close_after:
-            self.writer.close()
             self.transport.close()
+            if self.writer.can_write_eof():
+                self.writer.write_eof()
+            else:
+                self.writer.close()
 
 
 async def proxy_client(reader, writer, need_auth):

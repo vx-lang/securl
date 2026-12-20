@@ -258,7 +258,7 @@ check "  and gets none" 7 "" -sS $ca $h3 -x "http://127.0.0.1:$auth_proxy" "$bas
 has "  as curl says" "CONNECT-UDP tunnel failed, response 407" "$work/stderr"
 check "  a proxy that refuses" 7 "" -sS $ca $h3 $px --proxy-header "X-Refuse: yes" "$base/"
 has "  as curl says" "CONNECT-UDP tunnel failed, response 403" "$work/stderr"
-# The close comes as the end of the connection, or as a reset when bytes wait unread.
+# The proxy ends the connection with a FIN, and reads what securl still sends (server.py).
 check "  a proxy that closes the tunnel" 56 "" -sS $ca $h3 $px \
   --proxy-header "X-Close-After: 100000" -o /dev/null "$ip/big"
 check "  no answer, with --connect-timeout" 28 "" -sS $ca $h3 $px --connect-timeout 2 \
