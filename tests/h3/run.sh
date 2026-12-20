@@ -39,6 +39,10 @@ base="https://localhost:$port"
 ip="https://127.0.0.1:$port"
 ca="--cacert $certs/ca.pem"
 h3="--http3-only"
+# With --http3, TCP starts when QUIC has no answer after half the happy eyeballs time, 100 ms.
+# 4 s gives a slow machine, such as one under qemu, the time to finish QUIC first. The same
+# goes for the next address with --http3-only.
+slow="--happy-eyeballs-timeout-ms 4000"
 
 fail=0
 # check NAME EXPECTED_EXIT EXPECTED_STDOUT CURL_ARGUMENTS...
@@ -265,7 +269,7 @@ check "  after Alt-Svc" 0 "hello over h3
   "https://localhost:$silent/"
 # --http3: QUIC first, and TCP when QUIC does not answer within half the happy eyeballs time.
 check "--http3" 0 "hello over h3
-3" -sS $ca --http3 -w '%{http_version}' "$ip/"
+3" -sS $ca --http3 $slow -w '%{http_version}' "$ip/"
 check "--http3 where QUIC gets no answer" 0 "hello over h1
 1.1" -sS $ca --http3 -w '%{http_version}' "https://127.0.0.1:$silent/"
 check "--http3 where QUIC is refused" 0 "hello over h1
@@ -280,7 +284,7 @@ check "Alt-Svc over HTTP/1.1" 0 "hello over h1
 1.1" -sS $ca --alt-svc "$alt" -w '%{http_version}' "$base/"
 has "  the cache has the entry for h3" "h1 localhost $port h3 localhost $port " "$alt"
 check "  which moves the next run to HTTP/3" 0 "hello over h3
-3" -sS $ca --alt-svc "$alt" -w '%{http_version}' "$base/"
+3" -sS $ca --alt-svc "$alt" $slow -w '%{http_version}' "$base/"
 printf 'h1 localhost 1 h3 localhost %s "20991231 00:00:00" 0 0\n' "$port" > "$alt"
 "$curl" -sSv $ca --alt-svc "$alt" "https://localhost:1/headers" > "$work/alt-out" 2> "$work/alt-err"
 has "an entry for HTTP/3 sends the request there" "alt-used: localhost:$port" "$work/alt-out"
@@ -307,7 +311,7 @@ fi
 # its try and before the trust anchors.
 if [ "$(id -u)" -ne 0 ]; then
   check "--vlan-priority 7 without CAP_NET_ADMIN" 0 "hello over h3" -v --no-progress-meter $ca \
-    $h3 --vlan-priority 7 "$base/"
+    $h3 $slow --vlan-priority 7 "$base/"
   in_order "  warns for each socket" "$work/stderr" "Trying [::1]:$port..." \
     "Warning: VLAN priority 7 failed with errno 1: Operation not permitted" "CAfile:" \
     "QUIC: connection to ::1 port $port refused" "Trying 127.0.0.1:$port..." \

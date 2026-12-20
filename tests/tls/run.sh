@@ -330,8 +330,10 @@ check "a body that TLS ends with close_notify" 0 "body until close" \
 check "a TLS body cut by a TCP close" 56 "body until close" \
   -sS --cacert "$certs/ca.pem" "https://localhost:$https/close-cut"
 stderr_has "  with curl's message" "SSL routines::unexpected eof while reading"
+# Whether the body shows depends on when the reset comes, before or after securl reads it. So
+# only the error counts.
 check "a TLS body cut by a reset" 56 "" \
-  -sS --cacert "$certs/ca.pem" "https://localhost:$https/close-reset"
+  -sS --cacert "$certs/ca.pem" -o /dev/null "https://localhost:$https/close-reset"
 stderr_has "  with curl's message" "Recv failure: Connection reset by peer"
 check "-m stops a stalled body" 28 "" \
   -sS -m 1 -o "$work/stalled" "http://127.0.0.1:$http/stall"
@@ -1702,8 +1704,10 @@ head -c 8388608 /dev/zero > "$work/big-body"
 check "a body that the server refuses before it reads it" 0 "413" -s -o /dev/null \
   -w '%{http_code}' -H "Expect:" --data-binary @"$work/big-body" \
   "http://127.0.0.1:$http/refuse-body"
+# Over TLS, a send that fails ends the connection, so the answer must come first. The server
+# waits a second before the reset, for a slow machine.
 check "  and over TLS" 0 "413" -sk -o /dev/null -w '%{http_code}' -H "Expect:" \
-  --data-binary @"$work/big-body" "https://localhost:$https/refuse-body"
+  --data-binary @"$work/big-body" "https://localhost:$https/refuse-body-wait"
 check "  and -v" 0 "" -v -o /dev/null -H "Expect:" --data-binary @"$work/big-body" \
   "http://127.0.0.1:$http/refuse-body"
 stderr_order "    says that the body stopped" "< HTTP/1.1 413" \

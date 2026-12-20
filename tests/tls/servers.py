@@ -192,11 +192,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # reads the body, with no Connection: close, and closes the connection, so the body
         # that came resets it. Any other POST gets the 501 of http.server, as before there was
         # a do_POST, which says Connection: close.
-        if self.path == "/refuse-body":
+        if self.path in ("/refuse-body", "/refuse-body-wait"):
             self.send_response(413)
             self.send_header("Content-Length", "0")
             self.end_headers()
             self.close_connection = True
+            # /refuse-body-wait waits a second before the close, so that a slow client sees the
+            # answer before the reset.
+            if self.path == "/refuse-body-wait":
+                self.wfile.flush()
+                time.sleep(1)
             return
         if self.path == "/dns-query":
             # DNS over HTTPS, for --doh-url: a POST of application/dns-message.
