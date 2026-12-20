@@ -1,6 +1,6 @@
 # Install
 
-securl builds from source, on Linux on x86-64. There are no ready-made binaries yet: vxc
+securl builds from source, on Linux on x86-64, and for ARM64. There are no ready-made binaries yet: vxc
 compiles for the CPU of the machine that it runs on, with all of its instructions, so a binary
 made on one machine may not run on another.
 
@@ -25,6 +25,28 @@ build/securl https://example.com/
 
 The first `make` builds OpenSSL too, once. securl itself then takes 3 to 4 minutes: vxc
 compiles it on one core.
+
+## ARM64 and RISC-V
+
+No Vx release runs on ARM64 Linux yet ([vx-lang/Vx#5506](https://github.com/vx-lang/Vx/issues/5506)),
+so securl for ARM64 is built on an x86-64 machine. `ARCH=aarch64` builds it into
+`build/aarch64`, and the tests then run it under qemu-user:
+
+```sh
+sudo apt-get install gcc-aarch64-linux-gnu qemu-user-binfmt
+rustup target add aarch64-unknown-linux-gnu
+make ARCH=aarch64
+make ARCH=aarch64 unit test-tls test-h2 test-h3
+```
+
+The first build also builds OpenSSL for ARM64, and Vx's runtime library from the source of Vx
+(`tools/build-vx-runtime.sh`). Copy `build/aarch64/securl` and
+`build/aarch64/vx-runtime/libvx_std_core.so` to the ARM64 machine, and point `LD_LIBRARY_PATH`
+at the library. Its C library must be as new as the one of the build machine.
+
+`ARCH=riscv64` builds for RISC-V the same way, but a bug of Vx makes HTTP/3 through a proxy
+crash there ([vx-lang/Vx#5508](https://github.com/vx-lang/Vx/issues/5508)). The work on both
+is in [#52](https://github.com/vx-lang/securl/issues/52).
 
 ## Install
 

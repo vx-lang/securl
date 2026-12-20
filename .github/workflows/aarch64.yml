@@ -1,0 +1,90 @@
+# Build securl for Linux on ARM64 (aarch64) on an x86-64 runner, and run its tests under
+# qemu-user, as `make ARCH=aarch64` does (docs/install.md). Vx comes from the cache of the build
+# workflow, or is built here as there. No Vx release runs on ARM64 Linux yet (vx-lang/Vx#5506),
+# so the build is a cross build.
+name: aarch64
+on:
+  push:
+  pull_request:
+env:
+  VX_COMMIT: 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee
+  RUST_VERSION: 1.98.1
+  CURL_COMMIT: 2f5c65743b4af7f8cc0bd0305740237bd054774c
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: z3, and LLVM 22 with MLIR
+        run: |
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 22
+          sudo apt-get install -y -qq z3 llvm-22 mlir-22-tools patchelf
+      - name: Restore Vx
+        id: vx
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/vx
+          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
+      - name: Build Vx
+        if: steps.vx.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y -qq llvm-22-dev llvm-22-tools libmlir-22-dev libpolly-22-dev \
+            libffi-dev libz3-dev zlib1g-dev libzstd-dev libedit-dev libxml2-dev patchelf
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          RUSTUP_TOOLCHAIN=$RUST_VERSION tools/build-vx.sh "$VX_COMMIT" ~/vx
+      - name: Save Vx
+        if: steps.vx.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/vx
+          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
+      - name: The C compiler and C library of aarch64, qemu-user, and Rust for aarch64
+        run: |
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu qemu-user-static
+          rustup toolchain install "$RUST_VERSION" --profile minimal \
+            --target aarch64-unknown-linux-gnu
+      - name: Cache the runtime of Vx for aarch64
+        uses: actions/cache@v4
+        with:
+          path: build/aarch64/vx-runtime
+          key: vx-runtime-aarch64-${{ env.VX_COMMIT }}-${{ env.RUST_VERSION }}
+      - name: Settings
+        run: |
+          echo "VXC = $HOME/vx/bin/vxc" > config.mk
+          echo "VX_LIBDIR = $HOME/vx/lib" >> config.mk
+          echo "JOBS = 4" >> config.mk
+      - name: Build
+        run: |
+          RUSTUP_TOOLCHAIN=$RUST_VERSION make ARCH=aarch64
+          file build/aarch64/securl
+          QEMU_LD_PREFIX=/usr/aarch64-linux-gnu build/aarch64/securl -V
+      - name: Unit tests
+        run: make ARCH=aarch64 unit
+      - name: TLS tests
+        run: make ARCH=aarch64 test-tls
+      - name: HTTP/2 tests
+        run: make ARCH=aarch64 test-h2
+      - name: HTTP/3 tests
+        run: make ARCH=aarch64 test-h3
+      # curl's test servers run on the runner itself, so they are built for x86-64, with the
+      # OpenSSL of the runner's CPU (`make openssl-dev`).
+      - name: Build curl's test servers, stunnel and nghttpx
+        run: |
+          make openssl-dev
+          git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
+          git -C ~/curl-src checkout --detach "$CURL_COMMIT"
+          cmake -S ~/curl-src -B ~/curl-src/build -DCURL_ENABLE_SSL=ON -DCURL_USE_OPENSSL=ON \
+            -DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR="$PWD/build/openssl-dev/usr/local" \
+            -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_DISABLE_LDAP=ON \
+            -DBUILD_TESTING=ON
+          cmake --build ~/curl-src/build -j4
+          cmake --build ~/curl-src/build --target testdeps -j4
+          CC=gcc-14 CXX=g++-14 JOBS=4 tools/build-test-tools.sh
+      - name: The supported curl tests
+        run: |
+          SECURL=$PWD/build/aarch64/securl QEMU_LD_PREFIX=/usr/aarch64-linux-gnu \
+            tests/check-supported.sh ~/curl-src

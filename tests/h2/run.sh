@@ -8,7 +8,7 @@
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-curl=${CURL:-$root/build/securl}
+curl=${CURL:-${SECURL:-$root/build/securl}}
 certs=$root/tests/tls/certs
 work=$root/build/h2-tests
 # securl reads ~/.curlrc as curl does: a home of its own keeps the config file of the user

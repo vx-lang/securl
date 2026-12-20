@@ -28,7 +28,9 @@ depends on timing, and passes in some runs.
 
 `make test-tls`, `make test-h2` and `make test-h3` run securl against local servers.
 `CURL=/path/to/curl tests/tls/run.sh` runs the same checks against another curl; curl 8.23
-passes them too, and a curl built with ngtcp2 passes `tests/h3/run.sh`.
+passes them too, and a curl built with ngtcp2 passes `tests/h3/run.sh`. `SECURL=path` runs
+them against another build of securl, as `make ARCH=aarch64 test-tls` does for the build for
+ARM64.
 
 ## Benchmarks
 
@@ -104,3 +106,5 @@ they got most of them.
 
 `.github/workflows/build.yml` builds securl, runs the audit and the unit, TLS, HTTP/2, HTTP/3
 and fuzz tests, and the supported curl tests. A failure not in the known list fails the run.
+`.github/workflows/aarch64.yml` builds securl for ARM64 and runs the unit, TLS, HTTP/2, HTTP/3
+and supported curl tests under qemu.

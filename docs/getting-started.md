@@ -1,7 +1,7 @@
 # Getting started
 
 [Install](install.md) says how to build securl and install it. It builds from source, on Linux
-on x86-64.
+on x86-64 or for ARM64.
 
 ## Use
 

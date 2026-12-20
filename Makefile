@@ -15,6 +15,11 @@
 #   make bench      time securl against curl (CURL=a release build of curl; needs nginx)
 #   make profile    a new pgo/securl.profdata from the cases of `make bench` (needs nginx)
 #
+# ARCH=aarch64 or ARCH=riscv64 builds for that CPU of Linux on an x86-64 machine, into
+# build/ARCH, and the tests run that build under qemu-user (docs/install.md):
+#
+#   make ARCH=aarch64 && make ARCH=aarch64 unit test-tls test-h2 test-h3
+#
 # securl builds with Vx at commit 0f2d71c, which tools/build-vx.sh builds (README.md). The
 # defaults below find a Vx that Vx's installer put in ~/.vx. Put the settings of your machine in
 # config.mk, which git ignores. For example:
@@ -34,6 +39,31 @@ VX_LIBDIR ?= $(HOME)/.vx/current/lib
 LLVM_BIN  ?= /usr/lib/llvm-22/bin
 CURL_SRC  ?= $(HOME)/curl-src
 JOBS      ?= 4
+# The commit of Vx that securl builds with, for the runtime of a build for another CPU.
+VX_COMMIT ?= 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee
+
+# A build for another CPU: vxc compiles for the CPU of tools/hosts/ARCH.vx, the C compiler of
+# that CPU links, and OpenSSL and the runtime of Vx are built for it. No Vx release has that
+# runtime yet (vx-lang/Vx#5506), so tools/build-vx-runtime.sh builds it from VX_COMMIT, unless
+# VX_TARGET_LIBDIR names a folder that has it. No profile: it was made on x86-64.
+ARCH ?=
+ifneq ($(ARCH),)
+  BUILD            = build/$(ARCH)
+  CC               = $(ARCH)-linux-gnu-gcc
+  HOST             = --host $(CURDIR)/tools/hosts/$(ARCH).vx
+  VX_TARGET_LIBDIR ?= $(CURDIR)/$(BUILD)/vx-runtime
+  VX_LIBDIR       := $(VX_TARGET_LIBDIR)
+  VX_RUNTIME       = $(VX_TARGET_LIBDIR)/libvx_std_core.so
+  PROFILE         ?=
+  OPENSSL_TARGET   = $(OPENSSL_TARGET_$(ARCH)) --cross-compile-prefix=$(ARCH)-linux-gnu-
+  # qemu-user finds the C library of the CPU there.
+  export QEMU_LD_PREFIX = /usr/$(ARCH)-linux-gnu
+else
+  BUILD            = build
+  CC               = cc
+endif
+OPENSSL_TARGET_aarch64 = linux-aarch64
+OPENSSL_TARGET_riscv64 = linux64-riscv64
 # The profile of securl at work, which tells LLVM the hot paths (`make profile`). A profile of
 # older code still works: vxc names the functions that changed since, which get no counts.
 # PROFILE= builds with no profile.
@@ -45,7 +75,7 @@ PROFILE_RT ?= $(LLVM_BIN)/../lib/clang/22/lib/linux/libclang_rt.profile-x86_64.a
 # third_party/openssl as static libraries. Set SYSTEM_OPENSSL = 1 in config.mk to link the
 # OpenSSL of the system instead.
 OPENSSL_SRC   = third_party/openssl
-OPENSSL_BUILD = build/openssl
+OPENSSL_BUILD = $(BUILD)/openssl
 OPENSSL_STAMP = $(OPENSSL_BUILD)/.built
 ifeq ($(SYSTEM_OPENSSL),1)
   TLS_DEPS =
@@ -64,15 +94,20 @@ PKGS = --package sys=src/sys --package securl=src/securl --package disk=src/disk
 SRCS = $(wildcard src/*.vx src/sys/*.vx src/securl/*.vx src/disk/*.vx src/cli/*.vx)
 LIBS = -L $(VX_LIBDIR) -lvx_std_core -Wl,-rpath,$(VX_LIBDIR)
 
-all: build/securl
+all: $(BUILD)/securl
 
-build/securl: $(SRCS) $(TLS_DEPS) $(PROFILE)
-	@mkdir -p build
+$(BUILD)/securl: $(SRCS) $(TLS_DEPS) $(PROFILE) $(VX_RUNTIME)
+	@mkdir -p $(BUILD)
 	tools/check-no-pointers.sh
 	tools/check-secrets.sh
 	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(VXFLAGS) $(if $(PROFILE),--profile-use=$(PROFILE)) \
-	  $(PKGS) -c src/main.vx -o build/securl.o
-	cc build/securl.o $(TLS_LIBS) $(LIBS) -o $@
+	  $(HOST) $(PKGS) -c src/main.vx -o $(BUILD)/securl.o
+	$(CC) $(BUILD)/securl.o $(TLS_LIBS) $(LIBS) -o $@
+
+ifneq ($(ARCH),)
+$(VX_RUNTIME):
+	tools/build-vx-runtime.sh $(VX_COMMIT) $(ARCH) $(VX_TARGET_LIBDIR)
+endif
 
 # A build that counts where it goes runs each case of the bench once, and llvm-profdata merges
 # the counts into pgo/securl.profdata.
@@ -100,12 +135,12 @@ audit:
 	tools/check-vx-leaks.sh
 	PATH="$(LLVM_BIN):$$PATH" $(VXC) $(PKGS) --audit src/main.vx
 
-unit: $(TLS_DEPS)
+unit: $(TLS_DEPS) $(VX_RUNTIME)
 	VXC="$(VXC)" VX_LIBDIR="$(VX_LIBDIR)" LLVM_BIN="$(LLVM_BIN)" TLS_LIBS="$(TLS_LIBS)" \
-	  ./tests/unit/run.sh
+	  HOST="$(HOST)" CC="$(CC)" OUT="$(CURDIR)/$(BUILD)/unit" ./tests/unit/run.sh
 
-test: build/securl
-	./tests/run-curl-tests.sh $(CURL_SRC) $(TESTS)
+test: $(BUILD)/securl
+	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/run-curl-tests.sh $(CURL_SRC) $(TESTS)
 
 # Build the libFuzzer targets of tests/fuzz, and run each for FUZZ_TIME seconds.
 FUZZ_TIME ?= 60
@@ -115,24 +150,24 @@ fuzz: $(TLS_DEPS)
 	tools/run-fuzzers.sh $(FUZZ_TIME)
 
 # The TLS tests, against local servers with the test certificates in tests/tls/certs.
-test-tls: build/securl
-	./tests/tls/run.sh
+test-tls: $(BUILD)/securl
+	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/tls/run.sh
 
 # The HTTP/2 tests, against a server built on the h2 package (made in build/h2-venv).
-test-h2: build/securl
-	./tests/h2/run.sh
+test-h2: $(BUILD)/securl
+	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/h2/run.sh
 
 # The HTTP/3 tests, against a server built on aioquic (made in build/h3-venv).
-test-h3: build/securl
-	./tests/h3/run.sh
+test-h3: $(BUILD)/securl
+	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/h3/run.sh
 
 # securl against a reference curl (CURL=...) on the same transfers from a local nginx.
 bench: build/securl
 	python3 -I tests/bench/run.py
 
 # The HTTP tests that use only options that securl has (tests/scan-supported-tests.py).
-test-supported: build/securl
-	./tests/run-curl-tests.sh $(CURL_SRC) $$(cat tests/supported-tests.txt)
+test-supported: $(BUILD)/securl
+	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/run-curl-tests.sh $(CURL_SRC) $$(cat tests/supported-tests.txt)
 
 # OpenSSL builds out of its source tree, with only what a TLS client needs, and again when the
 # submodule moves to another version.
@@ -140,7 +175,7 @@ $(OPENSSL_STAMP): $(wildcard $(OPENSSL_SRC)/VERSION.dat)
 	@test -f $(OPENSSL_SRC)/Configure || \
 	  { echo "OpenSSL is missing. Run: git submodule update --init --depth 1"; exit 1; }
 	@mkdir -p $(OPENSSL_BUILD)
-	cd $(OPENSSL_BUILD) && perl $(CURDIR)/$(OPENSSL_SRC)/Configure \
+	cd $(OPENSSL_BUILD) && perl $(CURDIR)/$(OPENSSL_SRC)/Configure $(OPENSSL_TARGET) \
 	  no-shared no-tests no-docs no-apps no-module no-dso no-engine > configure.log
 	$(MAKE) -C $(OPENSSL_BUILD) -j$(JOBS) build_libs > $(OPENSSL_BUILD)/build.log
 	@touch $@

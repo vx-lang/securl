@@ -1,0 +1,6 @@
+// The machine that `make ARCH=aarch64` builds for: Linux on ARM64. vxc's `--host` reads it.
+Topology Host {
+  arch: aarch64,
+  memory: Memory::CPU_DRAM,
+  visible: [Memory::CPU_DRAM]
+}

@@ -51,4 +51,4 @@ Vx's compiler and standard library. Most of them are fixed.
   so securl checks the sizes that a server sends.
 - **A few cases are slower.** zstd decoding takes 1.3 times curl's time, and an HTTP/3 upload
   about 1.1 times ([Testing and benchmarks](testing.md)).
-- **One platform.** Only Linux on x86-64 is tested.
+- **Linux only.** securl is tested on x86-64, and on ARM64 under qemu, not on an ARM64 machine yet.

@@ -27,7 +27,7 @@ unit and fuzz tests. [Testing and benchmarks](testing.md) has the numbers, and h
 It takes about curl's time on most transfers, and less on many small ones.
 
 It is a command-line tool: it has no library API as libcurl does. It speaks HTTP and HTTPS only,
-through HTTP and SOCKS proxies too. Only Linux on x86-64 is tested.
+through HTTP and SOCKS proxies too. It runs on Linux, on x86-64 and ARM64.
 
 The source is at [github.com/vx-lang/securl](https://github.com/vx-lang/securl), under curl's
 license.

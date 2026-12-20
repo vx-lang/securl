@@ -10,7 +10,7 @@ set -u
 unset http_proxy HTTP_PROXY https_proxy HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-curl=${CURL:-$root/build/securl}
+curl=${CURL:-${SECURL:-$root/build/securl}}
 certs=$here/certs
 work=$root/build/tls-tests
 # securl reads ~/.curlrc as curl does: a home of its own keeps the config file of the user

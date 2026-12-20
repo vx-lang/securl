@@ -31,7 +31,8 @@ make
 build/securl https://example.com/
 ```
 
-You also need a C compiler and Perl. Only Linux on x86-64 is tested. `sudo make install` puts
+You also need a C compiler and Perl. securl is tested on Linux on x86-64, and on ARM64 under
+qemu. `sudo make install` puts
 securl and its man page under `/usr/local`; [Install](https://vx-lang.github.io/securl/docs/install.html)
 has the details.
 

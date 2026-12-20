@@ -1,0 +1,8 @@
+// The machine that `make ARCH=riscv64` builds for: Linux on 64-bit RISC-V. vxc's `--host`
+// reads it. The SiFive U74 has RV64GC, the instructions that Linux distributions build for.
+Topology Host {
+  arch: riscv64,
+  isa: sifive-u74,
+  memory: Memory::CPU_DRAM,
+  visible: [Memory::CPU_DRAM]
+}

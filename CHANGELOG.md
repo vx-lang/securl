@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **ARM64:** `make ARCH=aarch64` builds securl for Linux on ARM64 on an x86-64 machine, and the
+  tests run it under qemu, where it passes all of them; CI does the same (#51).
+  `tools/build-vx-runtime.sh` builds Vx's runtime library for ARM64, as no Vx release has it
+  yet. `ARCH=riscv64` builds for RISC-V too, where a bug of Vx still makes HTTP/3 through a
+  proxy crash (#52).
+- **`-V`** names the system as curl does, from the CPU that runs it, such as
+  `aarch64-unknown-linux-gnu`. It said `x86_64-pc-linux-gnu` on every CPU (#49).
+- **Tests:** four checks no longer depend on the speed of the machine, which failed under qemu
+  (#50).
 - **Values that Vx could drop too soon:** two places used a method of the value of `f()?`,
   which vxc can free before the method reads it (Vx #5486). They name the value first, and
   `make audit` refuses the form.
