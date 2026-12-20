@@ -1,8 +1,8 @@
-# Build securl for Linux on ARM64 (aarch64) on an x86-64 runner, and run its tests under
-# qemu-user, as `make ARCH=aarch64` does (docs/install.md). Vx comes from the cache of the build
-# workflow, or is built here as there. No Vx release runs on ARM64 Linux yet (vx-lang/Vx#5506),
-# so the build is a cross build.
-name: aarch64
+# Build securl for Linux on ARM64 (aarch64) and RISC-V (riscv64) on an x86-64 runner, and run
+# its tests under qemu-user, as `make ARCH=...` does (docs/install.md). Vx comes from the cache of
+# the build workflow, or is built here as there. No Vx release runs on these CPUs yet
+# (vx-lang/Vx#5506), so the build is a cross build.
+name: cross
 on:
   push:
   pull_request:
@@ -12,7 +12,19 @@ env:
   CURL_COMMIT: 2f5c65743b4af7f8cc0bd0305740237bd054774c
 jobs:
   test:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            rust: aarch64-unknown-linux-gnu
+          - arch: riscv64
+            rust: riscv64gc-unknown-linux-gnu
     runs-on: ubuntu-24.04
+    env:
+      CROSS_ARCH: ${{ matrix.arch }}
+      QEMU_LD_PREFIX: /usr/${{ matrix.arch }}-linux-gnu
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,16 +58,15 @@ jobs:
         with:
           path: ~/vx
           key: vx-${{ env.VX_COMMIT }}-x86_64-linux-${{ env.CPU }}
-      - name: The C compiler and C library of aarch64, qemu-user, and Rust for aarch64
+      - name: The C compiler and C library of the CPU, qemu-user, and Rust for the CPU
         run: |
-          sudo apt-get install -y -qq gcc-aarch64-linux-gnu qemu-user-static
-          rustup toolchain install "$RUST_VERSION" --profile minimal \
-            --target aarch64-unknown-linux-gnu
-      - name: Cache the runtime of Vx for aarch64
+          sudo apt-get install -y -qq "gcc-$CROSS_ARCH-linux-gnu" qemu-user-static
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.rust }}
+      - name: Cache the runtime of Vx for the CPU
         uses: actions/cache@v4
         with:
-          path: build/aarch64/vx-runtime
-          key: vx-runtime-aarch64-${{ env.VX_COMMIT }}-${{ env.RUST_VERSION }}
+          path: build/${{ matrix.arch }}/vx-runtime
+          key: vx-runtime-${{ matrix.arch }}-${{ env.VX_COMMIT }}-${{ env.RUST_VERSION }}
       - name: Settings
         run: |
           echo "VXC = $HOME/vx/bin/vxc" > config.mk
@@ -63,17 +74,20 @@ jobs:
           echo "JOBS = 4" >> config.mk
       - name: Build
         run: |
-          RUSTUP_TOOLCHAIN=$RUST_VERSION make ARCH=aarch64
-          file build/aarch64/securl
-          QEMU_LD_PREFIX=/usr/aarch64-linux-gnu build/aarch64/securl -V
+          RUSTUP_TOOLCHAIN=$RUST_VERSION make ARCH="$CROSS_ARCH"
+          file "build/$CROSS_ARCH/securl"
+          "build/$CROSS_ARCH/securl" -V
       - name: Unit tests
-        run: make ARCH=aarch64 unit
+        run: make ARCH="$CROSS_ARCH" unit
       - name: TLS tests
-        run: make ARCH=aarch64 test-tls
+        run: make ARCH="$CROSS_ARCH" test-tls
       - name: HTTP/2 tests
-        run: make ARCH=aarch64 test-h2
+        run: make ARCH="$CROSS_ARCH" test-h2
+      # On riscv64, HTTP/3 through a proxy crashes, because Vx does not sign-extend the 32-bit
+      # arguments of a C function there (vx-lang/Vx#5508). The step may fail there until it does.
       - name: HTTP/3 tests
-        run: make ARCH=aarch64 test-h3
+        continue-on-error: ${{ matrix.arch == 'riscv64' }}
+        run: make ARCH="$CROSS_ARCH" test-h3
       # curl's test servers run on the runner itself, so they are built for x86-64, with the
       # OpenSSL of the runner's CPU (`make openssl-dev`).
       - name: Build curl's test servers, stunnel and nghttpx
@@ -90,6 +104,4 @@ jobs:
           cmake --build ~/curl-src/build --target testdeps -j4
           CC=gcc-14 CXX=g++-14 JOBS=4 tools/build-test-tools.sh
       - name: The supported curl tests
-        run: |
-          SECURL=$PWD/build/aarch64/securl QEMU_LD_PREFIX=/usr/aarch64-linux-gnu \
-            tests/check-supported.sh ~/curl-src
+        run: SECURL="$PWD/build/$CROSS_ARCH/securl" tests/check-supported.sh ~/curl-src

@@ -44,9 +44,10 @@ The first build also builds OpenSSL for ARM64, and Vx's runtime library from the
 `build/aarch64/vx-runtime/libvx_std_core.so` to the ARM64 machine, and point `LD_LIBRARY_PATH`
 at the library. Its C library must be as new as the one of the build machine.
 
-`ARCH=riscv64` builds for RISC-V the same way, but a bug of Vx makes HTTP/3 through a proxy
-crash there ([vx-lang/Vx#5508](https://github.com/vx-lang/Vx/issues/5508)). The work on both
-is in [#52](https://github.com/vx-lang/securl/issues/52).
+`ARCH=riscv64` builds for RISC-V the same way, with `gcc-riscv64-linux-gnu` and the Rust
+target `riscv64gc-unknown-linux-gnu`. It passes the same tests, but 12 checks of HTTP/3 through
+a proxy crash because of a bug of Vx ([vx-lang/Vx#5508](https://github.com/vx-lang/Vx/issues/5508)).
+The work on both is in [#52](https://github.com/vx-lang/securl/issues/52).
 
 ## Install
 

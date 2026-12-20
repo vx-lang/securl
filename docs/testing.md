@@ -106,5 +106,6 @@ they got most of them.
 
 `.github/workflows/build.yml` builds securl, runs the audit and the unit, TLS, HTTP/2, HTTP/3
 and fuzz tests, and the supported curl tests. A failure not in the known list fails the run.
-`.github/workflows/aarch64.yml` builds securl for ARM64 and runs the unit, TLS, HTTP/2, HTTP/3
-and supported curl tests under qemu.
+`.github/workflows/cross.yml` builds securl for ARM64 and RISC-V and runs the unit, TLS, HTTP/2,
+HTTP/3 and supported curl tests under qemu. On RISC-V the HTTP/3 tests may fail until Vx fixes
+vx-lang/Vx#5508.
