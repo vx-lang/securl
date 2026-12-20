@@ -25,12 +25,17 @@ jobs:
           wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
           sudo bash /tmp/llvm.sh 22
           sudo apt-get install -y -qq z3 llvm-22 mlir-22-tools libclang-rt-22-dev patchelf
+      # Vx builds its libvx_solver.so with vxc, for all of the instructions of the CPU that builds
+      # it, and vxc loads it to compile securl. So a Vx built on a runner with AVX-512 stops with
+      # an illegal instruction on one without, and the cache of Vx is for one model of CPU.
+      - name: The model of the CPU
+        run: echo "CPU=$(grep -m1 'model name' /proc/cpuinfo | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
       - name: Restore Vx
         id: vx
         uses: actions/cache/restore@v4
         with:
           path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
+          key: vx-${{ env.VX_COMMIT }}-x86_64-linux-${{ env.CPU }}
       # The packages are the ones of Vx's scripts/provision/setup_linux.sh.
       - name: Build Vx
         if: steps.vx.outputs.cache-hit != 'true'
@@ -46,7 +51,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
+          key: vx-${{ env.VX_COMMIT }}-x86_64-linux-${{ env.CPU }}
       - name: Cache OpenSSL
         uses: actions/cache@v4
         with:
