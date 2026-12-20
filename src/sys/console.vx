@@ -1,9 +1,10 @@
-// The handling of SIGPIPE, whether standard output is a terminal, the local time of day, and
-// a password typed on the terminal with its echo off.
+// The handling of SIGPIPE, whether standard output is a terminal, the local time of day, the
+// name of the CPU, and a password typed on the terminal with its echo off.
 //
-// TRUSTED CODE. `std` cannot ignore a signal, tell a terminal, give the local time or turn the
-// echo of a terminal off yet, so this file calls `signal`, `isatty`, `localtime_r`, and `open`,
-// `read`, `close`, `tcgetattr` and `tcsetattr` of the C library. Writes to standard output and
+// TRUSTED CODE. `std` cannot ignore a signal, tell a terminal, give the local time, name the
+// CPU or turn the echo of a terminal off yet, so this file calls `signal`, `isatty`,
+// `localtime_r`, `uname`, and `open`, `read`, `close`, `tcgetattr` and `tcsetattr` of the C
+// library. Writes to standard output and
 // standard error, and reads of standard input, need the rights of `std::io` that `main` gets in
 // its `Root`, and are in `securl::output` and `disk::files`. A read of the terminal needs the
 // right to standard input too.
@@ -16,6 +17,7 @@ extern "C" {
   fn signal(signum : i32, handler : u64) -> u64;
   fn isatty(fd : i32) -> i32;
   fn localtime_r(time : *const i64, out : *mut i32) -> *mut i32;
+  fn uname(names : *mut u8) -> i32;
   fn open(path : *const i8, flags : i32) -> i32;
   fn close(fd : i32) -> i32;
   fn read(fd : i32, buffer : *mut u8, size : u64) -> i64;
@@ -53,6 +55,33 @@ pub fn local_time_of_day(seconds : i64) -> i32 {
     return 0;
   }
   return tm.get(2) * 3600 + tm.get(1) * 60 + tm.get(0);
+}
+
+// A `struct utsname` of Linux is six names of 65 bytes each, and the fifth is the machine.
+const UTS_NAME_BYTES : i32 = 65;
+const UTS_MACHINE_AT : i32 = 260;
+// More than the 390 bytes, in case a system has longer names.
+const UTSNAME_BYTES : i32 = 1536;
+
+/// The CPU that the system runs, as uname(2) names it, such as `x86_64`, `aarch64` or
+/// `riscv64`, for the line of `-V`. Empty when the C library cannot tell.
+pub fn machine_name() -> Vec<u8> {
+  let mut names = Vec<u8>::new();
+  let mut i = 0;
+  while i < UTSNAME_BYTES {
+    names.push(0u8);
+    i = i + 1;
+  }
+  let mut name = Vec<u8>::new();
+  if unsafe { uname(names.as_mut_ptr()) } != 0 {
+    return name;
+  }
+  let mut at = UTS_MACHINE_AT;
+  while at < UTS_MACHINE_AT + UTS_NAME_BYTES && names.get(at) != 0u8 {
+    name.push(names.get(at));
+    at = at + 1;
+  }
+  return name;
 }
 
 // A `struct termios` of Linux is 60 bytes: four flag words, then the line discipline, the

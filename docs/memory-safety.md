@@ -16,13 +16,13 @@ functions (calls to C), `mlir!` blocks, `extern impl` and `unsafe impl`. `src/ma
 outside the packages, so the flag cannot check it. It is one line, which hands the rights of the
 program to `cli`.
 
-`make audit` lists every trusted item that is left: 487 on 2026-12-14.
+`make audit` lists every trusted item that is left: 489 on 2026-12-20.
 
 | File | Items | What they do |
 |---|---|---|
 | `tls.vx` | 402 | OpenSSL: TLS, QUIC, QUIC through a proxy, certificates, the trace of `-v` |
 | `ifaddr.vx` | 21 | the addresses of the network interfaces, for `--interface` |
-| `console.vx` | 17 | whether the output is a terminal, the local time, `SIGPIPE`, and a password typed with the echo off |
+| `console.vx` | 19 | whether the output is a terminal, the local time, `SIGPIPE`, the name of the CPU, and a password typed with the echo off |
 | `copy.vx` | 15 | copies of byte ranges, checked before they copy |
 | `udp.vx` | 12 | the UDP socket of QUIC |
 | `hash.vx` | 10 | MD5 and the SHA-2 hashes from OpenSSL, and random bytes, for Digest |
@@ -78,7 +78,7 @@ file or a socket, and the compiler checks it.
 
 ## What securl trusts
 
-- The 487 items of `src/sys`, listed by `make audit`.
+- The 489 items of `src/sys`, listed by `make audit`.
 - OpenSSL, for TLS, QUIC, the hashes of Digest and random bytes. It is C.
 - Vx's compiler, its standard library and its runtime. The standard library has trusted code
   of its own: `vxc --audit-library` lists it. Vx is young, and its checks have had bugs, such as

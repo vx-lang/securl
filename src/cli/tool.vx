@@ -954,10 +954,27 @@ fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
   console.to_stderr(&m);
 }
 
+/// The system that curl names in `-V`, as `config.guess` names it when curl is built:
+/// `x86_64-pc-linux-gnu`, `aarch64-unknown-linux-gnu` or `riscv64-unknown-linux-gnu`.
+fn system_name() -> Vec<u8> {
+  let mut name = machine_name();
+  if name.len() == 0 {
+    push_lit(&mut name, "unknown");
+  }
+  if eq_lit(&name, "x86_64") {
+    push_lit(&mut name, "-pc-linux-gnu");
+  } else {
+    push_lit(&mut name, "-unknown-linux-gnu");
+  }
+  return name;
+}
+
 fn print_version(console : &mut Console) -> void {
   let mut m = lit("curl ");
   append(&mut m, &securl_version());
-  push_lit(&mut m, " (x86_64-pc-linux-gnu) ");
+  push_lit(&mut m, " (");
+  append(&mut m, &system_name());
+  push_lit(&mut m, ") ");
   append(&mut m, &libcurl_version());
   push_lit(&mut m, "\nRelease-Date: [unreleased]\nProtocols: http https\nFeatures: alt-svc brotli HSTS HTTP2 HTTP3 HTTPS-proxy IPv6 Largefile libz PSL SSL UnixSockets zstd\n");
   let _ok = console.to_stdout(&m);

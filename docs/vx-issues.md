@@ -52,4 +52,5 @@ Open:
 - vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
 - `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.
+- Vx has no constant for the CPU that a program is built for, so `src/sys/console.vx` asks `uname` for the name that `-V` shows.
 - A raw pointer casts only to the same type or from a number, so `src/sys/tls.vx` keeps the address of its TLS trace as a number, from OpenSSL's allocator.
