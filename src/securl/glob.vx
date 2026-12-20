@@ -44,9 +44,9 @@ struct Pattern {
 }
 
 /// A URL or a file name with its globs, and the combination of the transfer now.
-struct Glob {
+pub struct Glob {
   // No glob syntax at all: the text is used as it is.
-  literal : bool,
+  pub get literal : bool,
   patterns : Vec<Pattern>,
   // For each pattern: the element of a set, or the value of a range, now.
   current : Vec<i64>,
@@ -57,10 +57,10 @@ struct Glob {
 
 /// What is wrong with a glob: curl's message, and the column of the text where it found it, or
 /// 0 for none.
-struct GlobError {
-  code : i32,
-  message : Vec<u8>,
-  pos : i32,
+pub struct GlobError {
+  pub code : i32,
+  pub message : Vec<u8>,
+  pub pos : i32,
 }
 
 fn glob_error(code : i32, message : *const i8, pos : i32) -> GlobError {

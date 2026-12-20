@@ -15,7 +15,7 @@ import securl::hpack;
 const QPACK_MAX_SECTION : i32 = 1048576;
 
 /// The static table of QPACK, and the Huffman code of HPACK.
-struct Qpack {
+pub struct Qpack {
   names : Vec<Vec<u8>>,
   values : Vec<Vec<u8>>,
   huffman : Hpack,

@@ -21,17 +21,17 @@ const IFF_LOOPBACK : u32 = 8u32;
 const NAME_LIMIT : i32 = 64;
 
 /// An address of a network interface.
-struct IfAddress {
+pub struct IfAddress {
   // The name of the interface, such as `eth0`.
-  name : Vec<u8>,
-  up : bool,
-  loopback : bool,
+  pub get name : Vec<u8>,
+  pub get up : bool,
+  pub get loopback : bool,
   // The address family: 2 for IPv4, 10 for IPv6, or another one, as the link of the interface.
   family : i32,
   // The address: 4 bytes for IPv4 and 16 for IPv6, in network order. Empty for other families.
-  ip : Vec<u8>,
+  pub get ip : Vec<u8>,
   // The scope id of an IPv6 address, as in `fe80::1%2`, or 0.
-  scope_id : u32,
+  pub get scope_id : u32,
 }
 
 /// The addresses of the interfaces of this machine, in the order that `getifaddrs` gives them.

@@ -75,7 +75,7 @@ def main():
         "import sys::text;",
         "",
         f"// The {len(found)} names of the list, and the bytes of the text of `psl_rules`.",
-        f"const PSL_NAMES : i32 = {len(found)};",
+        f"pkg const PSL_NAMES : i32 = {len(found)};",
         f"const PSL_TEXT_BYTES : i32 = {len(text)};",
         "",
         "/// The rules, one on each line, sorted by the bytes of their names: a digit, the sum of",

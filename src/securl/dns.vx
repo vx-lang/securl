@@ -5,8 +5,8 @@ import std::vec;
 import securl::bytes;
 
 // The types of the records that a query asks for, and those that an answer may hold.
-const DNS_TYPE_A : i32 = 1;
-const DNS_TYPE_AAAA : i32 = 28;
+pub const DNS_TYPE_A : i32 = 1;
+pub const DNS_TYPE_AAAA : i32 = 28;
 const DNS_TYPE_CNAME : i32 = 5;
 const DNS_TYPE_DNAME : i32 = 39;
 const DNS_CLASS_IN : i32 = 1;
@@ -17,7 +17,7 @@ const DNS_MAX_QUERY : i32 = 272;
 const DNS_MAX_ADDRESSES : i32 = 24;
 
 // libcurl's DOHcode: what is wrong with a name or an answer.
-const DNS_OK : i32 = 0;
+pub const DNS_OK : i32 = 0;
 const DNS_BAD_LABEL : i32 = 1;
 const DNS_OUT_OF_RANGE : i32 = 2;
 const DNS_RDATA_LEN : i32 = 6;

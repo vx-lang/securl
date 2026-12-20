@@ -45,39 +45,39 @@ import securl::tlsinfo;
 import securl::url;
 
 /// What `-w` can print about a transfer.
-struct TransferInfo {
-  http_code : i32,
+pub struct TransferInfo {
+  pub get http_code : i32,
   // The status of the reply of a CONNECT proxy, or 0.
-  http_connect : i32,
-  http_version : i32,
-  size_download : i64,
+  pkg get http_connect : i32,
+  pkg get http_version : i32,
+  pkg get size_download : i64,
   // curl's number of the connection of the request now, for `-v`, or -1 before it has one.
-  conn_id : i32,
+  pkg get conn_id : i32,
   // The bytes of the body that went to the output, after `--compressed` decoded them.
-  size_delivered : i64,
-  size_header : i64,
-  size_request : i64,
+  pkg get size_delivered : i64,
+  pkg get size_header : i64,
+  pkg get size_request : i64,
   // The bytes of the body of the last request.
-  size_upload : i64,
-  num_redirects : i32,
+  pkg get size_upload : i64,
+  pkg get num_redirects : i32,
   // `-R` and `-I`: the time of the Last-Modified of a 2xx response, as libcurl's
   // CURLINFO_FILETIME, or -1.
-  filetime : i64,
-  url_effective : Vec<u8>,
-  content_type : Vec<u8>,
-  has_redirect_url : bool,
-  redirect_url : Vec<u8>,
-  method : Vec<u8>,
-  num_connects : i32,
-  num_headers : i32,
+  pub get filetime : i64,
+  pub url_effective : Vec<u8>,
+  pkg get content_type : Vec<u8>,
+  pkg get has_redirect_url : bool,
+  pkg get redirect_url : Vec<u8>,
+  pkg get method : Vec<u8>,
+  pkg get num_connects : i32,
+  pkg get num_headers : i32,
   // The headers of the last response, for `-w %header{name}`.
-  headers : Vec<Vec<u8>>,
+  pkg get headers : Vec<Vec<u8>>,
   // The headers of all responses of the transfer, for `-w %header{name:all:}`.
-  all_headers : Vec<Vec<u8>>,
+  pkg get all_headers : Vec<Vec<u8>>,
   // The two ends of the last connection, as `ip:port`.
-  remote_address : Vec<u8>,
-  local_address : Vec<u8>,
-  referer : Vec<u8>,
+  pkg get remote_address : Vec<u8>,
+  pkg get local_address : Vec<u8>,
+  pkg get referer : Vec<u8>,
   // The header bytes of all responses of the transfer, for curl's limit.
   size_header_total : i64,
   // The length of the body when the response says it, else -1. The message of a timeout
@@ -86,16 +86,16 @@ struct TransferInfo {
   // A response of the transfer said HTTP/1.0, so the next requests of the transfer use 1.0.
   received_http10 : bool,
   // The seconds of the Retry-After header of the last response, or 0, for `--retry`.
-  retry_after : i64,
+  pub get retry_after : i64,
   // How many times `--retry` tried the transfer again.
-  num_retries : i32,
+  pub num_retries : i32,
   // `-J`: the file name that a Content-Disposition or the Location of a redirect gave, and
   // whether a Content-Disposition gave it, after which no header changes it.
   header_name : Vec<u8>,
   has_header_name : bool,
   header_name_final : bool,
   // The file that the output went to, for `%{filename_effective}`, or empty.
-  filename_effective : Vec<u8>,
+  pub filename_effective : Vec<u8>,
   // The times of `-w %{time_*}`, in microseconds, as libcurl's `progress.total`: each timer
   // adds the time from the start of its request, so they add up over the requests of a
   // redirect or an authentication. `started` is when the transfer started, and
@@ -103,21 +103,21 @@ struct TransferInfo {
   started : Instant,
   hop_started_us : i64,
   starttransfer_added : bool,
-  time_namelookup : i64,
-  time_connect : i64,
-  time_appconnect : i64,
-  time_pretransfer : i64,
-  time_posttransfer : i64,
-  time_starttransfer : i64,
+  pkg get time_namelookup : i64,
+  pkg get time_connect : i64,
+  pkg get time_appconnect : i64,
+  pkg get time_pretransfer : i64,
+  pkg get time_posttransfer : i64,
+  pkg get time_starttransfer : i64,
   // When the transfer followed its last redirect, from its start.
-  time_redirect : i64,
-  time_total : i64,
+  pkg get time_redirect : i64,
+  pkg get time_total : i64,
   // A proxy took the last request, even one that did not connect.
-  proxy_used : bool,
+  pkg get proxy_used : bool,
   // OpenSSL's check of the certificate of the server and of an HTTPS proxy, as libcurl's
   // CURLINFO_SSL_VERIFYRESULT and CURLINFO_PROXY_SSL_VERIFYRESULT: 0 with no TLS.
-  ssl_verify_result : i64,
-  proxy_ssl_verify_result : i64,
+  pkg get ssl_verify_result : i64,
+  pkg get proxy_ssl_verify_result : i64,
 }
 
 /// A `TransferInfo` before the transfer starts.
@@ -190,47 +190,47 @@ fn request_us(info : &TransferInfo) -> i64 {
 /// certificate authorities (`--proxy-cacert`, `--proxy-capath`) and check (`--proxy-insecure`).
 /// The keys of `--pinnedpubkey` and `--proxy-pinnedpubkey`, which securl checks after the
 /// handshake, go with them.
-struct TlsSettings {
-  server : TlsConfig,
+pub struct TlsSettings {
+  pub server : TlsConfig,
   // The settings for a server at another origin than the first one of a transfer, which leave
   // out the client certificate. None when there is no `--cert`, and `server` holds for all.
-  other_origin : Option<TlsConfig>,
-  proxy : TlsConfig,
-  server_pin : PinnedKey,
-  proxy_pin : PinnedKey,
+  pub other_origin : Option<TlsConfig>,
+  pub proxy : TlsConfig,
+  pub server_pin : PinnedKey,
+  pub proxy_pin : PinnedKey,
 }
 
 /// What the transfers of a run share: the cookies, the HSTS cache, and the connections that
 /// stay open for a later transfer.
-struct Session {
+pub struct Session {
   // The cookies and the HSTS cache, which the transfers of `--parallel` share, as curl's tool
   // shares them: each use takes the lock for its own time only.
-  jar : Arc<Mutex<CookieJar>>,
-  hsts : Arc<SharedHsts>,
-  pool : Pool,
+  pub jar : Arc<Mutex<CookieJar>>,
+  pub hsts : Arc<SharedHsts>,
+  pub pool : Pool,
   // The TLS sessions that a later connection to the same server resumes.
-  tls_sessions : TlsSessions,
+  pub tls_sessions : TlsSessions,
   // How many transfers the run started. `--etag-save` skips a transfer whose file it cannot
   // make, and curl's "no transfer performed" is for a run that started none.
-  transfers : i32,
+  pub transfers : i32,
   // When the last transfer that ran started, for `--rate`.
-  ran_any : bool,
-  last_start : Instant,
+  pub ran_any : bool,
+  pub last_start : Instant,
   // `--libcurl`: the C source of the transfers so far.
-  writes_source : bool,
-  source : Source,
+  pub writes_source : bool,
+  pub source : Source,
   // The names, with their ports, that the run looked up, for curl's line about its DNS cache,
   // and how `--doh-url` looks them up.
-  looked_up : Lookups,
+  pub looked_up : Lookups,
   // `--alt-svc`: the alt-svc cache of the transfer that runs. As in curl's tool, each transfer
   // has its own, which `main` reads from the file and writes back.
-  alt_svc : AltSvc,
+  pub alt_svc : AltSvc,
 }
 
 /// What a transfer of `--parallel` needs to make its own session in its task: what the
 /// transfers of the run share (the cookies, the HSTS cache, the connections and the TLS
 /// sessions), and a copy of the names looked up so far.
-struct SessionSeed {
+pub struct SessionSeed {
   jar : Arc<Mutex<CookieJar>>,
   hsts : Arc<SharedHsts>,
   pool : Pool,
@@ -291,7 +291,7 @@ impl Session {
 }
 
 /// What the session of a transfer of `--parallel` leaves for the run.
-struct SessionLeft {
+pub struct SessionLeft {
   transfers : i32,
   ran_any : bool,
   looked_up : Vec<Vec<u8>>,
@@ -318,27 +318,27 @@ pub fn session_of(seed : SessionSeed) -> Session {
 }
 
 /// Where the bytes of one transfer go.
-struct Sinks {
-  body : Output,
-  headers : Output,
-  has_headers : bool,
+pub struct Sinks {
+  pub body : Output,
+  pub headers : Output,
+  pub has_headers : bool,
   // `-C`: the body goes on from this byte of the file, or -1 for an upload that asks for it.
-  resume_from : i64,
+  pub resume_from : i64,
   // The upload of `-T` comes from standard input, so its length is not known before.
-  upload_from_stdin : bool,
+  pub upload_from_stdin : bool,
   // The length of a form is not known before it goes: libcurl finds the length of a
   // quoted-printable field only by encoding it.
-  post_size_unknown : bool,
+  pub post_size_unknown : bool,
   // The body is the data of `-d` (libcurl's POSTFIELDS), and the size of the file of `-T`
   // when curl knows it, or -1. AWS Signature Version 4 hashes the one and looks at the other.
-  post_fields : bool,
-  upload_size : i64,
+  pub post_fields : bool,
+  pub upload_size : i64,
   // `--etag-save`: take the ETag of each 2xx and 3xx response. To standard output it goes at
   // once; for a file, the tool writes the last one when the transfer ends.
-  save_etag : bool,
-  etag_to_stdout : bool,
-  has_etag : bool,
-  etag : Vec<u8>,
+  pub save_etag : bool,
+  pub etag_to_stdout : bool,
+  pub has_etag : bool,
+  pub etag : Vec<u8>,
 }
 
 /// Write the header lines `raw` to the output when `to_body` (`-i`), and to the file of `-D`.
@@ -755,7 +755,7 @@ struct DohSetup {
 /// keeps in its DNS cache, and with `--doh-url` how to look one up, and the addresses that each
 /// lookup with DNS over HTTPS gave, as libcurl caches them for the run. The setup of DoH is in a
 /// box, as it is most of a KB and each transfer of `--parallel` makes a session with lookups.
-struct Lookups {
+pub struct Lookups {
   keys : Vec<Vec<u8>>,
   doh : Option<Box<DohSetup>>,
   doh_keys : Vec<Vec<u8>>,

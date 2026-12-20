@@ -30,6 +30,10 @@ Fixed in Vx:
 - [#5101](https://github.com/vx-lang/Vx/issues/5101): the shared runtime had one queue of tasks, so a task that waited went on on another worker 3 times in 4, and `-Z` took 9 to 28% more CPU.
 - [#4429](https://github.com/vx-lang/Vx/issues/4429): vxc had no profile-guided optimization. `make` now builds with `pgo/securl.profdata`.
 - [#3842](https://github.com/vx-lang/Vx/issues/3842): a `panic` was about 9 calls in its caller, so LLVM did not inline small functions of `std` such as `vec_bytes`. Since #5019, `-Z` takes 6 to 7% less CPU without the profile, and as much as before with it: the profile had them inlined already.
+- [#5508](https://github.com/vx-lang/Vx/issues/5508): on RISC-V, vxc did not sign-extend the 32-bit arguments of a C function, so HTTP/3 through a proxy crashed.
+- [#5509](https://github.com/vx-lang/Vx/issues/5509): the runtime of Vx did not build for RISC-V with the LTO of its release profile.
+- [#5569](https://github.com/vx-lang/Vx/issues/5569): vxc panicked on `base64()` of `src/securl/encode.vx`, where a branch changes a place twice.
+- [#5587](https://github.com/vx-lang/Vx/issues/5587): Vx built `lib/libvx_solver.so` for all of the instructions of the CPU that built it, so CI kept a Vx for each model of CPU.
 
 Open:
 
@@ -38,20 +42,20 @@ Open:
 - [#4345](https://github.com/vx-lang/Vx/issues/4345), fixed in Vx 1f204a5: a channel end moved into a task in a loop could be the end of a later pass.
 - [#4633](https://github.com/vx-lang/Vx/issues/4633): the heap block of a task is too small for a struct with padding, so the tasks of `-Z` take only references: each worker makes its own mailbox, the task of the shared connections takes its receiver from a `Mutex`, and `make task-blocks` checks each block.
 - [#4634](https://github.com/vx-lang/Vx/issues/4634): `std::net` sets no socket option before the connect, so `--ip-tos` and `--vlan-priority` come after it, and there is no `--tcp-fastopen` or `--mptcp`.
-- [#4814](https://github.com/vx-lang/Vx/issues/4814): vxc does not free the value of `&f()?`, an argument that unwraps a `Result`, inside an `if`, and can drop it before the call reads it. So `tools/check-vx-leaks.sh` refuses the form. Vx v0.0.8 waits for its fix.
+- [#4814](https://github.com/vx-lang/Vx/issues/4814), fixed in Vx e9839e6: vxc does not free the value of `&f()?`, an argument that unwraps a `Result`, inside an `if`, and can drop it before the call reads it. So `tools/check-vx-leaks.sh` refuses the form. Vx v0.0.8 waits for its fix.
 - [#5486](https://github.com/vx-lang/Vx/issues/5486): in `f()?.g()`, vxc can drop the value of `f()?` before `g` reads it, so `tools/check-vx-leaks.sh` refuses a method or a field of `f()?`.
 - [#4827](https://github.com/vx-lang/Vx/issues/4827): on vxc's AST path, which a large program falls back to, a `match` binding named like an earlier `let mut` fails the MLIR check, so `run_jobs` of `src/cli/tool.vx` reads the last idle worker without a `match`.
 - [#4913](https://github.com/vx-lang/Vx/issues/4913): flat codegen inlines less, and the decoders run 2 to 15% slower on it. securl builds on the AST path only because flat codegen declines `read_seq_table` in `src/securl/zstd.vx`, so the build log must still say "using the AST path".
 - [#4914](https://github.com/vx-lang/Vx/issues/4914): each wait of a `std::net::TcpStream` goes through the vx-io thread, two switches of thread, so a read polls the socket itself first. A connect to localhost still takes 0.35 ms, where curl takes 0.08.
 - [#4954](https://github.com/vx-lang/Vx/issues/4954): a wake wakes every thread of its wait bucket, and channels that tasks make in their own threads share one bucket, so `run_jobs` of `src/cli/tool.vx` makes the mailboxes of all the workers.
 - [#5056](https://github.com/vx-lang/Vx/issues/5056): a thread of the threads runtime whose task ended spins for up to 1 ms. Since #5057 it spins only when a CPU is free, but it still spins at the end of a run.
-- [#5087](https://github.com/vx-lang/Vx/issues/5087): a socket closed while another thread polls it stays open until the poll returns, so after a time limit or `--fail-early` with `-Z`, the server may not see securl close it. Vx v0.0.8 waits for its fix.
+- [#5087](https://github.com/vx-lang/Vx/issues/5087), fixed in Vx 6e68af6: a socket closed while another thread polls it stays open until the poll returns, so after a time limit or `--fail-early` with `-Z`, the server may not see securl close it. Vx v0.0.8 waits for its fix.
 - [#5151](https://github.com/vx-lang/Vx/issues/5151): what vxc inlines under `--profile-use`. Since #5019 the profile makes zstd's loop of sequences faster, but `codes_fast` of gzip takes 3% longer with it (215 ms in the place of 208), with no single hot spot.
+- [#5574](https://github.com/vx-lang/Vx/issues/5574): only `std::net` can make a `ConnectFailure`, so `src/securl/conn.vx` has its own `ConnectFailed` for a connect that fails before its socket.
 - [#5201](https://github.com/vx-lang/Vx/issues/5201): since #5019, LLVM packs two lanes of XXH64, the checksum of zstd, into one vector multiply (`vpmullq`, 15 cycles where `imul` takes 3), so zstd takes 9% longer (128 ms in the place of 118 without the profile). Changes to the loop in securl did not stop it.
-- [#5587](https://github.com/vx-lang/Vx/issues/5587): Vx builds `lib/libvx_solver.so` for all of the instructions of the CPU that builds it, and vxc loads it to compile securl. So CI keeps a Vx for each model of CPU. The v0.0.7 release needs AVX2.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
-- vxc compiles for all of the instructions of the machine, such as AVX-512, which valgrind cannot run. A `--host` file with an older `isa:`, such as `nehalem`, avoids that, but `isa:` cannot name `x86-64-v2` or `x86-64-v3` yet (#5587).
-- Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
+- vxc compiles for all of the instructions of the machine, such as AVX-512, which valgrind cannot run, unless a `--host` file names an older `isa:`, such as `x86-64-v3`.
+- The level of a field opens it to its file, its package or all, not to one other file, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
 - `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.
 - Vx has no constant for the CPU that a program is built for, so `src/sys/console.vx` asks `uname` for the name that `-V` shows.
 - A raw pointer casts only to the same type or from a number, so `src/sys/tls.vx` keeps the address of its TLS trace as a number, from OpenSSL's allocator.

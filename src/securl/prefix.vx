@@ -6,8 +6,8 @@ import std::vec;
 import sys::copy;
 
 // The codes of up to this many bits are in the table.
-const FAST_BITS : i32 = 9;
-const FAST_SIZE : i32 = 512;
+pkg const FAST_BITS : i32 = 9;
+pkg const FAST_SIZE : i32 = 512;
 
 /// The lowest `n` bits of `code` in the reverse order: the first bit of a prefix code is its
 /// highest, and the first bit of the input is the lowest.

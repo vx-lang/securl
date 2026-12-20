@@ -41,40 +41,40 @@ const MAX_IDLE : i32 = 5;
 const MUX_LIMIT : i32 = 100;
 
 /// A host and a port to connect to.
-struct Target {
-  host : Vec<u8>,
-  port : i32,
+pub struct Target {
+  pkg host : Vec<u8>,
+  pkg port : i32,
 }
 
 /// The proxy of a request, from `-x` or from the environment.
-struct Proxy {
-  used : bool,
+pub struct Proxy {
+  pkg used : bool,
   // PROXY_HTTP, PROXY_HTTPS, or a kind of SOCKS proxy (securl::socks).
-  kind : i32,
+  pkg kind : i32,
   // The proxy as a URL: its host and port are where curl connects.
-  url : Url,
+  pkg url : Url,
   // The user name and password for the proxy, bound to it.
-  credential : Credential,
+  pkg credential : Credential,
   // The Unix-domain socket of a SOCKS proxy given as `socks5h://localhost/PATH`, as in curl,
   // or empty for a proxy on TCP.
-  unix_path : Vec<u8>,
+  pkg unix_path : Vec<u8>,
   // `--preproxy`: the SOCKS proxy that connects to this HTTP proxy, when `has_pre`, as the
   // fields above say a proxy.
-  has_pre : bool,
-  pre_kind : i32,
-  pre_url : Url,
-  pre_credential : Credential,
-  pre_unix_path : Vec<u8>,
+  pkg has_pre : bool,
+  pkg pre_kind : i32,
+  pkg pre_url : Url,
+  pkg pre_credential : Credential,
+  pkg pre_unix_path : Vec<u8>,
   // Alt-Svc (securl::altsvc): the place where the request goes instead of the server of the
   // URL, when `alt_used`, as curl's "via peer" of an alt-svc entry. `alt_versions` are the HTTP
   // versions that Alt-Svc left the transfer with, a set of ALT_H1 and ALT_H2, or ALT_NONE for
   // those of the options, and `alt_preferred` the one that the connection tries first, as
   // libcurl's preferred version, or ALT_NONE.
-  alt_used : bool,
-  alt_host : Vec<u8>,
-  alt_port : i32,
-  alt_versions : i32,
-  alt_preferred : i32,
+  pkg alt_used : bool,
+  pkg alt_host : Vec<u8>,
+  pkg alt_port : i32,
+  pkg alt_versions : i32,
+  pkg alt_preferred : i32,
 }
 
 /// The TLS settings of one side of a connection: whether it checks the certificate of the
@@ -112,7 +112,7 @@ struct TlsKey {
 ///
 /// Left out, as in libcurl: the credentials of the server (`-u`), because Basic and Digest
 /// send them with each request, and `--resolve`, which only says where a new connection goes.
-struct ConnKey {
+pub struct ConnKey {
   // "http" or "https".
   scheme : Vec<u8>,
   // The server, in lower case, and its port. Empty, with port 0, when an HTTP proxy forwards
@@ -127,7 +127,7 @@ struct ConnKey {
   // The file of `--unix-socket`, or empty.
   unix_socket : Vec<u8>,
   // The proxy: its kind, its host in lower case and its port, or its Unix-domain socket.
-  has_proxy : bool,
+  pkg get has_proxy : bool,
   proxy_kind : i32,
   proxy_host : Vec<u8>,
   proxy_port : i32,
@@ -141,15 +141,15 @@ struct ConnKey {
   // The connection is a CONNECT tunnel through the proxy.
   tunnel : bool,
   // `--http2-prior-knowledge` on plain TCP: only an HTTP/2 connection fits.
-  h2_prior_knowledge : bool,
+  pkg get h2_prior_knowledge : bool,
   // The request may go with HTTP/2: no `--http1.1` and no `--http1.0`. Else a connection on
   // which TLS chose HTTP/2 does not fit, as in libcurl's `url_match_http_version`.
-  allows_h2 : bool,
+  pkg get allows_h2 : bool,
   // The request may go with HTTP/1.1: Alt-Svc did not switch the transfer to HTTP/2 alone.
   allows_h1 : bool,
   // `--http3` or `--http3-only` for HTTPS: an HTTP/3 connection fits, and with `--http3-only`
   // only one does.
-  allows_h3 : bool,
+  pkg get allows_h3 : bool,
   h3_only : bool,
   // TLS to the server, for HTTPS. The settings of a key without TLS are all empty.
   server_tls : TlsKey,
@@ -289,7 +289,7 @@ fn clone_tls(k : &TlsKey) -> TlsKey {
 
 /// The peer of a TLS session, as libcurl's peer key: the server or the HTTPS proxy, its host and
 /// port, and the TLS settings that a session must have been made with to be resumed.
-struct SessionPeer {
+pub struct SessionPeer {
   proxy : bool,
   host : Vec<u8>,
   port : i32,
@@ -617,10 +617,10 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
 /// An open connection, and the state of HTTP/2 on it. `h2.started` says that it speaks HTTP/2.
 /// It goes from the pool to a transfer and back in a box: it is some KB, and each move would copy
 /// it to another place of the stack of the transfer.
-struct Link {
-  conn : Conn,
-  h2 : H2,
-  h3 : H3,
+pub struct Link {
+  pkg conn : Conn,
+  pkg h2 : H2,
+  pkg h3 : H3,
 }
 
 /// Whether the connection `link`, opened for the key `a`, may carry a request with the key
@@ -667,29 +667,29 @@ fn clone_key(k : &ConnKey) -> ConnKey {
 // How a transfer shares HTTP/2 connections (`Pool::find`): not at all; on a shared one that
 // fits, else on one that it opens at once (`--parallel-immediate`); or else on one that another
 // transfer opens, which it waits for.
-const SHARE_NONE : i32 = 0;
-const SHARE_NOW : i32 = 1;
-const SHARE_WAIT : i32 = 2;
+pkg const SHARE_NONE : i32 = 0;
+pkg const SHARE_NOW : i32 = 1;
+pkg const SHARE_WAIT : i32 = 2;
 
 // What `Pool::find` gives a request: nothing, so that it opens a connection; an idle
 // connection of its own (`link`); a stream on a shared connection (`slot`); or a bell (`wait`)
 // that rings when the connection that another transfer opens for it is up, or not.
 const FOUND_NONE : i32 = 0;
 const FOUND_LINK : i32 = 1;
-const FOUND_SHARED : i32 = 2;
-const FOUND_WAIT : i32 = 3;
+pkg const FOUND_SHARED : i32 = 2;
+pkg const FOUND_WAIT : i32 = 3;
 
-struct Found {
-  kind : i32,
-  link : Option<Box<Link>>,
-  slot : Option<SharedSlot>,
+pub struct Found {
+  pkg get kind : i32,
+  pkg link : Option<Box<Link>>,
+  pkg slot : Option<SharedSlot>,
   // FOUND_WAIT: where the stream on the connection comes when it is up, or none.
-  wait : Option<Receiver<Option<SharedSlot>>>,
+  pkg wait : Option<Receiver<Option<SharedSlot>>>,
   // FOUND_NONE: other transfers wait for the connection that this one opens, so it calls
   // `Pool::opened` or `Pool::adopt` when it is up, or failed.
-  opens : bool,
+  pkg get opens : bool,
   // The run shares HTTP/2 connections: one that the transfer opens goes to the task.
-  shares : bool,
+  pkg get shares : bool,
 }
 
 fn found(kind : i32, shares : bool) -> Found {
@@ -706,15 +706,15 @@ fn found(kind : i32, shares : bool) -> Found {
 /// A stream for a transfer on a shared connection: the connection, the ticket of the stream,
 /// the task that owns the connection, and what a stand-in of the connection shows
 /// (`stand_in_conn`).
-struct SharedSlot {
-  id : i32,
-  ticket : i64,
-  hub : Sender<MuxCmd>,
-  remote : Vec<u8>,
-  local : Vec<u8>,
-  unix : bool,
-  alpn_h2 : bool,
-  count : Arc<SharedCount>,
+pub struct SharedSlot {
+  pkg get id : i32,
+  pkg get ticket : i64,
+  pkg get hub : Sender<MuxCmd>,
+  pkg get remote : Vec<u8>,
+  pkg get local : Vec<u8>,
+  pkg get unix : bool,
+  pkg get alpn_h2 : bool,
+  pkg get count : Arc<SharedCount>,
 }
 
 /// A copy of `s`, with the ticket `ticket`.
@@ -1074,7 +1074,7 @@ fn swap_take<T>(v : &mut Vec<T>, at : i32) -> Option<T> {
 
 /// The pool of the connections of a run, which the transfers of `--parallel` share, as curl's
 /// tool shares one: each call takes the lock of the pool for its own time only.
-struct Pool {
+pub struct Pool {
   shared : Arc<Mutex<PoolState>>,
   // With `keeps_own`, the handle of a worker of `--parallel`, which keeps one idle connection
   // of its own for its next transfer, out of the pool: it takes it and keeps it with no lock.
@@ -1410,7 +1410,7 @@ impl Pool {
 
 /// The TLS sessions of a run, which the transfers of `--parallel` share, as curl shares its
 /// session cache.
-struct TlsSessions {
+pub struct TlsSessions {
   shared : Arc<Mutex<SessionCache>>,
 }
 

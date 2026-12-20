@@ -27,31 +27,31 @@ const MAX_SIGV4_LEN : i32 = 64;
 const MAX_QUERY_COMPONENTS : i32 = 128;
 
 /// What AWS Signature Version 4 signs of one request. fetch.vx makes it for each request.
-struct AwsRequest {
+pub struct AwsRequest {
   // False for a request that signs nothing, such as one to a proxy.
-  present : bool,
+  pub present : bool,
   // The value of `--aws-sigv4`. Empty means `aws:amz`.
-  params : Vec<u8>,
+  pub params : Vec<u8>,
   // The host name of the URL, for the service and the region that the value does not give.
-  hostname : Vec<u8>,
+  pub hostname : Vec<u8>,
   // The value of the Host header that curl makes, such as `example.com:8080`.
-  host : Vec<u8>,
-  method : Vec<u8>,
+  pub host : Vec<u8>,
+  pub method : Vec<u8>,
   // The path and the query of the URL, as in the request line.
-  target : Vec<u8>,
+  pub target : Vec<u8>,
   // The `-H` headers.
-  headers : Vec<Vec<u8>>,
+  pub headers : Vec<Vec<u8>>,
   // The body is the data of `-d` (libcurl's POSTFIELDS), which the hash covers.
-  has_postfields : bool,
-  postfields : Vec<u8>,
+  pub has_postfields : bool,
+  pub postfields : Vec<u8>,
   // The request is a GET or a HEAD, or the POST of `-d`, for the hash of S3.
-  empty_method : bool,
-  post_payload : bool,
+  pub empty_method : bool,
+  pub post_payload : bool,
   // The size of the file of `-T` when curl knows it, else -1 (libcurl's INFILESIZE).
-  upload_size : i64,
-  path_as_is : bool,
+  pub upload_size : i64,
+  pub path_as_is : bool,
   // The time of the request, in seconds since 1970.
-  now : i64,
+  pub now : i64,
 }
 
 /// A request that signs nothing.
@@ -75,22 +75,22 @@ pub fn no_aws_request() -> AwsRequest {
 }
 
 /// All that the signature needs but the secret key.
-struct AwsPlan {
+pub struct AwsPlan {
   // The first provider as the user wrote it, such as `aws`.
-  provider0 : Vec<u8>,
+  pkg get provider0 : Vec<u8>,
   // `YYYYMMDD`, or empty when a `-H` date had no timestamp.
-  date : Vec<u8>,
-  region : Vec<u8>,
-  service : Vec<u8>,
+  pkg get date : Vec<u8>,
+  pkg get region : Vec<u8>,
+  pkg get service : Vec<u8>,
   // `aws4_request`.
-  request_type : Vec<u8>,
+  pkg get request_type : Vec<u8>,
   // `date/region/service/aws4_request`.
-  scope : Vec<u8>,
-  string_to_sign : Vec<u8>,
-  signed_headers : Vec<u8>,
+  pkg get scope : Vec<u8>,
+  pkg get string_to_sign : Vec<u8>,
+  pkg get signed_headers : Vec<u8>,
   // The lines that go after the Authorization header, each with its CRLF: the date unless a
   // `-H` gives it, and the content hash of S3.
-  extra : Vec<u8>,
+  pkg get extra : Vec<u8>,
 }
 
 /// The parts of `--aws-sigv4`.

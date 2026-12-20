@@ -32,8 +32,8 @@ const TICK_MS : u64 = 1000u64;
 // Under `--limit-rate`, a send goes in pieces of at most this much.
 const SEND_PIECE : i32 = 16384;
 
-struct Conn {
-  stream : NetStream,
+pub struct Conn {
+  pkg stream : NetStream,
   buffer : Vec<u8>,
   // The next byte of `buffer` to give.
   start : i32,
@@ -54,18 +54,18 @@ struct Conn {
   // Once the connection is up, a wait redraws the meters each second with this.
   clock : Option<MeterClock>,
   // curl's number of the connection, for `-v`.
-  id : i32,
+  pkg id : i32,
   // The two ends of the connection as `ip:port`, for `%{local_ip}`, `%{remote_ip}` and
   // `--haproxy-protocol`. Over a Unix-domain socket, the local end is empty.
-  remote_address : Vec<u8>,
-  local_address : Vec<u8>,
+  pkg remote_address : Vec<u8>,
+  pkg get local_address : Vec<u8>,
   // The connection goes over a Unix-domain socket.
-  unix : bool,
+  pkg get unix : bool,
   // An earlier request used the connection, which then waited in the pool (securl::pool).
-  reused : bool,
+  pkg reused : bool,
   // The HTTP version of the last response on the connection (10 or 11), or 0. After HTTP/1.0,
   // the next request on it goes as HTTP/1.0, as in libcurl (curl's test 1074).
-  version_seen : i32,
+  pkg version_seen : i32,
   // `tap`: the bytes that the reads give out are kept for the dump of `--trace`, in `taps` one
   // piece for each read from the peer, and in `tapped` the piece of the read now. With
   // `tap_whole`, each read from the peer is a piece as it comes, all of it.
@@ -180,52 +180,52 @@ fn tick_of(clock : &Option<MeterClock>) -> void {
 }
 
 /// The options that curl sets on each socket, in the order that libcurl sets them.
-struct SocketOptions {
+pub struct SocketOptions {
   // TCP_NODELAY.
-  nodelay : bool,
+  pkg nodelay : bool,
   // TCP keepalive, with the seconds before the first probe and between probes, and the
   // probes with no answer before the system drops the connection.
-  keepalive : bool,
-  idle : i32,
-  interval : i32,
-  count : i32,
+  pkg keepalive : bool,
+  pkg idle : i32,
+  pkg interval : i32,
+  pkg count : i32,
   // The local end of `--interface` and `--local-port`.
-  bind : LocalBind,
+  pkg bind : LocalBind,
   // The scope id of the IPv6 address of this connect, as in `[fe80::1%2]`, or 0: the one of
   // the zone of the URL, or one that libcurl finds for a link-local address.
-  scope_id : u32,
+  pkg scope_id : u32,
   // The scope id of the zone of the URL alone, which the address of `--interface` must have.
-  zone_scope : u32,
+  pkg zone_scope : u32,
   // `--ip-tos` and `--vlan-priority`, or 0 to leave the ones of the system.
-  tos : i32,
-  priority : i32,
+  pkg tos : i32,
+  pkg priority : i32,
 }
 
 /// Where `--interface` and `--local-port` bind the socket before the connect, as libcurl's
 /// `bindlocal` does.
-struct LocalBind {
+pub struct LocalBind {
   // Bind at all.
-  used : bool,
+  pkg used : bool,
   // `--interface`, and its host, for curl's lines of `-v`. The host is empty for `if!NAME`.
-  interface : bool,
-  name : Vec<u8>,
+  pkg interface : bool,
+  pkg name : Vec<u8>,
   // The network device to bind the socket to: NAME of `if!NAME`, IFACE of `ifhost!IFACE!HOST`
   // and a plain `NAME`, or empty. `host_given` is for `host!` and `ifhost!`, whose host is
   // never an interface, and `device_only` for `if!NAME`, which is never a host. `devices` are
   // the addresses of the interfaces of the machine, to bind an address of the device where the
   // system does not bind the socket to it.
-  device : Vec<u8>,
-  host_given : bool,
-  device_only : bool,
-  devices : Vec<IfAddress>,
+  pkg device : Vec<u8>,
+  pkg host_given : bool,
+  pkg device_only : bool,
+  pkg devices : Vec<IfAddress>,
   // The address of the host for a connection over IPv4 and over IPv6, as libcurl's lookup of
   // the name for the family of the connection finds it. An IP address is the same for both.
   // Empty when the lookup found none.
-  for_v4 : Vec<u8>,
-  for_v6 : Vec<u8>,
+  pkg for_v4 : Vec<u8>,
+  pkg for_v6 : Vec<u8>,
   // The first port, or 0 for any, and how many ports from it to try while the bind fails.
-  port : i32,
-  range : i32,
+  pkg port : i32,
+  pkg range : i32,
 }
 
 /// No bind: the system chooses the local end.
@@ -248,61 +248,84 @@ pub fn no_bind() -> LocalBind {
 /// What `connect_from` gives when the server has no address of the family of the local one.
 const BIND_FAMILY_ERRNO : i32 = 97;
 
+/// A connect that failed: why, and the local address of the socket for curl's `-v`, empty when
+/// it had none. It is the `ConnectFailure` of `std::net`, which only `std::net` can make
+/// (vx-lang/Vx#5574).
+pub struct ConnectFailed {
+  error : NetError,
+  local : String,
+}
+
 /// A connect that failed with `e` before it had a socket.
-fn failed_before_socket(e : NetError) -> Result<TcpStream, ConnectFailure> {
-  return Result<TcpStream, ConnectFailure>::Err(ConnectFailure {
+fn failed_before_socket(e : NetError) -> Result<TcpStream, ConnectFailed> {
+  return Result<TcpStream, ConnectFailed>::Err(ConnectFailed {
     error : e,
     local : String::new()
   });
 }
 
+/// The connect of `std::net` that gave `tried`.
+fn from_std(tried : Result<TcpStream, ConnectFailure>) -> Result<TcpStream, ConnectFailed> {
+  match tried {
+    Result<TcpStream, ConnectFailure>::Ok(stream) => {
+      return Result<TcpStream, ConnectFailed>::Ok(stream);
+    },
+    Result<TcpStream, ConnectFailure>::Err(f) => {
+      return Result<TcpStream, ConnectFailed>::Err(ConnectFailed {
+        error : f.error,
+        local : f.local
+      });
+    }
+  }
+}
+
 /// Connect to `address`, written as `host:port`, and give up at `deadline`. A failure gives the
 /// local address of the socket too, for curl's `-v`.
 pub fn connect_by(network : &Network, address : &String, deadline : Instant)
--> Result<TcpStream, ConnectFailure> {
+-> Result<TcpStream, ConnectFailed> {
   if deadline == Instant::never() {
-    return TcpStream::try_connect(network, address);
+    return from_std(TcpStream::try_connect(network, address));
   }
   if past_deadline(deadline) {
     return failed_before_socket(NetError::Cancelled);
   }
-  return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
+  return from_std(within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
     return TcpStream::try_connect(network, address);
-  });
+  }));
 }
 
 /// `TcpStream::try_connect_from`, which gives up at `deadline`.
 fn connect_from_by(network : &Network, address : &String, local : &String, deadline : Instant)
--> Result<TcpStream, ConnectFailure> {
+-> Result<TcpStream, ConnectFailed> {
   if deadline == Instant::never() {
-    return TcpStream::try_connect_from(network, address, local);
+    return from_std(TcpStream::try_connect_from(network, address, local));
   }
   if past_deadline(deadline) {
     return failed_before_socket(NetError::Cancelled);
   }
-  return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
+  return from_std(within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
     return TcpStream::try_connect_from(network, address, local);
-  });
+  }));
 }
 
 /// `TcpStream::try_connect_on`, which gives up at `deadline`.
 fn connect_on_by(network : &Network, address : &String, device : &String, local : &String,
-deadline : Instant) -> Result<TcpStream, ConnectFailure> {
+deadline : Instant) -> Result<TcpStream, ConnectFailed> {
   if deadline == Instant::never() {
-    return TcpStream::try_connect_on(network, address, device, local);
+    return from_std(TcpStream::try_connect_on(network, address, device, local));
   }
   if past_deadline(deadline) {
     return failed_before_socket(NetError::Cancelled);
   }
-  return within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
+  return from_std(within(deadline - Instant::now(), || -> Result<TcpStream, ConnectFailure> {
     return TcpStream::try_connect_on(network, address, device, local);
-  });
+  }));
 }
 
 /// Whether `tried` failed because the system did not bind the socket to the network device.
-fn device_bind_failed(tried : &Result<TcpStream, ConnectFailure>) -> bool {
+fn device_bind_failed(tried : &Result<TcpStream, ConnectFailed>) -> bool {
   match tried {
-    Result<TcpStream, ConnectFailure>::Err(f) => {
+    Result<TcpStream, ConnectFailed>::Err(f) => {
       match f.error {
         NetError::CannotBindDevice(_code) => {
           return true;
@@ -312,7 +335,7 @@ fn device_bind_failed(tried : &Result<TcpStream, ConnectFailure>) -> bool {
         }
       }
     },
-    Result<TcpStream, ConnectFailure>::Ok(_s) => {
+    Result<TcpStream, ConnectFailed>::Ok(_s) => {
       return false;
     }
   }
@@ -578,7 +601,7 @@ fn without_scope(address : &Vec<u8>) -> Vec<u8> {
 /// `notes`.
 fn connect_bound(network : &Network, address : &String, dial : &String, deadline : Instant,
 bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
--> Result<TcpStream, ConnectFailure> {
+-> Result<TcpStream, ConnectFailed> {
   if !bind.used {
     return connect_by(network, dial, deadline);
   }
@@ -603,18 +626,18 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
   if bind.interface && device_text.len() > 0 && !bind.host_given {
     let no_local = String::new();
     match connect_on_by(network, dial, &device_text, &no_local, deadline) {
-      Result<TcpStream, ConnectFailure>::Ok(on_stream) => {
+      Result<TcpStream, ConnectFailed>::Ok(on_stream) => {
         notes.push(device_note(&bind.device));
-        return Result<TcpStream, ConnectFailure>::Ok(on_stream);
+        return Result<TcpStream, ConnectFailed>::Ok(on_stream);
       },
-      Result<TcpStream, ConnectFailure>::Err(on_failed) => {
+      Result<TcpStream, ConnectFailed>::Err(on_failed) => {
         match on_failed.error {
           NetError::CannotBindDevice(errno) => {
             device_errno = errno;
           },
           _ => {
             notes.push(device_note(&bind.device));
-            return Result<TcpStream, ConnectFailure>::Err(on_failed);
+            return Result<TcpStream, ConnectFailed>::Err(on_failed);
           }
         }
       }
@@ -713,11 +736,11 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
       tried = connect_from_by(network, dial, &local, deadline);
     }
     match tried {
-      Result<TcpStream, ConnectFailure>::Ok(stream) => {
+      Result<TcpStream, ConnectFailed>::Ok(stream) => {
         notes.push(local_port_note(port));
-        return Result<TcpStream, ConnectFailure>::Ok(stream);
+        return Result<TcpStream, ConnectFailed>::Ok(stream);
       },
-      Result<TcpStream, ConnectFailure>::Err(failed) => {
+      Result<TcpStream, ConnectFailed>::Err(failed) => {
         match failed.error {
           NetError::CannotBind(errno) => {
             left = left - 1;
@@ -729,7 +752,7 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
               append(&mut m, &connect_error_text(NetError::Os(errno)));
               notes.push(m);
               notes.push(unbound_note(&target));
-              return Result<TcpStream, ConnectFailure>::Err(failed);
+              return Result<TcpStream, ConnectFailed>::Err(failed);
             }
             let mut m = lit("Bind to local port ");
             push_i64(&mut m, (port - 1) as i64);
@@ -737,12 +760,12 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
             notes.push(m);
           },
           NetError::Cancelled() => {
-            return Result<TcpStream, ConnectFailure>::Err(failed);
+            return Result<TcpStream, ConnectFailed>::Err(failed);
           },
           _ => {
             // The bind worked, and the connect did not.
             notes.push(local_port_note(port));
-            return Result<TcpStream, ConnectFailure>::Err(failed);
+            return Result<TcpStream, ConnectFailed>::Err(failed);
           }
         }
       }
@@ -841,7 +864,7 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
 /// with no local address, and curl says `Immediate connect fail` first and names the any
 /// address with port 0. None when a bind failed, which has lines of its own, and when the time
 /// limit stopped the connect.
-fn connect_notes(target : &String, failed : &ConnectFailure) -> Vec<Vec<u8>> {
+fn connect_notes(target : &String, failed : &ConnectFailed) -> Vec<Vec<u8>> {
   let mut out = Vec<Vec<u8>>::with_capacity(0);
   match failed.error {
     NetError::Cancelled() => {
@@ -919,20 +942,20 @@ pub fn failure_of(e : TlsError) -> Failure {
 }
 
 /// What the messages of a connect that failed name, as curl 8.23 does.
-struct ConnNames {
+pub struct ConnNames {
   // The host of `address` before its lookup, and whether it is a proxy, for "Could not resolve
   // host: NAME" or "Could not resolve proxy: NAME".
-  host : Vec<u8>,
-  is_proxy : bool,
+  pkg host : Vec<u8>,
+  pkg is_proxy : bool,
   // The text after "Failed to connect to ", such as `example.com:443 over proxy 10.0.0.1`.
-  label : Vec<u8>,
+  pkg label : Vec<u8>,
 }
 
 /// The address of a connect as text: `target` as curl writes it, and `dial` with the scope id
 /// of an IPv6 address, for the system.
-struct DialTexts {
-  target : String,
-  dial : String,
+pub struct DialTexts {
+  pkg target : String,
+  pkg dial : String,
 }
 
 /// The texts of a connect to `address` with the scope id `scope_id`, or curl's failure when
@@ -959,11 +982,11 @@ pub fn dial_texts(address : &Vec<u8>, scope_id : u32) -> Result<DialTexts, Failu
 /// What the connect of one address of happy eyeballs gives back from its task: the number of
 /// the address, its text as curl writes it, the stream or why the connect failed, and curl's
 /// lines of `-v` about the bind.
-struct DialDone {
-  index : i32,
-  target : String,
-  stream : Result<TcpStream, ConnectFailure>,
-  notes : Vec<Vec<u8>>,
+pub struct DialDone {
+  pkg get index : i32,
+  pkg get target : String,
+  pkg get stream : Result<TcpStream, ConnectFailed>,
+  pkg get notes : Vec<Vec<u8>>,
 }
 
 // As libcurl, at most this many connects of happy eyeballs wait at once.
@@ -972,7 +995,7 @@ const EYEBALLS_AT_ONCE : i32 = 6;
 /// Which connects of libcurl's happy eyeballs run, over `count` addresses in their order: the
 /// first starts at once, and each next one when none runs, or `delay_ms` after the start of the
 /// one before it.
-struct Eyeballs {
+pkg struct Eyeballs {
   count : i32,
   next : i32,
   delay_ms : i64,
@@ -1061,7 +1084,7 @@ impl Eyeballs {
 /// The connect of `texts`, from `bind`, which gives up at `deadline`, in the task of the caller:
 /// for a host with one address, which needs no race. curl's lines of `-v` go to `notes`.
 pub fn dial_here(network : &Network, texts : &DialTexts, deadline : Instant, bind : &LocalBind,
-zone_scope : u32, notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailure> {
+zone_scope : u32, notes : &mut Vec<Vec<u8>>) -> Result<TcpStream, ConnectFailed> {
   return connect_bound(network, &texts.target, &texts.dial, deadline, bind, zone_scope, notes);
 }
 
@@ -1094,12 +1117,12 @@ bind : &LocalBind, zone_scope : u32, done : Sender<DialDone>) -> void {
 ///
 /// curl sets the type of service and the priority before the connect. `std::net` connects in
 /// one call, so securl sets them after it: the packets of the handshake go without them.
-pub fn finish_dial(dialed : Result<TcpStream, ConnectFailure>, target : &String,
+pub fn finish_dial(dialed : Result<TcpStream, ConnectFailed>, target : &String,
 address : &Vec<u8>, names : &ConnNames, deadline : Instant, options : &SocketOptions,
 started : &Instant, notes : &mut Vec<Vec<u8>>, warnings : &mut Vec<Vec<u8>>)
 -> Result<Conn, Failure> {
   match dialed {
-    Result<TcpStream, ConnectFailure>::Ok(stream) => {
+    Result<TcpStream, ConnectFailed>::Ok(stream) => {
       if options.nodelay {
         set_nodelay(&stream);
       }
@@ -1123,7 +1146,7 @@ started : &Instant, notes : &mut Vec<Vec<u8>>, warnings : &mut Vec<Vec<u8>>)
       c.remote_address = peer;
       return Result<Conn, Failure>::Ok(c);
     },
-    Result<TcpStream, ConnectFailure>::Err(failed) => {
+    Result<TcpStream, ConnectFailed>::Err(failed) => {
       let tried_lines = connect_notes(target, &failed);
       for tried_line in tried_lines.iter() {
         notes.push(clone_bytes(tried_line));
@@ -1166,12 +1189,12 @@ started : &Instant, notes : &mut Vec<Vec<u8>>, warnings : &mut Vec<Vec<u8>>)
 /// What the QUIC connects of a request tell the task that waits for them: a line of `-v`, a
 /// warning of curl with `warning`, the time to show the trust anchors, or with `done` the
 /// connection or the failure.
-struct QuicNews {
-  line : Vec<u8>,
-  warning : bool,
-  anchors : bool,
-  done : bool,
-  link : Result<QuicLink, Failure>,
+pub struct QuicNews {
+  pkg get line : Vec<u8>,
+  pkg get warning : bool,
+  pkg get anchors : bool,
+  pkg get done : bool,
+  pkg get link : Result<QuicLink, Failure>,
 }
 
 pub fn quic_news(news : &Sender<QuicNews>, line : Vec<u8>, anchors : bool) -> void {
@@ -1206,10 +1229,10 @@ pub fn quic_end(news : &Sender<QuicNews>, link : Result<QuicLink, Failure>) -> v
 
 /// The end of one QUIC connect of `quic_dial_task`: the connection after its handshake, or why
 /// it failed.
-struct QuicDone {
-  index : i32,
+pub struct QuicDone {
+  pkg index : i32,
   // The connection, or the code of curl's error.
-  stream : Result<NetStream, i32>,
+  pkg stream : Result<NetStream, i32>,
 }
 
 /// curl's warning when the system refused the type of service `tos` with the error `errno`,
@@ -1365,7 +1388,7 @@ pub fn code_text(code : i32) -> Vec<u8> {
 
 /// A QUIC connection after its handshake, with its two ends as `ip:port`. It may move between
 /// tasks, which a `Conn` may not.
-struct QuicLink {
+pub struct QuicLink {
   stream : NetStream,
   remote : Vec<u8>,
   local : Vec<u8>,
@@ -1480,7 +1503,7 @@ pub fn resolve_failure(names : &ConnNames, address : &Vec<u8>) -> Failure {
 }
 
 /// The longest path of a Unix-domain socket: `sun_path` holds 108 bytes with the NUL.
-const UNIX_PATH_MAX : i32 = 107;
+pkg const UNIX_PATH_MAX : i32 = 107;
 
 /// Connect to the Unix-domain socket at `path`, for `--unix-socket`. `names` are for the
 /// message of a connect that fails. The connect, and each wait of the connection after it,

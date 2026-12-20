@@ -5,7 +5,7 @@
 # (`rustup target add aarch64-unknown-linux-gnu` or `riscv64gc-unknown-linux-gnu`), and the C
 # compiler of the CPU (aarch64-linux-gnu-gcc or riscv64-linux-gnu-gcc).
 #
-#   tools/build-vx-runtime.sh 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee aarch64 build/aarch64/vx-runtime
+#   tools/build-vx-runtime.sh cdb3b839b114d5186c59fe36916b69c8d82d0f78 aarch64 build/aarch64/vx-runtime
 set -euo pipefail
 commit=$1
 arch=$2
@@ -18,9 +18,6 @@ case $arch in
   riscv64)
     triple=riscv64gc-unknown-linux-gnu
     linker=CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER
-    # With the LTO of Vx's release profile, the runtime does not build for riscv64
-    # (vx-lang/Vx#5509).
-    export CARGO_PROFILE_RELEASE_LTO=false
     ;;
   *)
     echo "error: ARCH is aarch64 or riscv64, not '$arch'" >&2

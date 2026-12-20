@@ -16,7 +16,7 @@ const CODING_ZSTD : i32 = 3;
 const CODING_BR : i32 = 4;
 
 /// A decoder of one coding. Only the decoder of `coding` holds data; the others are idle.
-struct Decoder {
+pub struct Decoder {
   coding : i32,
   inflate : Inflate,
   zstd : Zstd,

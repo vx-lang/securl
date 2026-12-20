@@ -95,7 +95,7 @@ const O_RDONLY : i32 = 0;
 
 /// The terminal while a password is typed, as curl's `getpass_r`: `/dev/tty`, or standard
 /// input when the program has no terminal, with its echo off.
-struct QuietTerminal {
+pub struct QuietTerminal {
   fd : i32,
   // Whether `fd` is the `/dev/tty` that this opened, which `restore` closes.
   opened : bool,

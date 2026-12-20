@@ -19,7 +19,7 @@ const PSL_LAST_DOTS : i32 = 8;
 const PSL_MAX_DOTS : i32 = 254;
 
 /// The rules of the list, ready to be looked up.
-struct PublicSuffixes {
+pub struct PublicSuffixes {
   text : Vec<u8>,
   // The first byte of each line of `text`.
   starts : Vec<i32>,

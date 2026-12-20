@@ -39,61 +39,61 @@ const COUNTS_MS : i64 = 100i64;
 ///
 /// `--stderr` sends what would go to standard error to a file, which the tool opens, or to
 /// standard output with `-`.
-struct Console {
+pub struct Console {
   // Standard output, standard error, and the meters, which the connection of the transfer
   // shares to redraw the meters while it waits.
-  screen : Arc<Mutex<Screen>>,
+  pub screen : Arc<Mutex<Screen>>,
   // `-v`: curl's `{ [N bytes data]` notes, which it writes when the output of the transfer does
   // not go to a terminal, for the first data after each other line of `-v`.
-  data_notes : bool,
-  noted_data : bool,
+  pub data_notes : bool,
+  pub noted_data : bool,
   // The last text of `-v` did not end its line, so the next one goes on it with no prefix, as
   // the `newl` of curl's tool.
-  line_open : bool,
+  pub line_open : bool,
   // `-v`: the messages of the TLS connections, which come out before the next line of `-v`,
   // and curl's lines about the trust anchors, for the place in the next handshake where curl
   // loads them.
-  tls : TlsTrace,
-  tls_anchors : Vec<Vec<u8>>,
+  pub tls : TlsTrace,
+  pub tls_anchors : Vec<Vec<u8>>,
   // The certificate authorities that the transfer loaded, which curl caches for its later
   // handshakes, so they show only the first time.
-  anchors_loaded : Vec<Vec<u8>>,
+  pub anchors_loaded : Vec<Vec<u8>>,
   // `--trace-ids`: each line of `-v` starts with `[T-C] `, the number of the transfer, from 0
   // for each try of each URL, and of its last connection, or `x` before it has one.
-  trace_ids : bool,
-  transfer_id : i64,
-  conn_id : i64,
+  pub trace_ids : bool,
+  pub transfer_id : i64,
+  pub conn_id : i64,
   // `--trace` (DUMP_BIN) or `--trace-ascii` (DUMP_ASCII): a dump of each part of the
   // transfers, as curl's `tool_debug_cb`, in the place of the lines of `-v` (0). It goes to
   // `trace_file`, or to standard output with `trace_stdout`, or else where standard error goes.
-  dump_type : i32,
-  trace_stdout : bool,
-  trace_file : Option<File>,
-  trace_started : bool,
+  pub dump_type : i32,
+  pub trace_stdout : bool,
+  pub trace_file : Option<File>,
+  pub trace_started : bool,
   // `--trace-time`: each line of the trace starts with the local time.
-  trace_time : bool,
+  pub trace_time : bool,
   // The slot of the transfer in the meter of `--parallel`: 0, or one for each transfer that
   // runs at the same time as others.
-  meter_slot : i32,
+  pub meter_slot : i32,
   // Whether a meter of the screen draws. When none does, as with `-s`, the counts of a transfer
   // go nowhere, and it takes no lock on the screen, which the transfers of `--parallel` share.
-  meters : Arc<AtomicBool>,
+  pub meters : Arc<AtomicBool>,
   // The tries that started and that the meter of `--parallel` does not have yet, which all
   // transfers share with it.
-  starts : Arc<AtomicI64>,
+  pub starts : Arc<AtomicI64>,
   // The transfer started the progress meter, or the bar, of the screen. A transfer of
   // `--parallel` starts neither: it takes the lock of the screen only for the meter of
   // `--parallel`, and gives it its counts at most each COUNTS_MS.
-  own_progress : bool,
-  own_bar : bool,
-  counts : MeterCounts,
+  pub own_progress : bool,
+  pub own_bar : bool,
+  pub counts : MeterCounts,
 }
 
 /// The counts of a transfer for the meter of `--parallel`, as the progress bar takes them: the
 /// totals 0 when not known. `fresh` says that the meter does not have them yet, and
 /// `try_waits` that it does not have the start of the try either, with the bytes `try_kept`
 /// that earlier tries kept.
-struct MeterCounts {
+pub struct MeterCounts {
   dl_total : i64,
   dl_now : i64,
   ul_total : i64,
@@ -150,7 +150,7 @@ fn give_try(s : &mut Screen, slot : i32, c : &mut MeterCounts) -> void {
 
 /// What a transfer of `--parallel` needs to make its own console in its task: the screen that
 /// all of them share, the settings of `-v` and of the trace, and its slot in the meter.
-struct ConsoleSeed {
+pub struct ConsoleSeed {
   screen : Arc<Mutex<Screen>>,
   data_notes : bool,
   trace_ids : bool,
@@ -938,13 +938,13 @@ impl Console {
   }
 }
 
-struct Output {
+pub struct Output {
   to_stdout : bool,
   // `-D %`: to standard error, or where `--stderr` sends it.
   to_stderr : bool,
   file : Option<File>,
   // How many bytes went to this output.
-  written : i64,
+  pub get written : i64,
   // The decoders of `--compressed`, in the order that the body goes through them: the last
   // encoding of Content-Encoding first. Empty when the body is written as it came.
   decoders : Vec<Decoder>,
@@ -954,8 +954,8 @@ struct Output {
   // A body is being written: its bytes count in `raw_in` as they come and in `delivered` after
   // any decoding.
   in_body : bool,
-  raw_in : i64,
-  delivered : i64,
+  pkg get raw_in : i64,
+  pub get delivered : i64,
   // `--max-filesize` for the body, or 0.
   limit : i64,
   // A file that is not open yet: the tool opens it when the transfer needs it, as curl opens

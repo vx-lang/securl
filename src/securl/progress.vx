@@ -13,8 +13,8 @@ const BAR_MAX_WIDTH : i32 = 400;
 const BAR_MIN_WIDTH : i32 = 20;
 const BAR_OFFT_MAX : i64 = 9223372036854775807i64;
 
-struct ProgressBar {
-  shown : bool,
+pub struct ProgressBar {
+  pkg get shown : bool,
   // How many times the bar took the counts, and the point and time of the last time.
   calls : i32,
   prev : i64,
@@ -30,10 +30,10 @@ struct ProgressBar {
   step : i32,
   sinus : Vec<i32>,
   // The counts of the transfer, as libcurl's: a total of 0 is not known.
-  dl_total : i64,
-  dl_now : i64,
-  ul_total : i64,
-  ul_now : i64,
+  pkg get dl_total : i64,
+  pkg get dl_now : i64,
+  pkg get ul_total : i64,
+  pkg get ul_now : i64,
 }
 
 /// No progress bar.
@@ -323,8 +323,8 @@ impl ProgressBar {
 /// The meter of `--parallel`, as curl's tool_progress.c: a head line, then one line for all the
 /// transfers at most twice a second, and a last one at the end. securl runs the transfers of
 /// `--parallel` one after another, so at most one is live.
-struct ParallelMeter {
-  shown : bool,
+pub struct ParallelMeter {
+  pkg get shown : bool,
   header : bool,
   start : Instant,
   // When the last line went, in milliseconds from `start`, once one went.
@@ -766,8 +766,8 @@ impl ParallelMeter {
 /// progress.c: a head of two lines, then a line when the connection of a request is up, a line
 /// a second while it goes, and a last line and a newline when it ends. The head goes once for
 /// all the tries and requests of a URL.
-struct ProgressMeter {
-  shown : bool,
+pub struct ProgressMeter {
+  pkg get shown : bool,
   header : bool,
   // `-C`: where the transfer goes on from, which the head says.
   resume_from : i64,
@@ -795,7 +795,7 @@ const SPEED_RECORDS : i32 = 6;
 /// The current speed of a transfer, as libcurl's `progress_calc` works it out: from the bytes
 /// and the times of the last 6 records, which it takes at most once a second. The progress
 /// meter shows it, and `--speed-limit` checks it.
-struct SpeedRecords {
+pub struct SpeedRecords {
   count : i32,
   bytes : Vec<i64>,
   us : Vec<i64>,

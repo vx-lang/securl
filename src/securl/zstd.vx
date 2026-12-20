@@ -120,7 +120,7 @@ struct Xxh64 {
 }
 
 /// A decoder of `zstd`.
-struct Zstd {
+pub struct Zstd {
   // The input that the decoder has not used yet, from byte `pos`.
   input : Vec<u8>,
   pos : i32,

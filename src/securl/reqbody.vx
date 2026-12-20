@@ -12,7 +12,7 @@ import sys::copy;
 import securl::bytes;
 import securl::failure;
 
-struct ReqBody {
+pub struct ReqBody {
   bytes : Vec<u8>,
   file : Option<File>,
   // The length of the body: of `bytes`, or of the file when it opened.

@@ -11,13 +11,13 @@ made on one machine may not run on another.
 
 ## Build
 
-securl needs Vx 0f2d71c, newer than the v0.0.7 release of Vx. `tools/build-vx.sh` builds that
+securl needs Vx cdb3b83, newer than the v0.0.7 release of Vx. `tools/build-vx.sh` builds that
 commit into a folder of your choice:
 
 ```sh
 git clone --recurse-submodules --shallow-submodules https://github.com/vx-lang/securl
 cd securl
-tools/build-vx.sh 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee ~/vx
+tools/build-vx.sh cdb3b839b114d5186c59fe36916b69c8d82d0f78 ~/vx
 printf 'VXC = %s\nVX_LIBDIR = %s\n' ~/vx/bin/vxc ~/vx/lib > config.mk
 make
 build/securl https://example.com/
@@ -45,9 +45,7 @@ The first build also builds OpenSSL for ARM64, and Vx's runtime library from the
 at the library. Its C library must be as new as the one of the build machine.
 
 `ARCH=riscv64` builds for RISC-V the same way, with `gcc-riscv64-linux-gnu` and the Rust
-target `riscv64gc-unknown-linux-gnu`. It passes the same tests, but HTTP/3 through a proxy
-crashes because of a bug of Vx ([vx-lang/Vx#5508](https://github.com/vx-lang/Vx/issues/5508)).
-The work on both is in [#52](https://github.com/vx-lang/securl/issues/52).
+target `riscv64gc-unknown-linux-gnu`, and passes the same tests. The work on both is in [#52](https://github.com/vx-lang/securl/issues/52).
 
 ## Install
 

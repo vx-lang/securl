@@ -7,7 +7,7 @@ on:
   push:
   pull_request:
 env:
-  VX_COMMIT: 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee
+  VX_COMMIT: cdb3b839b114d5186c59fe36916b69c8d82d0f78
   RUST_VERSION: 1.98.1
   CURL_COMMIT: 2f5c65743b4af7f8cc0bd0305740237bd054774c
 jobs:
@@ -34,18 +34,12 @@ jobs:
           wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
           sudo bash /tmp/llvm.sh 22
           sudo apt-get install -y -qq z3 llvm-22 mlir-22-tools patchelf
-      # Vx builds its libvx_solver.so with vxc, for all of the instructions of the CPU that builds
-      # it, and vxc loads it to compile securl. So a Vx built on a runner with AVX-512 stops with
-      # an illegal instruction on one without, and the cache of Vx is for one model of CPU
-      # (vx-lang/Vx#5587).
-      - name: The model of the CPU
-        run: echo "CPU=$(grep -m1 'model name' /proc/cpuinfo | sha256sum | cut -c1-12)" >> "$GITHUB_ENV"
       - name: Restore Vx
         id: vx
         uses: actions/cache/restore@v4
         with:
           path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-x86_64-linux-${{ env.CPU }}
+          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
       - name: Build Vx
         if: steps.vx.outputs.cache-hit != 'true'
         run: |
@@ -58,7 +52,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-x86_64-linux-${{ env.CPU }}
+          key: vx-${{ env.VX_COMMIT }}-x86_64-linux
       - name: The C compiler and C library of the CPU, qemu-user, and Rust for the CPU
         run: |
           sudo apt-get install -y -qq "gcc-$CROSS_ARCH-linux-gnu" qemu-user-static
@@ -84,10 +78,7 @@ jobs:
         run: make ARCH="$CROSS_ARCH" test-tls
       - name: HTTP/2 tests
         run: make ARCH="$CROSS_ARCH" test-h2
-      # On riscv64, HTTP/3 through a proxy crashes, because Vx does not sign-extend the 32-bit
-      # arguments of a C function there (vx-lang/Vx#5508). The step may fail there until it does.
       - name: HTTP/3 tests
-        continue-on-error: ${{ matrix.arch == 'riscv64' }}
         run: make ARCH="$CROSS_ARCH" test-h3
       # curl's test servers run on the runner itself, so they are built for x86-64, with the
       # OpenSSL of the runner's CPU (`make openssl-dev`).

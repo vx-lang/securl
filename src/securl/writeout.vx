@@ -15,29 +15,29 @@ import securl::http;
 import securl::url;
 
 // The destinations of a piece of `-w` text.
-const TO_STDOUT : i32 = 0;
-const TO_STDERR : i32 = 1;
-const TO_FILE : i32 = 2;
+pub const TO_STDOUT : i32 = 0;
+pub const TO_STDERR : i32 = 1;
+pub const TO_FILE : i32 = 2;
 
 /// A run of `-w` text and where it goes.
-struct WriteOutPiece {
-  destination : i32,
+pub struct WriteOutPiece {
+  pub get destination : i32,
   // The file, for `TO_FILE`.
-  file : Vec<u8>,
+  pub get file : Vec<u8>,
   // `%output{>>file}` adds to the end of the file.
-  append : bool,
-  bytes : Vec<u8>,
+  pub get append : bool,
+  pub get bytes : Vec<u8>,
 }
 
 /// What `-w` knows about the transfer besides `TransferInfo`.
-struct WriteOutContext {
-  exit_code : i32,
-  error : Vec<u8>,
-  url_index : i32,
+pub struct WriteOutContext {
+  pub exit_code : i32,
+  pub error : Vec<u8>,
+  pub url_index : i32,
   // `%{url}`: the URL of the transfer as the tool made it, before redirects.
-  url : Vec<u8>,
+  pub url : Vec<u8>,
   // `%{xfer_id}`: curl's number of the transfer, as in the lines of `--trace-ids`.
-  xfer_id : i64,
+  pub xfer_id : i64,
 }
 
 fn push_three_digits(out : &mut Vec<u8>, code : i32) -> void {

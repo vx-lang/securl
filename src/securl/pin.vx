@@ -13,8 +13,8 @@ const MAX_PINNED_FILE : i64 = 1048576i64;
 
 /// A pinned key: `sha256//` and the Base64 SHA-256 hash of a key, with more hashes after
 /// `;sha256//`, or the name of a file with one key in PEM or DER, which the tool reads.
-struct PinnedKey {
-  given : bool,
+pub struct PinnedKey {
+  pkg get given : bool,
   value : Vec<u8>,
   // The bytes of the file, when `value` names one that the tool could read.
   readable : bool,
@@ -70,9 +70,9 @@ pub fn clone_pinned_key(pin : &PinnedKey) -> PinnedKey {
 
 /// What the check of a pinned key found: whether the key of the peer matched, and with
 /// `sha256//` hashes the Base64 SHA-256 hash of that key, for curl's line of `-v`.
-struct PinCheck {
-  matched : bool,
-  hash : Vec<u8>,
+pub struct PinCheck {
+  pub get matched : bool,
+  pub get hash : Vec<u8>,
 }
 
 /// The check of the key `key` of the peer, in DER, against `pin`.

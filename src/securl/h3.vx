@@ -96,9 +96,9 @@ pub fn push_varint(out : &mut Vec<u8>, v : i64) -> void {
 }
 
 /// A variable-length integer and the index after it, or `next` -1 when `s` ends inside it.
-struct Varint {
-  value : i64,
-  next : i32,
+pub struct Varint {
+  pub get value : i64,
+  pub get next : i32,
 }
 
 /// The variable-length integer at `pos` of `s`.
@@ -138,10 +138,10 @@ pub fn read_varint(s : &Vec<u8>, pos : i32) -> Varint {
 
 /// One frame of a stream: its type, its payload and the index after it. `next` is -1 when the
 /// bytes end inside the frame, and -2 for a frame longer than `H3_MAX_FRAME`.
-struct H3Frame {
-  kind : i64,
-  payload : Vec<u8>,
-  next : i32,
+pub struct H3Frame {
+  pub get kind : i64,
+  pub get payload : Vec<u8>,
+  pub get next : i32,
 }
 
 /// The frame at `pos` of the bytes `s` of a stream.
@@ -313,7 +313,7 @@ const H3_EV_RESET : i32 = 4;
 /// request stream at a time, and reads the streams of the server: its control stream, whose
 /// first frame must be SETTINGS, and the streams of QPACK, which it drops, as its decoder has no
 /// dynamic table.
-struct H3 {
+pub struct H3 {
   qpack : Qpack,
   started : bool,
   control : i32,
@@ -322,7 +322,7 @@ struct H3 {
   request : i32,
   stream_id : i64,
   // The number of the next request stream: 0, 4, 8 and on.
-  next_stream_id : i64,
+  pkg get next_stream_id : i64,
   // The bytes of the control stream of the server, and of the request stream, not parsed yet.
   control_in : Vec<u8>,
   request_in : Vec<u8>,
@@ -345,7 +345,7 @@ struct H3 {
   // The connection failed or closed.
   dead : bool,
   // The server ended the request stream, or reset it with `reset_code`; securl ended its side.
-  end_stream : bool,
+  pkg get end_stream : bool,
   reset : bool,
   reset_code : i64,
   sent_end : bool,
@@ -353,9 +353,9 @@ struct H3 {
   head_done : bool,
   body_bytes : i64,
   // The header lines of the trailers, as `name: value\r\n`.
-  trailers : Vec<u8>,
+  pkg get trailers : Vec<u8>,
   // The bytes of the request body that went, when the response ended before all of them.
-  body_sent : i64,
+  pkg get body_sent : i64,
 }
 
 /// The state of HTTP/3 of a connection. Its tables of QPACK wait for the first field section.

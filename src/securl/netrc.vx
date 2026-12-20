@@ -9,14 +9,14 @@ import sys::text;
 import securl::bytes;
 
 // How a group uses the file: not at all, `--netrc-optional`, or `--netrc` and `--netrc-file`.
-const NETRC_IGNORED : i32 = 0;
-const NETRC_OPTIONAL : i32 = 1;
-const NETRC_REQUIRED : i32 = 2;
+pkg const NETRC_IGNORED : i32 = 0;
+pub const NETRC_OPTIONAL : i32 = 1;
+pub const NETRC_REQUIRED : i32 = 2;
 
 // libcurl's `NETRCcode`.
-const NETRC_OK : i32 = 0;
-const NETRC_FILE_MISSING : i32 = 1;
-const NETRC_NO_MATCH : i32 = 2;
+pub const NETRC_OK : i32 = 0;
+pub const NETRC_FILE_MISSING : i32 = 1;
+pkg const NETRC_NO_MATCH : i32 = 2;
 const NETRC_SYNTAX_ERROR : i32 = 3;
 
 // libcurl's limits, which its buffers hold with a NUL after the bytes: a line, the file and a
@@ -37,13 +37,13 @@ const NETRC_TOK_JUNK : i32 = 8;
 
 /// The `.netrc` of a group of the command line: how the group uses it (a `NETRC_` mode), and
 /// its text, which the tool reads with `netrc_text`.
-struct Netrc {
-  mode : i32,
+pub struct Netrc {
+  pub mode : i32,
   // NETRC_OK when the file loaded, or else why it did not.
-  status : i32,
-  text : Vec<u8>,
+  pub status : i32,
+  pub text : Vec<u8>,
   // The name in libcurl's messages: the file of `--netrc-file`, or `.netrc`.
-  name : Vec<u8>,
+  pub name : Vec<u8>,
 }
 
 /// No `.netrc`.
@@ -243,11 +243,11 @@ fn netrc_next(lx : &mut NetrcLexer, want_literal : bool) -> i32 {
 
 /// What an entry of the file gave for a request: its login, unless the request names its own
 /// user, and its password. Either may be missing.
-struct NetrcMatch {
-  has_user : bool,
-  user : Vec<u8>,
-  has_password : bool,
-  password : Vec<u8>,
+pub struct NetrcMatch {
+  pub get has_user : bool,
+  pub get user : Vec<u8>,
+  pub get has_password : bool,
+  pub get password : Vec<u8>,
 }
 
 /// The state of libcurl's `netrc_scanner` in an entry.

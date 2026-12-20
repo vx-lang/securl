@@ -17,10 +17,10 @@ import securl::date;
 import securl::url;
 
 /// libcurl's ALPN ids, which are bits so that a set of HTTP versions can hold them.
-const ALT_NONE : i32 = 0;
-const ALT_H1 : i32 = 8;
-const ALT_H2 : i32 = 16;
-const ALT_H3 : i32 = 32;
+pkg const ALT_NONE : i32 = 0;
+pub const ALT_H1 : i32 = 8;
+pub const ALT_H2 : i32 = 16;
+pub const ALT_H3 : i32 = 32;
 
 /// libcurl keeps at most this many entries. A new one pushes out the oldest.
 const ALTSVC_MAX_ENTRIES : i32 = 5000;
@@ -58,22 +58,22 @@ struct AltEntry {
 /// starts each transfer with the versions of its options: the set of ALT_H1, ALT_H2 and ALT_H3
 /// that it switched to, or ALT_NONE for those of the options, and the version that a connection
 /// tries first, or ALT_NONE.
-struct AltSvc {
-  enabled : bool,
-  file : Vec<u8>,
+pub struct AltSvc {
+  pub get enabled : bool,
+  pub get file : Vec<u8>,
   entries : Vec<AltEntry>,
-  versions : i32,
-  preferred : i32,
+  pkg versions : i32,
+  pkg preferred : i32,
 }
 
 /// Where `alt_svc_lookup` sends a request: `host:port` over `alpn`. `same_place` says that it is
 /// the origin itself, with another HTTP version.
-struct AltHit {
-  src_alpn : i32,
-  alpn : i32,
-  host : Vec<u8>,
-  port : i32,
-  same_place : bool,
+pub struct AltHit {
+  pkg get src_alpn : i32,
+  pkg get alpn : i32,
+  pub get host : Vec<u8>,
+  pub get port : i32,
+  pkg get same_place : bool,
 }
 
 /// No cache: a transfer without `--alt-svc`, which looks at no Alt-Svc header.

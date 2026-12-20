@@ -68,14 +68,14 @@ const DEFAULT_WINDOW : i64 = 65535i64;
 const MAX_WINDOW : i64 = 2147483647i64;
 
 /// The state of an HTTP/2 connection, and of the stream of its request.
-struct H2 {
+pub struct H2 {
   hpack_in : Hpack,
   hpack_out : Hpack,
   // The client preface and the SETTINGS of securl went out.
-  started : bool,
+  pkg get started : bool,
   // The stream of the request, and the stream of the next request on the connection.
-  stream : i32,
-  next_stream : i32,
+  pkg get stream : i32,
+  pkg get next_stream : i32,
   // The server sent GOAWAY, so the connection takes no new stream.
   goaway : bool,
   // SETTINGS_MAX_FRAME_SIZE of the server.
@@ -89,28 +89,28 @@ struct H2 {
   recv_conn_used : i64,
   recv_stream_used : i64,
   // The server ended the stream, and securl ended its side of it.
-  end_stream : bool,
-  sent_end : bool,
+  pkg get end_stream : bool,
+  pkg get sent_end : bool,
   // The server did not take the stream, with REFUSED_STREAM or a GOAWAY below it. Then the
   // request may go again on a new connection (RFC 9113, 8.7).
-  refused : bool,
+  pkg get refused : bool,
   // On a shared connection: the task opened the stream of the request (`opened`), or the
   // request was refused before it had one (`unsent`), as it waited on a connection that then
   // went away. A request that was not sent goes again with no try counted.
   opened : bool,
-  unsent : bool,
+  pkg get unsent : bool,
   // The header lines of the trailers, as `name: value\r\n`.
-  trailers : Vec<u8>,
+  pkg get trailers : Vec<u8>,
   // A frame of the response that arrived while securl still sent the body.
   has_pending : bool,
   pending : Frame,
   // libcurl's lines of `-v` about the connection that the caller shows next, such as
   // `received GOAWAY, error=0, last_stream=1`.
-  notes : Vec<Vec<u8>>,
+  pkg notes : Vec<Vec<u8>>,
   // The last header block had more CONTINUATION frames than nghttp2 takes.
   too_many_continuations : bool,
   // The bytes of the request body that went, when the response came before all of them.
-  body_sent : i64,
+  pkg get body_sent : i64,
   // The SETTINGS of the server that curl's trace names, as nghttp2 keeps them: no limit of
   // streams and push allowed until the server says otherwise.
   peer_max_streams : i64,
@@ -1554,15 +1554,15 @@ const EV_FAIL : i32 = 5;
 
 // What a transfer tells the task.
 // Open a stream for `open`.
-const CMD_OPEN : i32 = 0;
+pkg const CMD_OPEN : i32 = 0;
 // The transfer took `n` bytes of DATA of its stream: the server may send as many more.
-const CMD_CONSUMED : i32 = 1;
+pkg const CMD_CONSUMED : i32 = 1;
 // Reset the stream with the error `n`, or, with -1, give back a stream that never opened.
-const CMD_RESET : i32 = 2;
+pkg const CMD_RESET : i32 = 2;
 // A connection waits for the task in the pool (`Pool::adopt`).
-const CMD_ADOPT : i32 = 3;
+pkg const CMD_ADOPT : i32 = 3;
 // The run ended: close the connections and end.
-const CMD_STOP : i32 = 4;
+pub const CMD_STOP : i32 = 4;
 
 // RST_STREAM with CANCEL, when a transfer stops its stream.
 const ERR_CANCEL : i64 = 8i64;
@@ -1630,18 +1630,18 @@ struct StreamBox {
 const BOX_BYTES : i32 = 4096;
 
 /// A command of a transfer to the task.
-struct MuxCmd {
-  kind : i32,
+pub struct MuxCmd {
+  pkg get kind : i32,
   // The connection, by its number.
-  conn : i32,
+  pkg get conn : i32,
   // The stream, by the number that the pool gave it before it had a stream number.
-  ticket : i64,
-  n : i64,
+  pkg get ticket : i64,
+  pkg get n : i64,
   open : Option<MuxOpen>,
 }
 
 /// A request that opens a stream: its fields, its body, and where its events go.
-struct MuxOpen {
+pub struct MuxOpen {
   // The header block of the request, which the transfer encodes (HPACK with the static table
   // only, so any encoder gives the same bytes). It goes back to the transfer with EV_OPENED,
   // which frees it: a free of memory that another thread took waits on its arena of malloc.
@@ -1744,7 +1744,7 @@ bytes : &mut Vec<u8>) -> void {
 }
 
 /// The stream of a transfer on a shared connection.
-struct SharedStream {
+pub struct SharedStream {
   hub : Sender<MuxCmd>,
   conn : i32,
   ticket : i64,
@@ -2061,10 +2061,10 @@ struct MuxWait {
 
 /// A connection whose streams belong to the transfers of a run, as the task of securl::mux
 /// keeps it.
-struct MuxConn {
+pub struct MuxConn {
   // curl's number of the connection.
-  id : i32,
-  conn : Conn,
+  pkg get id : i32,
+  pkg get conn : Conn,
   // The state of the connection: HPACK, the settings and windows of the server, the next
   // stream number.
   h : H2,
@@ -2077,21 +2077,21 @@ struct MuxConn {
   last_stream : i32,
   failed : bool,
   // The number of streams at once that the pool last heard of.
-  told_limit : i64,
+  pkg told_limit : i64,
   // The requests that go again on a new connection, which hear so once the pool knows that
   // this one takes no new stream (`flush_refusals`): else they could find it again.
   refusals : Vec<MuxOpen>,
   // The bells to ring at the end of the turn.
   rings : Vec<Sender<i32>>,
   // What the pool knows of the connection.
-  count : Arc<SharedCount>,
+  pkg get count : Arc<SharedCount>,
 }
 
 /// What the pool and the task share of a shared connection, with no lock: the streams that the
 /// pool gave out and that did not end yet, how many may be at once, and whether the connection
 /// takes no new stream. A transfer of `--parallel` takes a stream with no lock of the pool,
 /// which each transfer would wait for, and a wait for a lock of Vx wakes all that wait.
-struct SharedCount {
+pub struct SharedCount {
   streams : AtomicI64,
   limit : AtomicI64,
   gone : AtomicBool,

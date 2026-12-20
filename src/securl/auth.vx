@@ -37,7 +37,7 @@ import securl::sigv4;
 import securl::url;
 
 /// The scheme, the host and the port of a URL, in lower case.
-struct Origin {
+pub struct Origin {
   scheme : Vec<u8>,
   host : Vec<u8>,
   port : i32,
@@ -87,7 +87,7 @@ fn origin_text(u : &Url) -> Vec<u8> {
 /// `Authorization` and `Cookie` headers of `-H` go to the origin of the first URL, or with
 /// `--location-trusted` to each server that a redirect leads to (libcurl's
 /// `Curl_auth_allowed_to_host`). Those of a proxy go only to that proxy.
-struct Scope {
+pub struct Scope {
   origin : Origin,
   any_origin : bool,
 
@@ -140,7 +140,7 @@ fn same_scope(a : &Scope, b : &Scope) -> bool {
 }
 
 /// A user name and a password, and the place that they may go to.
-struct Credential {
+pub struct Credential {
   // False when there are none.
   present : bool,
   scope : Scope,
@@ -329,24 +329,24 @@ fn basic_value(c : &Credential) -> Vec<u8> {
 
 /// The value of an Authorization or a Proxy-Authorization header, and the origin that it was
 /// made for. Only this file makes one, after it checked that the credentials may go there.
-struct AuthHeader {
-  present : bool,
+pub struct AuthHeader {
+  pub get present : bool,
   origin : Origin,
-  value : Vec<u8>,
+  pub get value : Vec<u8>,
   // The lines that go right after the header, each with its CRLF: the date and the content
   // hash of AWS Signature Version 4.
-  extra : Vec<u8>,
+  pub get extra : Vec<u8>,
   // The method that libcurl's `output_auth_headers` picked, such as `Basic`, and the user, for
   // the line of `-v`. Digest has one before it has a nonce, and so no header yet.
-  method : Vec<u8>,
+  pub get method : Vec<u8>,
   user : Vec<u8>,
   // The lines of `-v` that libcurl writes while it makes the header, before `auth_note`.
-  notes : Vec<Vec<u8>>,
+  pub get notes : Vec<Vec<u8>>,
   // The header could not be made. As in libcurl, the request fails with this error after the
   // connect.
-  failed : bool,
-  fail_code : i32,
-  fail_message : Vec<u8>,
+  pub get failed : bool,
+  pub get fail_code : i32,
+  pub get fail_message : Vec<u8>,
 
   invariant true,
 }
@@ -431,29 +431,29 @@ pub fn socks5_login_message(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Fa
 
 // Authentication methods, as bits. The values are libcurl's CURLAUTH_ values.
 const AUTH_NONE : i32 = 0;
-const AUTH_BASIC : i32 = 1;
-const AUTH_DIGEST : i32 = 2;
-const AUTH_BEARER : i32 = 64;
+pkg const AUTH_BASIC : i32 = 1;
+pkg const AUTH_DIGEST : i32 = 2;
+pkg const AUTH_BEARER : i32 = 64;
 // `--aws-sigv4`, which the server never offers: only the user picks it.
-const AUTH_AWS_SIGV4 : i32 = 128;
+pub const AUTH_AWS_SIGV4 : i32 = 128;
 // `--anyauth`: each method but the old Digest of Internet Explorer.
-const AUTH_ANY : i32 = 2147483631;
+pub const AUTH_ANY : i32 = 2147483631;
 // No method fits: send no credentials.
 const AUTH_PICKNONE : i32 = 1073741824;
 
 // What `decode_challenge` found.
-const DIGEST_OK : i32 = 0;
+pub const DIGEST_OK : i32 = 0;
 // The challenge asks for something that securl cannot do. Ignore it.
 const DIGEST_NOT_BUILT_IN : i32 = 1;
 // The challenge is wrong, or it says that the credentials were wrong.
-const DIGEST_BAD : i32 = 2;
+pub const DIGEST_BAD : i32 = 2;
 
 // libcurl's limits for one `key=value` of a challenge.
 const DIGEST_MAX_KEY_LENGTH : i32 = 256;
 const DIGEST_MAX_VALUE_LENGTH : i32 = 1024;
 
 /// The authentication of one side, the server (libcurl's `struct auth`).
-struct AuthState {
+pub struct AuthState {
   // The methods that the user allows (`--basic`, `--digest`, `--anyauth`).
   want : i32,
   // The method in use, or `AUTH_PICKNONE`.
@@ -478,8 +478,8 @@ pub fn new_auth_state(want : i32) -> AuthState {
 }
 
 /// What the last Digest challenge said (libcurl's `struct digestdata`).
-struct DigestState {
-  has_nonce : bool,
+pub struct DigestState {
+  pub get has_nonce : bool,
   nonce : Vec<u8>,
   realm : Vec<u8>,
   has_opaque : bool,
@@ -497,8 +497,8 @@ struct DigestState {
   userhash : bool,
   // The nonce count, for `qop`.
   nc : i64,
-  has_cnonce : bool,
-  cnonce : Vec<u8>,
+  pub has_cnonce : bool,
+  pub cnonce : Vec<u8>,
   // The server (`host:port`) and the credentials that the state belongs to.
   has_origin : bool,
   origin : Vec<u8>,
@@ -1129,14 +1129,14 @@ uri : &Vec<u8>, custom : bool, method : &Vec<u8>, aws : &AwsRequest) -> AuthHead
 
 /// The authentication of a transfer with the server and with an HTTP proxy, from one request
 /// to the next.
-struct AuthContext {
-  host : AuthState,
-  digest : DigestState,
-  proxy : AuthState,
-  proxy_digest : DigestState,
+pub struct AuthContext {
+  pkg host : AuthState,
+  pkg digest : DigestState,
+  pkg proxy : AuthState,
+  pkg proxy_digest : DigestState,
   // The server or the proxy refused the credentials, or offered no method that fits: stop
   // trying.
-  problem : bool,
+  pkg problem : bool,
 }
 
 /// An `AuthContext` before the first request. `want` and `proxy_want` are the methods that the

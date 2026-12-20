@@ -103,7 +103,7 @@ struct Blocks {
 }
 
 /// A decoder of `br`.
-struct Brotli {
+pub struct Brotli {
   input : Vec<u8>,
   br : BitPos,
   state : i32,

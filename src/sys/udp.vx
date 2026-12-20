@@ -35,7 +35,7 @@ const SOCK_CLOEXEC : i32 = 524288;
 const SOCKADDR_SIZE : i32 = 28;
 
 /// A connected UDP socket. It closes when it drops.
-struct UdpConn {
+pub struct UdpConn {
   fd : i32,
   // The error numbers of the type of service and the priority that `udp_connect` set, or 0.
   tos_errno : i32,
@@ -46,7 +46,7 @@ struct UdpConn {
 
 /// Why `udp_connect` failed: the step (`socket`, `bind` or `connect`) and the error number of
 /// the system.
-struct UdpError {
+pub struct UdpError {
   step : i32,
   errno : i32,
 }

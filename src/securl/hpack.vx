@@ -19,9 +19,9 @@ const HPACK_TABLE_SIZE : i32 = 4096;
 const HPACK_MAX_LIST : i32 = 1048576;
 
 /// One header field: a name in lower case and its value.
-struct HeaderField {
-  name : Vec<u8>,
-  value : Vec<u8>,
+pub struct HeaderField {
+  pub name : Vec<u8>,
+  pub value : Vec<u8>,
 }
 
 /// `fields` in one vector: the length of each name and of each value in 4 bytes, the low byte
@@ -53,12 +53,12 @@ fn push_len(out : &mut Vec<u8>, n : i32) -> void {
 
 /// A field of `pack_fields`, as the places of its name and of its value in the packed bytes,
 /// and the place of the next field: -1 when no whole field starts at the place that was given.
-struct PackedField {
-  name_at : i32,
-  name_end : i32,
-  value_at : i32,
-  value_end : i32,
-  next : i32,
+pub struct PackedField {
+  pkg get name_at : i32,
+  pkg get name_end : i32,
+  pkg get value_at : i32,
+  pkg get value_end : i32,
+  pkg get next : i32,
 }
 
 /// The field of `pack_fields` that starts at `at` of `packed`, read in place.
@@ -123,17 +123,17 @@ fn len_at(packed : &Vec<u8>, at : i32) -> i32 {
 
 /// The state of one direction of HPACK: the static table, the dynamic table and the Huffman
 /// code.
-struct Hpack {
+pub struct Hpack {
   static_names : Vec<Vec<u8>>,
   static_values : Vec<Vec<u8>>,
   // The dynamic table in the order of insertion: the entries from `dyn_start` on are live,
   // and the newest is the last.
-  dyn_names : Vec<Vec<u8>>,
+  pub get dyn_names : Vec<Vec<u8>>,
   dyn_values : Vec<Vec<u8>>,
   dyn_start : i32,
-  dyn_size : i32,
+  pub get dyn_size : i32,
   // The size limit that the last table size update set, at most `HPACK_TABLE_SIZE`.
-  max_size : i32,
+  pub max_size : i32,
   huff_symbols : Vec<i32>,
   huff_lengths : Vec<i64>,
   // For each value of the next FAST_HUFF bits, the symbol whose code starts them and the length
@@ -364,9 +364,9 @@ fn table_name(h : &Hpack, index : i64) -> Option<Vec<u8>> {
 }
 
 /// A decoded integer and the index after it, or `next` -1 on an error.
-struct Decoded {
-  value : i64,
-  next : i32,
+pub struct Decoded {
+  pkg get value : i64,
+  pkg get next : i32,
 }
 
 /// The integer with an `n`-bit prefix at `pos` (RFC 7541, 5.1).
@@ -511,10 +511,10 @@ fn huffman_long(h : &Hpack, acc : u64, nbits : i32, out : &mut Vec<u8>) -> i32 {
 }
 
 /// A decoded string and the index after it.
-struct DecodedString {
-  ok : bool,
-  bytes : Vec<u8>,
-  next : i32,
+pub struct DecodedString {
+  pkg ok : bool,
+  pkg bytes : Vec<u8>,
+  pkg next : i32,
 }
 
 pub fn bad_string() -> DecodedString {

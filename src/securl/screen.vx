@@ -14,16 +14,16 @@ import securl::progress;
 
 /// The rights to standard output and standard error, where `--stderr` sends standard error, and
 /// the meters of the transfer now.
-struct Screen {
+pub struct Screen {
   out : Stdout,
   err : Stderr,
-  err_file : Option<File>,
-  err_to_stdout : bool,
+  pkg err_file : Option<File>,
+  pkg err_to_stdout : bool,
   // The progress meter of the transfer now, or its bar with `-#`, and the meter of
   // `--parallel`.
-  progress : ProgressMeter,
-  bar : ProgressBar,
-  meter : ParallelMeter,
+  pkg progress : ProgressMeter,
+  pkg bar : ProgressBar,
+  pkg meter : ParallelMeter,
 }
 
 /// The screen of the program, with no meter yet. Only `main` has the rights to make one.
@@ -93,7 +93,7 @@ impl Screen {
 }
 
 /// The right to redraw the meters, and nothing else, which the connection of a transfer gets.
-struct MeterClock {
+pub struct MeterClock {
   screen : Arc<Mutex<Screen>>,
 }
 

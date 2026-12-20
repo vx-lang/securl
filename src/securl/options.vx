@@ -20,411 +20,411 @@ import securl::variables;
 // The kinds of request body option. `-d` and `--data-ascii` read a file after `@` and drop its
 // CR and LF bytes. `--data-raw` never reads a file. `--data-binary` and `--json` keep the
 // bytes of the file as they are. `--data-urlencode` encodes its value.
-const DATA_ASCII : i32 = 0;
-const DATA_RAW : i32 = 1;
+pub const DATA_ASCII : i32 = 0;
+pkg const DATA_RAW : i32 = 1;
 const DATA_BINARY : i32 = 2;
-const DATA_URLENCODE : i32 = 3;
-const DATA_JSON : i32 = 4;
+pkg const DATA_URLENCODE : i32 = 3;
+pkg const DATA_JSON : i32 = 4;
 
 /// One `-d`-like option: its kind and its value as the user wrote it.
-struct DataPart {
-  kind : i32,
-  text : Vec<u8>,
+pub struct DataPart {
+  pub get kind : i32,
+  pkg get text : Vec<u8>,
 }
 
 /// One `-F` or `--form-string` value. `literal` is for `--form-string`.
-struct FormArg {
-  literal : bool,
-  text : Vec<u8>,
+pub struct FormArg {
+  pub get literal : bool,
+  pub get text : Vec<u8>,
 }
 
 /// An environment variable and its value, which is not empty.
-struct EnvVar {
-  name : Vec<u8>,
-  value : Vec<u8>,
+pub struct EnvVar {
+  pub name : Vec<u8>,
+  pub value : Vec<u8>,
 }
 
 /// One URL of the command line and what goes with it, as curl's `struct getout`. A URL, an
 /// `-o` or `-O`, and a `-T` each fill the first node that has none yet, so that the first `-o`
 /// goes with the first URL in whatever order they come.
-struct UrlNode {
-  has_url : bool,
-  url : Vec<u8>,
+pub struct UrlNode {
+  pub get has_url : bool,
+  pub get url : Vec<u8>,
   // `-o NAME`, or `-O` (`remote`), came for this node.
-  has_out : bool,
-  out : Vec<u8>,
+  pub get has_out : bool,
+  pub get out : Vec<u8>,
   // The file name comes from the URL: `-O`, or `--remote-name-all` before the node.
-  remote : bool,
+  pub get remote : bool,
   // `--out-null`: the output of this node goes nowhere.
-  out_null : bool,
+  pub get out_null : bool,
   // `-T FILE` came for this node. `-T ""` uploads nothing.
-  has_upload : bool,
-  upload : Vec<u8>,
+  pub get has_upload : bool,
+  pub get upload : Vec<u8>,
   // The URL came from the file of `--url @FILE`, and has no globs.
-  noglob : bool,
+  pub get noglob : bool,
   // The number of the node on the command line, from 0, for `%{urlnum}`.
-  num : i32,
+  pub get num : i32,
 }
 
 // The values of `Config.clobber`.
-const CLOBBER_DEFAULT : i32 = 0;
-const CLOBBER_NEVER : i32 = 1;
+pub const CLOBBER_DEFAULT : i32 = 0;
+pub const CLOBBER_NEVER : i32 = 1;
 const CLOBBER_ALWAYS : i32 = 2;
 
 /// What the command line asks for.
-struct Config {
+pub struct Config {
   // The URLs, each with its output and upload.
-  nodes : Vec<UrlNode>,
+  pub get nodes : Vec<UrlNode>,
   // `--remote-name-all`: each node from here on names its file after its URL.
   remote_name_all : bool,
   // `-g`: no URL globbing.
-  globoff : bool,
-  has_method : bool,
-  method : Vec<u8>,
-  headers : Vec<Vec<u8>>,
-  data : Vec<DataPart>,
-  get_data : bool,
-  head : bool,
-  include : bool,
-  follow : bool,
-  location_trusted : bool,
-  max_redirs : i64,
-  silent : bool,
-  show_error : bool,
-  verbose : bool,
-  fail : bool,
-  fail_with_body : bool,
-  has_user : bool,
-  user : Vec<u8>,
-  has_user_agent : bool,
-  user_agent : Vec<u8>,
-  has_referer : bool,
-  referer : Vec<u8>,
-  auto_referer : bool,
-  has_cookie : bool,
-  cookie : Vec<u8>,
-  has_write_out : bool,
-  write_out : Vec<u8>,
-  has_dump_header : bool,
-  dump_header : Vec<u8>,
-  http10 : bool,
+  pub get globoff : bool,
+  pub get has_method : bool,
+  pub get method : Vec<u8>,
+  pub get headers : Vec<Vec<u8>>,
+  pub get data : Vec<DataPart>,
+  pub get get_data : bool,
+  pub get head : bool,
+  pub get include : bool,
+  pub get follow : bool,
+  pkg get location_trusted : bool,
+  pkg get max_redirs : i64,
+  pub get silent : bool,
+  pub get show_error : bool,
+  pub get verbose : bool,
+  pub get fail : bool,
+  pub get fail_with_body : bool,
+  pub get has_user : bool,
+  pub user : Vec<u8>,
+  pkg get has_user_agent : bool,
+  pkg get user_agent : Vec<u8>,
+  pub get has_referer : bool,
+  pkg get referer : Vec<u8>,
+  pub get auto_referer : bool,
+  pkg get has_cookie : bool,
+  pkg get cookie : Vec<u8>,
+  pub get has_write_out : bool,
+  pub get write_out : Vec<u8>,
+  pub get has_dump_header : bool,
+  pub get dump_header : Vec<u8>,
+  pub get http10 : bool,
   // Some node uploads a file (`-T`).
-  has_upload : bool,
-  has_range : bool,
-  range : Vec<u8>,
-  resolve : Vec<Vec<u8>>,
-  connect_to : Vec<Vec<u8>>,
+  pub get has_upload : bool,
+  pkg get has_range : bool,
+  pkg get range : Vec<u8>,
+  pkg get resolve : Vec<Vec<u8>>,
+  pkg get connect_to : Vec<Vec<u8>>,
   // `--unix-socket`: connect to this socket file, and to no proxy.
-  has_unix_socket : bool,
-  unix_socket : Vec<u8>,
-  max_time_ms : i64,
-  connect_timeout_ms : i64,
+  pkg get has_unix_socket : bool,
+  pkg get unix_socket : Vec<u8>,
+  pub get max_time_ms : i64,
+  pkg get connect_timeout_ms : i64,
   // `--trace` or `--trace-ascii`, and where the trace goes: a file, `-` for standard output or
   // `%` for standard error, which is where `-v` sends it.
-  has_trace : bool,
-  trace : Vec<u8>,
+  pub get has_trace : bool,
+  pub get trace : Vec<u8>,
   // How the trace shows, as curl's `tracetype`: 0 none, 1 the lines of `-v`, 2 the text of
   // `--trace-ascii` or 3 the hex dump of `--trace`. A global option.
-  trace_type : i32,
-  path_as_is : bool,
-  raw : bool,
-  show_help : bool,
-  show_version : bool,
-  show_manual : bool,
+  pub get trace_type : i32,
+  pub get path_as_is : bool,
+  pkg get raw : bool,
+  pub get show_help : bool,
+  pub get show_version : bool,
+  pub get show_manual : bool,
   has_proxy : bool,
-  proxy : Vec<u8>,
-  has_proxy_user : bool,
-  proxy_user : Vec<u8>,
-  noproxy : Vec<u8>,
-  has_output_dir : bool,
-  output_dir : Vec<u8>,
+  pub get proxy : Vec<u8>,
+  pub get has_proxy_user : bool,
+  pub proxy_user : Vec<u8>,
+  pkg get noproxy : Vec<u8>,
+  pub get has_output_dir : bool,
+  pub get output_dir : Vec<u8>,
   // `-k`: do not check the certificate of the server.
-  insecure : bool,
-  cacert : Vec<u8>,
-  capath : Vec<u8>,
+  pub get insecure : bool,
+  pub cacert : Vec<u8>,
+  pub capath : Vec<u8>,
   // The same for an HTTPS proxy: `--proxy-insecure`, `--proxy-cacert`, `--proxy-capath`.
-  proxy_insecure : bool,
-  proxy_cacert : Vec<u8>,
-  proxy_capath : Vec<u8>,
+  pub get proxy_insecure : bool,
+  pub get proxy_cacert : Vec<u8>,
+  pub get proxy_capath : Vec<u8>,
   // The authentication methods of `--basic`, `--digest` and `--anyauth`, as `AUTH_` bits. 0
   // means Basic, libcurl's default.
-  auth_type : i32,
+  pkg get auth_type : i32,
   // The same for the proxy: `--proxy-basic`, `--proxy-digest` and `--proxy-anyauth`.
-  proxy_auth_type : i32,
+  pkg get proxy_auth_type : i32,
   // The fields of a multipart form, in order.
-  forms : Vec<FormArg>,
+  pub get forms : Vec<FormArg>,
   // `--form-escape`: escape names and file names with backslashes.
-  form_escape : bool,
+  pub get form_escape : bool,
   // The files of `-b` values with no `=`, which the cookie engine reads.
-  cookie_files : Vec<Vec<u8>>,
+  pub get cookie_files : Vec<Vec<u8>>,
   // `-c`: where the cookie engine writes its cookies at the end.
-  has_cookie_jar : bool,
-  cookie_jar : Vec<u8>,
+  pub get has_cookie_jar : bool,
+  pub get cookie_jar : Vec<u8>,
   // `-j`: do not read session cookies from the files.
-  junk_session_cookies : bool,
+  pub get junk_session_cookies : bool,
   // `--http1.1` or `--http1.0`: no HTTP/2, which curl uses by default over TLS.
-  no_h2 : bool,
+  pkg get no_h2 : bool,
   // `--http2-prior-knowledge`: HTTP/2 over plain TCP with no upgrade.
-  h2_prior_knowledge : bool,
+  pkg get h2_prior_knowledge : bool,
   // `--tcp-nodelay`, on by default: send small packets at once (TCP_NODELAY).
-  tcp_nodelay : bool,
+  pub get tcp_nodelay : bool,
   // `--keepalive`, on by default: TCP keepalive probes on an idle connection.
-  keepalive : bool,
+  pub get keepalive : bool,
   // `--keepalive-time`: the seconds before the first probe and between probes, or 0 for the
   // 60 of libcurl.
-  keepalive_time : i64,
+  pub get keepalive_time : i64,
   // `--keepalive-cnt`: the probes with no answer before the connection is dropped, or 0 for
   // the 9 of libcurl.
-  keepalive_cnt : i64,
+  pub get keepalive_cnt : i64,
   // `--happy-eyeballs-timeout-ms`: the milliseconds before a connect tries the next address
   // while the one before it still connects, 200 as in libcurl.
-  happy_eyeballs_ms : i64,
+  pkg get happy_eyeballs_ms : i64,
   // `--ip-tos`: the type of service of the IP packets (IP_TOS, or IPV6_TCLASS for IPv6), or 0
   // to leave the one of the system.
-  ip_tos : i64,
+  pub get ip_tos : i64,
   // `--vlan-priority`: the priority of the packets of the socket (SO_PRIORITY), 0 to 7, or 0
   // to leave the one of the system.
-  vlan_priority : i64,
+  pub get vlan_priority : i64,
   // `--speed-limit` and `--speed-time`: a transfer slower than this many bytes per second for
   // this many seconds stops, as in curl. 0 and 0 when not given.
-  speed_limit : i64,
-  speed_time : i64,
+  pkg get speed_limit : i64,
+  pkg get speed_time : i64,
   // `--crlf`: each LF of a body goes as CRLF.
-  crlf : bool,
+  pub get crlf : bool,
   // `--socks5-basic`: the SOCKS5 auth methods that curl names, as CURLAUTH bits, or 0 for
   // libcurl's own. securl has no GSS-API, so its user name and password stay the only way.
-  socks5_auth : i32,
+  pkg get socks5_auth : i32,
   // `--trace-ids`: each line of `-v` starts with the ids of its transfer and its connection.
   // `--trace-time`: each line starts with the local time. `trace_parts`: the parts of curl's
   // trace of `--trace-config`, `-vv` and on, as TRC_ bits. Global options.
-  trace_ids : bool,
-  trace_time : bool,
-  trace_parts : i64,
+  pub get trace_ids : bool,
+  pub get trace_time : bool,
+  pub get trace_parts : i64,
   // `--ciphers`, `--tls13-ciphers`, `--curves` and `--sigalgs`: the lists that OpenSSL gets,
   // or empty.
-  ciphers : Vec<u8>,
-  tls13_ciphers : Vec<u8>,
-  curves : Vec<u8>,
-  sigalgs : Vec<u8>,
+  pub get ciphers : Vec<u8>,
+  pub get tls13_ciphers : Vec<u8>,
+  pub get curves : Vec<u8>,
+  pub get sigalgs : Vec<u8>,
   // `--no-alpn` and `--no-sessionid`.
-  no_alpn : bool,
-  no_sessionid : bool,
+  pub get no_alpn : bool,
+  pub get no_sessionid : bool,
   // `--compressed`: ask for gzip and deflate, and decode them.
-  compressed : bool,
+  pkg get compressed : bool,
   // `--tr-encoding`: ask for gzip as a transfer coding, and decode the transfer codings.
-  tr_encoding : bool,
+  pkg get tr_encoding : bool,
   // `-p`: reach the server through a CONNECT tunnel of the HTTP proxy, for `http://` too.
-  proxytunnel : bool,
+  pkg get proxytunnel : bool,
   // `-x` was given, perhaps with an empty value, which turns the proxy variables off.
-  proxy_set : bool,
+  pkg get proxy_set : bool,
   // The kind of proxy when its URL has no scheme: PROXY_HTTP for `-x`, or a kind of SOCKS
   // proxy for `--socks4`, `--socks4a`, `--socks5` and `--socks5-hostname` (securl::socks).
-  proxy_kind : i32,
+  pkg get proxy_kind : i32,
   // `--noproxy` was given, perhaps with an empty value, which turns `no_proxy` off.
-  has_noproxy : bool,
+  pkg get has_noproxy : bool,
   // `--cert` (`-E`), `--cert-type`, `--key`, `--key-type` and `--pass`: the client
   // certificate for TLS. A password after the file name of `--cert` sets `pass` too.
-  cert : Vec<u8>,
-  cert_type : Vec<u8>,
-  key : Vec<u8>,
-  key_type : Vec<u8>,
-  has_pass : bool,
-  pass : Vec<u8>,
+  pub get cert : Vec<u8>,
+  pub get cert_type : Vec<u8>,
+  pub get key : Vec<u8>,
+  pub get key_type : Vec<u8>,
+  pub get has_pass : bool,
+  pub get pass : Vec<u8>,
   // `--hsts`: the file of the HSTS cache, which may be empty for none. The cache is on without it.
-  has_hsts : bool,
+  pkg get has_hsts : bool,
   // `--suppress-connect-headers`: `-i` and `-D` leave out the reply of a CONNECT proxy.
-  suppress_connect_headers : bool,
+  pkg get suppress_connect_headers : bool,
   // `--remove-on-error`: remove the output file of a transfer that fails.
-  remove_on_error : bool,
+  pub get remove_on_error : bool,
   // The width of the terminal for warnings, from `COLUMNS`, which the tool reads, or 79.
-  columns : i32,
+  pub columns : i32,
   // `--limit-rate`: bytes per second for each direction of a transfer, or 0.
-  limit_rate : i64,
+  pub get limit_rate : i64,
   // `--max-filesize`: the most bytes of a body, before and after decoding, or 0.
-  max_filesize : i64,
+  pub get max_filesize : i64,
   // `--retry` and its options: how many times to try a transfer again after a transient
   // error, the wait between tries (0 for curl's 1 second that doubles), the most time for all
   // tries (0 for no limit), and whether a refused connection or any error counts too.
-  retry : i64,
-  retry_delay_ms : i64,
-  retry_max_time_ms : i64,
-  retry_connrefused : bool,
-  retry_all_errors : bool,
+  pub get retry : i64,
+  pub get retry_delay_ms : i64,
+  pub get retry_max_time_ms : i64,
+  pub get retry_connrefused : bool,
+  pub get retry_all_errors : bool,
   // `-C`: go on from byte `resume_from` of the output, or (`-C -`) from the size of the output
   // file.
-  use_resume : bool,
-  resume_from : i64,
-  resume_current : bool,
+  pub get use_resume : bool,
+  pub get resume_from : i64,
+  pub get resume_current : bool,
   // `-J`: with `-O`, the file name comes from the Content-Disposition of the response.
-  remote_header_name : bool,
-  hsts : Vec<u8>,
+  pub get remote_header_name : bool,
+  pub get hsts : Vec<u8>,
   // The proxy variables of the environment that are set, such as `https_proxy`. The tool
   // reads them. This package gets their values, and not the right to read the environment.
-  proxy_env : Vec<EnvVar>,
+  pub proxy_env : Vec<EnvVar>,
   // `-z`: the condition (a `TIMECOND_` value) and its time in seconds since 1970. When the
   // value is no date, curl takes the time of the file of that name, which the tool reads:
   // `time_cond_file` is that name.
-  timecond : i32,
-  condtime : i64,
-  has_time_cond_file : bool,
-  time_cond_file : Vec<u8>,
+  pub timecond : i32,
+  pub condtime : i64,
+  pub has_time_cond_file : bool,
+  pub get time_cond_file : Vec<u8>,
   // `--etag-save` and `--etag-compare`, which work on a single URL only.
-  has_etag_save : bool,
-  etag_save : Vec<u8>,
-  has_etag_compare : bool,
-  etag_compare : Vec<u8>,
+  pub get has_etag_save : bool,
+  pub get etag_save : Vec<u8>,
+  pub get has_etag_compare : bool,
+  pub get etag_compare : Vec<u8>,
   // How many URLs the group has, for that check.
   num_urls : i32,
   // `-n`, `--netrc-optional` and `--netrc-file`, and the `.netrc` that the tool reads for them.
-  use_netrc : bool,
-  netrc_optional : bool,
-  has_netrc_file : bool,
-  netrc_file : Vec<u8>,
-  netrc : Netrc,
+  pub get use_netrc : bool,
+  pub get netrc_optional : bool,
+  pub get has_netrc_file : bool,
+  pub get netrc_file : Vec<u8>,
+  pub netrc : Netrc,
   // `--follow`: as `-L`, and a redirect that turns a request into a GET drops `-X`.
-  follow_obeycode : bool,
+  pkg get follow_obeycode : bool,
   // `--post301`, `--post302` and `--post303`: a POST stays a POST after that redirect.
-  post301 : bool,
-  post302 : bool,
-  post303 : bool,
+  pkg get post301 : bool,
+  pkg get post302 : bool,
+  pkg get post303 : bool,
   // `--request-target`: the target of the request line instead of the path of the URL.
-  has_request_target : bool,
-  request_target : Vec<u8>,
+  pkg get has_request_target : bool,
+  pkg get request_target : Vec<u8>,
   // `--url-query`: the parts of the query that goes after the URL, as `--data-urlencode`
   // parts, or `+TEXT` as it is.
-  queries : Vec<DataPart>,
+  pub get queries : Vec<DataPart>,
   // `--fail-early`: the first transfer that fails ends the run. A global option.
-  fail_early : bool,
+  pub get fail_early : bool,
   // `--rate`: the least time in milliseconds between the starts of two transfers, or 0. A
   // global option.
-  rate_ms : i64,
+  pub get rate_ms : i64,
   // `--disallow-username-in-url`: a URL with a user name is an error.
-  disallow_username : bool,
+  pkg get disallow_username : bool,
   // `--oauth2-bearer`: the token that goes as `Authorization: Bearer`.
-  has_bearer : bool,
-  bearer : Vec<u8>,
+  pub get has_bearer : bool,
+  pkg get bearer : Vec<u8>,
   // `--aws-sigv4`: sign the requests with AWS Signature Version 4, with this
   // `provider1[:provider2[:region[:service]]]`, which may be empty.
-  has_aws_sigv4 : bool,
-  aws_sigv4 : Vec<u8>,
+  pkg get has_aws_sigv4 : bool,
+  pkg get aws_sigv4 : Vec<u8>,
   // `--proxy-header`: the headers for the proxy, in a CONNECT and in a request through it.
-  proxy_headers : Vec<Vec<u8>>,
+  pkg get proxy_headers : Vec<Vec<u8>>,
   // `--proxy1.0`: the CONNECT of the HTTP proxy goes as HTTP/1.0.
-  proxy10 : bool,
+  pkg get proxy10 : bool,
   // `--http0.9`: a response with no status line is an HTTP/0.9 body.
-  http09 : bool,
+  pkg get http09 : bool,
   // `-4` or `-6`: connect only to addresses of IPv4 or of IPv6, or 0 for both.
-  ip_version : i32,
+  pkg get ip_version : i32,
   // `--skip-existing`: no transfer for an output file that is there.
-  skip_existing : bool,
+  pub get skip_existing : bool,
   // `--clobber` and `--no-clobber`, as curl's `file_clobber_mode`: CLOBBER_DEFAULT writes over
   // an output file but not one that `-J` names, CLOBBER_ALWAYS writes over both, and
   // CLOBBER_NEVER writes over none and takes the next free numbered name.
-  clobber : i32,
+  pub get clobber : i32,
   // `--expect100-timeout`: how long a request with `Expect: 100-continue` waits, in ms.
-  expect100_ms : i64,
+  pkg get expect100_ms : i64,
   // `--ignore-content-length`: the body goes to the end of the connection.
-  ignore_content_length : bool,
+  pkg get ignore_content_length : bool,
   // `--proto-default`: the scheme of a URL that has none, instead of the one curl guesses.
   // `--proto` and `--proto-redir`: the protocols that the URLs may use, and those that a
   // redirect may go to, as bits of PROTO_HTTP and PROTO_HTTPS. Both are all when not given.
-  has_proto : bool,
-  protocols : i32,
-  has_proto_redir : bool,
-  redir_protocols : i32,
-  has_proto_default : bool,
-  proto_default : Vec<u8>,
+  pkg get has_proto : bool,
+  pkg get protocols : i32,
+  pkg get has_proto_redir : bool,
+  pkg get redir_protocols : i32,
+  pub get has_proto_default : bool,
+  pub get proto_default : Vec<u8>,
   // The HTTP version that `--http1.0`, `--http1.1`, `--http2`, `--http2-prior-knowledge`,
   // `--http3` or `--http3-only` asked for last, as curl's CURL_HTTP_VERSION value, or 0: 30 and
   // 31 for HTTP/3 and HTTP/3 only.
-  http_version : i32,
+  pkg get http_version : i32,
   // `--expect100-timeout` was given. For `--libcurl`.
-  expect100_given : bool,
+  pkg get expect100_given : bool,
   // `--no-progress-meter` and `-#`, global options.
-  no_progress_meter : bool,
-  progress_bar : bool,
+  pub get no_progress_meter : bool,
+  pub get progress_bar : bool,
   // `--styled-output`, a global option: with `-i` to a terminal, the names of the headers are
   // bold. `vte_links`, from the environment: a Location then is a link, as curl's
   // `write_linked_location` allows.
-  styled_output : bool,
-  vte_links : bool,
+  pub get styled_output : bool,
+  pub vte_links : bool,
   // The last group of the command line: no later transfer uses its connections.
-  last_group : bool,
+  pub last_group : bool,
   // The tasks run on the shared runtime: a wait for input parks its task, where a poll would
   // hold the worker thread.
-  parks_waits : bool,
+  pub parks_waits : bool,
   // `--parallel`: the transfers run at the same time, at most `parallel_max` of them, and with
   // `parallel_host` at most that many to one host. `parallel_immediate`: each opens its
   // connection at once, rather than wait for one that another opens and that it may share.
-  parallel : bool,
-  parallel_max : i32,
-  parallel_host : i32,
-  parallel_immediate : bool,
+  pub get parallel : bool,
+  pub get parallel_max : i32,
+  pub get parallel_host : i32,
+  pkg get parallel_immediate : bool,
   // `--libcurl FILE`: write the C source of the transfers to FILE. A global option.
-  has_libcurl : bool,
-  libcurl : Vec<u8>,
+  pub get has_libcurl : bool,
+  pub get libcurl : Vec<u8>,
   // `--tlsv1.0` to `--tlsv1.3` and `--tls-max`, as curl keeps them: 0 for the default, then 1
   // to 4 for TLS 1.0 to 1.3.
-  tls_min : i32,
-  tls_max : i32,
+  pub get tls_min : i32,
+  pub get tls_max : i32,
   // `--proxy-tlsv1`: an HTTPS proxy may use TLS 1.0 and up.
-  proxy_tlsv1 : bool,
+  pub get proxy_tlsv1 : bool,
   // `--preproxy`: the SOCKS proxy that connects to the proxy of `-x`.
-  has_preproxy : bool,
-  preproxy : Vec<u8>,
+  pkg get has_preproxy : bool,
+  pkg get preproxy : Vec<u8>,
   // `--interface`: the interface, host or address that the local end binds to.
-  has_bind_interface : bool,
-  bind_interface : Vec<u8>,
+  pub get has_bind_interface : bool,
+  pub get bind_interface : Vec<u8>,
   // `--local-port`: the first local port, or 0 for any, and how many ports from it.
-  local_port : i32,
-  local_port_range : i32,
+  pub get local_port : i32,
+  pub get local_port_range : i32,
   // `--haproxy-protocol`, and `--haproxy-clientip`, the address that its line names.
-  haproxy_protocol : bool,
-  has_haproxy_clientip : bool,
-  haproxy_clientip : Vec<u8>,
+  pub get haproxy_protocol : bool,
+  pub get has_haproxy_clientip : bool,
+  pub get haproxy_clientip : Vec<u8>,
   // `--proxy-service-name` and `--service-name`, for GSS-API, which securl does not have. curl
   // without GSS-API takes them too, and does nothing with them.
-  has_proxy_service_name : bool,
-  proxy_service_name : Vec<u8>,
-  has_service_name : bool,
-  service_name : Vec<u8>,
+  pkg get has_proxy_service_name : bool,
+  pkg get proxy_service_name : Vec<u8>,
+  pkg get has_service_name : bool,
+  pkg get service_name : Vec<u8>,
   // `-R`: the output file gets the time of the Last-Modified of the response.
-  remote_time : bool,
+  pub get remote_time : bool,
   // `--create-dirs`: make the folders of the output file, of `-D` and of `--etag-save`.
-  create_dirs : bool,
+  pub get create_dirs : bool,
   // `--crlfile` and `--proxy-crlfile`: the revocation lists to check the certificates against,
   // when given, even empty: curl checks that the file exists.
-  has_crlfile : bool,
-  crlfile : Vec<u8>,
-  has_proxy_crlfile : bool,
+  pub get has_crlfile : bool,
+  pub get crlfile : Vec<u8>,
+  pub get has_proxy_crlfile : bool,
   proxy_crlfile : Vec<u8>,
   // `--pinnedpubkey` and `--proxy-pinnedpubkey`: the public key that the peer must have, as a
   // file or as `sha256//` hashes, or empty.
-  pinnedpubkey : Vec<u8>,
-  proxy_pinnedpubkey : Vec<u8>,
+  pub get pinnedpubkey : Vec<u8>,
+  pub get proxy_pinnedpubkey : Vec<u8>,
   // `--cert-status`: check the OCSP response that the server staples.
-  cert_status : bool,
+  pub get cert_status : bool,
   // `--doh-url`: look the names up with DNS over HTTPS at this URL, or empty for the resolver
   // of the system. `--doh-insecure` and `--doh-cert-status`: the TLS checks of that lookup.
-  doh_url : Vec<u8>,
-  doh_insecure : bool,
-  doh_cert_status : bool,
+  pub get doh_url : Vec<u8>,
+  pub get doh_insecure : bool,
+  pub get doh_cert_status : bool,
   // `--alt-svc`: the file of the alt-svc cache, which may be empty for a cache in memory only.
   // Without it, Alt-Svc headers count for nothing.
-  has_alt_svc : bool,
-  alt_svc : Vec<u8>,
+  pub get has_alt_svc : bool,
+  pub get alt_svc : Vec<u8>,
   // `--proxy-cert`, `--proxy-cert-type`, `--proxy-key`, `--proxy-key-type` and `--proxy-pass`:
   // the client certificate for an HTTPS proxy. `--proxy-key` and `--proxy-pass` may be empty.
-  proxy_cert : Vec<u8>,
-  proxy_cert_type : Vec<u8>,
-  has_proxy_key : bool,
-  proxy_key : Vec<u8>,
-  proxy_key_type : Vec<u8>,
-  has_proxy_pass : bool,
-  proxy_pass : Vec<u8>,
+  pub get proxy_cert : Vec<u8>,
+  pub get proxy_cert_type : Vec<u8>,
+  pub get has_proxy_key : bool,
+  pub get proxy_key : Vec<u8>,
+  pub get proxy_key_type : Vec<u8>,
+  pub get has_proxy_pass : bool,
+  pub get proxy_pass : Vec<u8>,
   // `--proxy-ciphers` and `--proxy-tls13-ciphers`, or empty.
-  proxy_ciphers : Vec<u8>,
-  proxy_tls13_ciphers : Vec<u8>,
+  pub get proxy_ciphers : Vec<u8>,
+  pub get proxy_tls13_ciphers : Vec<u8>,
 }
 
 /// The file of `--proxy-crlfile`, or as curl's tool does, of `--crlfile` when there is none.
@@ -437,10 +437,10 @@ pub fn proxy_crl_file(cfg : &Config) -> Vec<u8> {
 
 /// The conditions of `-z`: none, `If-Modified-Since` (the default), `If-Unmodified-Since` (a
 /// value that starts with `-`) and `Last-Modified` (with `=`).
-const TIMECOND_NONE : i32 = 0;
-const TIMECOND_IFMODSINCE : i32 = 1;
-const TIMECOND_IFUNMODSINCE : i32 = 2;
-const TIMECOND_LASTMOD : i32 = 3;
+pub const TIMECOND_NONE : i32 = 0;
+pkg const TIMECOND_IFMODSINCE : i32 = 1;
+pkg const TIMECOND_IFUNMODSINCE : i32 = 2;
+pkg const TIMECOND_LASTMOD : i32 = 3;
 
 /// A `Config` with curl's defaults.
 pub fn default_config() -> Config {
@@ -1739,10 +1739,10 @@ fn size_arg(value : &Vec<u8>, shown : &Vec<u8>) -> Result<i64, Failure> {
 }
 
 /// The value of `--cert`, split into the file name and the password after it.
-struct CertParameter {
-  name : Vec<u8>,
-  has_password : bool,
-  password : Vec<u8>,
+pub struct CertParameter {
+  pub get name : Vec<u8>,
+  pub get has_password : bool,
+  pub get password : Vec<u8>,
 }
 
 /// Split the value of `--cert` as curl's `parse_cert_parameter` does: the first `:` that no
@@ -2930,39 +2930,39 @@ struct Globals {
 }
 
 /// What an option asks of the caller besides the change to the configuration.
-struct Step {
+pub struct Step {
   // The option took the next word as its value.
   used_next : bool,
   // `--next`: the options that come after it make a new group.
   next_group : bool,
   // `-K FILE`: the caller reads FILE and gives its lines to `config_line`.
-  has_config : bool,
-  config_file : Vec<u8>,
+  pub get has_config : bool,
+  pub get config_file : Vec<u8>,
   // `--stderr FILE`: the caller sends standard error to FILE from here on.
-  has_stderr : bool,
-  stderr_file : Vec<u8>,
+  pub get has_stderr : bool,
+  pub get stderr_file : Vec<u8>,
   // `--url @FILE`, `-H @FILE` and `--proxy-header @FILE`: the caller reads the lines of FILE,
   // or of standard input for `-`, and gives each to `add_file_line` with `line_kind`. For
   // `-w @FILE`, it gives the whole text to `add_file_text`.
-  has_line_file : bool,
-  line_file : Vec<u8>,
-  line_kind : i32,
+  pub get has_line_file : bool,
+  pub get line_file : Vec<u8>,
+  pub get line_kind : i32,
   // `--variable ARG`: the caller reads what ARG names, and gives the variable to
   // `add_variable`.
-  has_variable : bool,
-  variable : Vec<u8>,
+  pub get has_variable : bool,
+  pub get variable : Vec<u8>,
   // `--cacert`, `--proxy-cacert`, `--netrc-file`, `--crlfile` and `--proxy-crlfile`: the
   // caller checks that the file `check_file` exists, as curl's `existingfile`, with the name
   // of the option for its message.
-  has_file_check : bool,
-  check_file : Vec<u8>,
-  check_name : Vec<u8>,
+  pub get has_file_check : bool,
+  pub get check_file : Vec<u8>,
+  pub get check_name : Vec<u8>,
   // `-h` or `-V`: curl stops reading the command line and shows the help or the version.
   stop : bool,
 }
 
 /// Reads a command line, and the config files of `-K`, into the groups of `--next`.
-struct ArgParser {
+pub struct ArgParser {
   groups : Vec<Config>,
   current : Config,
   globals : Globals,
@@ -3017,30 +3017,30 @@ pub fn new_arg_parser() -> ArgParser {
 }
 
 /// Where the reading of the command line stopped.
-struct WordsStop {
+pub struct WordsStop {
   // The index of the next word to read.
-  at : i32,
+  pub get at : i32,
   // A `-K` option: the file to read before the next word, and the option as it was written.
-  has_config : bool,
-  config_file : Vec<u8>,
-  config_option : Vec<u8>,
+  pub get has_config : bool,
+  pub get config_file : Vec<u8>,
+  pub get config_option : Vec<u8>,
   // A `--stderr` option: where standard error goes from the next word on.
-  has_stderr : bool,
-  stderr_file : Vec<u8>,
+  pub get has_stderr : bool,
+  pub get stderr_file : Vec<u8>,
   // A `--url @FILE`, `-H @FILE` or `--proxy-header @FILE` option: the file of lines to read
   // before the next word, and what they are.
-  has_line_file : bool,
-  line_file : Vec<u8>,
-  line_kind : i32,
+  pub get has_line_file : bool,
+  pub get line_file : Vec<u8>,
+  pub get line_kind : i32,
   // A `--variable` option: its argument, for the caller to read.
-  has_variable : bool,
-  variable : Vec<u8>,
+  pub get has_variable : bool,
+  pub get variable : Vec<u8>,
   // An option whose file must exist: the file, and the name of the option for curl's message.
-  has_file_check : bool,
-  check_file : Vec<u8>,
-  check_name : Vec<u8>,
+  pub get has_file_check : bool,
+  pub get check_file : Vec<u8>,
+  pub get check_name : Vec<u8>,
   // The words ended, or `-h` or `-V` stopped the reading.
-  finished : bool,
+  pub get finished : bool,
 }
 
 fn no_step() -> Step {
@@ -3740,10 +3740,10 @@ fn words_stop(at : i32, finished : bool) -> WordsStop {
 
 /// A failure while reading a config file of `-K`: the lines that curl prints, the reason that
 /// the option that read the file gives in turn, and the exit code.
-struct ConfigError {
-  text : Vec<u8>,
-  reason : Vec<u8>,
-  code : i32,
+pub struct ConfigError {
+  pub text : Vec<u8>,
+  pub reason : Vec<u8>,
+  pub code : i32,
 }
 
 /// The error of the option `option` on line `lineno` of `file`, as curl prints it.
@@ -3774,12 +3774,12 @@ fn reason_of(f : &Failure) -> Vec<u8> {
 
 /// One option of a config file: its name as written (`url`, `--url` or `-o`), and its value,
 /// which may be missing. `warning` is a warning of curl about the line, or empty.
-struct ConfigLine {
-  lineno : i32,
-  option : Vec<u8>,
-  has_param : bool,
-  param : Vec<u8>,
-  warning : Vec<u8>,
+pub struct ConfigLine {
+  pub get lineno : i32,
+  pub get option : Vec<u8>,
+  pub get has_param : bool,
+  pub get param : Vec<u8>,
+  pub get warning : Vec<u8>,
 }
 
 fn is_space(b : u8) -> bool {

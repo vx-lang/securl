@@ -17,9 +17,9 @@ import securl::bytes;
 import securl::prefix;
 
 // How a decoder unwraps its data.
-const WRAP_GZIP : i32 = 1;
-const WRAP_ZLIB : i32 = 2;
-const WRAP_RAW : i32 = 3;
+pub const WRAP_GZIP : i32 = 1;
+pub const WRAP_ZLIB : i32 = 2;
+pub const WRAP_RAW : i32 = 3;
 
 // The states of the DEFLATE data.
 const ST_BLOCK : i32 = 0;
@@ -53,7 +53,7 @@ struct Huffman {
 }
 
 /// A decoder of one content coding.
-struct Inflate {
+pub struct Inflate {
   wrap : i32,
   // The input that the decoder has not used yet, from byte `pos` and bit `bit` of that byte.
   input : Vec<u8>,
@@ -83,8 +83,8 @@ struct Inflate {
   trailer_left : i32,
   // Some input came, so the end of the body must also be the end of the data.
   started : bool,
-  error : Vec<u8>,
-  error_code : i32,
+  pub get error : Vec<u8>,
+  pkg get error_code : i32,
 }
 
 fn empty_huffman() -> Huffman {

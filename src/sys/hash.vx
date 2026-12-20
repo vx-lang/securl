@@ -17,9 +17,9 @@ extern "C" {
 }
 
 // The hash functions that `hash_bytes` knows.
-const HASH_MD5 : i32 = 1;
-const HASH_SHA256 : i32 = 2;
-const HASH_SHA512_256 : i32 = 3;
+pub const HASH_MD5 : i32 = 1;
+pub const HASH_SHA256 : i32 = 2;
+pub const HASH_SHA512_256 : i32 = 3;
 
 // The longest hash that `hash_bytes` gives, in bytes.
 const MAX_HASH_SIZE : i32 = 64;

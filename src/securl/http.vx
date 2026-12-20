@@ -20,10 +20,10 @@ pub fn securl_version() -> Vec<u8> {
 }
 
 // The kinds of request: no body, a POST body, an upload with PUT, or HEAD.
-const REQ_GET : i32 = 0;
-const REQ_POST : i32 = 1;
-const REQ_PUT : i32 = 2;
-const REQ_HEAD : i32 = 3;
+pub const REQ_GET : i32 = 0;
+pub const REQ_POST : i32 = 1;
+pub const REQ_PUT : i32 = 2;
+pub const REQ_HEAD : i32 = 3;
 
 // The body of a request is larger than this, so curl asks the server first with
 // `Expect: 100-continue`.
@@ -32,15 +32,15 @@ const EXPECT_100_THRESHOLD : i64 = 1048576i64;
 /// One `-H` header split into its name and value. `empty` is true for the `name;` form, which
 /// sends a header with no value. `remove` is true for the `name:` form, which only stops curl
 /// from sending its own header of that name.
-struct CustomHeader {
-  name : Vec<u8>,
-  value : Vec<u8>,
+pub struct CustomHeader {
+  pub get name : Vec<u8>,
+  pub get value : Vec<u8>,
   empty : bool,
-  remove : bool,
+  pub get remove : bool,
   // The header as the user wrote it.
   line : Vec<u8>,
   // The line has neither a `:` nor the `;` form, so curl ignores it.
-  ignored : bool,
+  pub get ignored : bool,
 }
 
 /// Split a `-H` header as libcurl's `Curl_dynhds_add_slist` does.
@@ -131,72 +131,72 @@ fn has_at_nocase(a : &Vec<u8>, prefix : &Vec<u8>) -> bool {
 }
 
 /// What a request needs besides the URL.
-struct RequestInfo {
-  method : Vec<u8>,
-  kind : i32,
-  body_length : i64,
-  http10 : bool,
+pub struct RequestInfo {
+  pkg method : Vec<u8>,
+  pkg kind : i32,
+  pkg body_length : i64,
+  pkg http10 : bool,
   // The `-H` headers, with the ones that `--json` adds.
-  headers : Vec<Vec<u8>>,
+  pkg headers : Vec<Vec<u8>>,
   // The Authorization header (Basic, Digest, Bearer or AWS Signature Version 4), which
   // `auth.vx` makes for one origin. It goes only to that origin.
-  auth : AuthHeader,
+  pkg auth : AuthHeader,
   // Where the cookies of `-b` and the `Authorization` and `Cookie` headers of `-H` may go.
-  scope : Scope,
+  pkg scope : Scope,
   // A custom Host header may go to this host: it is the first host.
-  first_host : bool,
-  has_user_agent : bool,
-  user_agent : Vec<u8>,
-  has_referer : bool,
-  referer : Vec<u8>,
-  has_range : bool,
-  range : Vec<u8>,
+  pkg first_host : bool,
+  pkg has_user_agent : bool,
+  pkg user_agent : Vec<u8>,
+  pkg has_referer : bool,
+  pkg referer : Vec<u8>,
+  pkg has_range : bool,
+  pkg range : Vec<u8>,
   // The cookies of the cookie engine that match the request, or empty.
-  cookie : Vec<u8>,
+  pkg cookie : Vec<u8>,
   // The cookies of `-b NAME=VALUE`.
-  has_cookie_option : bool,
-  cookie_option : Vec<u8>,
+  pkg has_cookie_option : bool,
+  pkg cookie_option : Vec<u8>,
   // The request goes to the HTTP proxy `proxy`, so the request line holds the whole URL.
-  via_proxy : bool,
-  proxy : Url,
+  pkg via_proxy : bool,
+  pkg proxy : Url,
   // The Proxy-Authorization header (Basic or Digest) that `auth.vx` made for that proxy.
-  proxy_auth : AuthHeader,
+  pkg proxy_auth : AuthHeader,
   // The body goes in chunks, with no Content-Length.
-  chunked : bool,
+  pkg chunked : bool,
   // curl adds `Transfer-Encoding: chunked` itself, because the length of the body is unknown.
-  add_chunked_header : bool,
+  pkg add_chunked_header : bool,
   // The request is the probe of an authentication with an empty body: it says
   // `Content-Length: 0`, and a custom Content-Length does not go.
-  probe : bool,
+  pkg probe : bool,
   // The boundary of a multipart form (`-F`), or empty.
-  form_boundary : Vec<u8>,
+  pkg form_boundary : Vec<u8>,
   // The request goes over HTTP/2: no `Expect: 100-continue` and no chunks.
-  h2 : bool,
+  pkg h2 : bool,
   // `--compressed`: ask for the encodings that securl decodes.
-  accept_encoding : bool,
+  pkg accept_encoding : bool,
   // `--tr-encoding`: ask for gzip as a transfer coding, with `TE: gzip` and `Connection: TE`.
-  tr_encoding : bool,
+  pkg tr_encoding : bool,
   // `-z`: the condition (a `TIMECOND_` value of `options.vx`) and its time.
-  timecond : i32,
-  timevalue : i64,
+  pkg timecond : i32,
+  pkg timevalue : i64,
   // `--request-target`: the target of the request line, also through a proxy.
-  has_target : bool,
-  target : Vec<u8>,
+  pkg has_target : bool,
+  pkg target : Vec<u8>,
   // `--proxy-header`: they go after the `-H` headers in a request through the proxy.
-  proxy_headers : Vec<Vec<u8>>,
+  pkg proxy_headers : Vec<Vec<u8>>,
   // After a 417, the request goes again without the `Expect: 100-continue` of curl.
-  no_expect : bool,
+  pkg no_expect : bool,
   // The body comes from standard input, so libcurl does not know its length.
-  unknown_length : bool,
+  pkg unknown_length : bool,
   // `send_request` sets it: the response came before the body, which did not go.
-  held_body : bool,
+  pkg held_body : bool,
   // `send_request` sets it: an error response came while the body went, which stopped it
   // after `body_sent` bytes.
-  stopped_body : bool,
-  body_sent : i64,
+  pkg stopped_body : bool,
+  pkg body_sent : i64,
   // The `Alt-Used` header of a request that Alt-Svc sent to another place: `host:port`, or
   // empty.
-  alt_used : Vec<u8>,
+  pkg alt_used : Vec<u8>,
 }
 
 /// The header of the condition `cond` of `-z`.
@@ -601,54 +601,54 @@ proxy_headers : &Vec<Vec<u8>>) -> Vec<u8> {
 }
 
 /// The head of a response: its status line and headers.
-struct ResponseHead {
+pub struct ResponseHead {
   // The status line and the headers as they arrived, with the empty line that ends them. When
   // a header is bad, `raw` ends before it, because curl writes no header after an error.
-  raw : Vec<u8>,
+  pkg raw : Vec<u8>,
   // 10 for HTTP/1.0, 11 for HTTP/1.1.
-  version : i32,
-  status : i32,
+  pkg version : i32,
+  pkg status : i32,
   // -1 when the response has no Content-Length.
-  content_length : i64,
+  pkg content_length : i64,
   // The response has a Transfer-Encoding header, so curl does not use its Content-Length.
-  has_transfer_encoding : bool,
-  chunked : bool,
-  has_location : bool,
-  location : Vec<u8>,
-  content_type : Vec<u8>,
+  pkg has_transfer_encoding : bool,
+  pkg chunked : bool,
+  pkg get has_location : bool,
+  pkg get location : Vec<u8>,
+  pkg get content_type : Vec<u8>,
   // The server closes the connection after the response: HTTP/1.0 without
   // `Connection: keep-alive`, or `Connection: close`.
-  close : bool,
+  pkg close : bool,
   // `Proxy-Connection: keep-alive` and `Proxy-Connection: close`, which count for a response
   // that comes through an HTTP proxy.
-  proxy_keep_alive : bool,
-  proxy_close : bool,
+  pkg get proxy_keep_alive : bool,
+  pkg get proxy_close : bool,
   // A Content-Length header held a number too large for 63 bits. libcurl then reads to the end
   // of the connection, or fails with `--max-filesize`.
-  length_overflow : bool,
+  pkg get length_overflow : bool,
   // The headers, without the status line, each without its line end. For `-w %header{}`.
-  headers : Vec<Vec<u8>>,
+  pkg headers : Vec<Vec<u8>>,
   // Not 0 when the head is bad: the exit code, with `error` as the message. `error_quiet`
   // says that libcurl gives the code with no message, so `-v` has no line for it.
-  error_code : i32,
-  error : Vec<u8>,
-  error_quiet : bool,
+  pub get pkg set error_code : i32,
+  pkg error : Vec<u8>,
+  pkg error_quiet : bool,
   // The lines of `-v` for the error, when they are not just `error`.
-  error_notes : Vec<Vec<u8>>,
+  pkg error_notes : Vec<Vec<u8>>,
   // The lines of `-v` that libcurl writes as it reads the head, each before the line of `raw` at
   // its number in `field_note_at`: nghttp2's notes about fields of an HTTP/2 head that it
   // ignored, and those about HTTP/1.0 and its keep-alive.
-  field_note_at : Vec<i32>,
-  field_notes : Vec<Vec<u8>>,
+  pkg field_note_at : Vec<i32>,
+  pkg field_notes : Vec<Vec<u8>>,
   // The request asked for transfer codings (`--tr-encoding`), so the Transfer-Encoding codings
   // other than chunked are decoded: they are in `transfer_codings`, joined with commas.
   // `transfer_count` counts them with chunked, for libcurl's limit of five.
-  tr_encoding : bool,
-  transfer_codings : Vec<u8>,
+  pkg tr_encoding : bool,
+  pkg get transfer_codings : Vec<u8>,
   transfer_count : i32,
   // An HTTP/0.9 response of `--http0.9`: no status line and no headers. All its bytes, which
   // wait in the connection, are the body, up to the end of the connection.
-  http09 : bool,
+  pkg http09 : bool,
 }
 
 /// An empty response head, before the status line is read.

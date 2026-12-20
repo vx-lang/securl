@@ -14,9 +14,9 @@ import securl::psl;
 
 // How `add_cookie` reads a line.
 // The line is the value of a `Set-Cookie` header, not a line of a cookie file.
-const COOKIE_HTTPHEADER : i32 = 1;
+pub const COOKIE_HTTPHEADER : i32 = 1;
 // The origin is secure, so the cookie may say `secure`.
-const COOKIE_SECURE : i32 = 2;
+pkg const COOKIE_SECURE : i32 = 2;
 // `-j`: do not load session cookies from files.
 const COOKIE_NOSESSION : i32 = 4;
 
@@ -60,9 +60,9 @@ struct Cookie {
 }
 
 /// The cookies of a run.
-struct CookieJar {
+pub struct CookieJar {
   // The engine is on: `-b` named a file, or `-c` a jar.
-  enabled : bool,
+  pub enabled : bool,
   cookies : Vec<Cookie>,
   // Whether the cookie at the same place in `cookies` is gone, replaced or expired. A gone
   // cookie stays in the list until `compact` drops the gone ones.
@@ -80,7 +80,7 @@ struct CookieJar {
   running : bool,
   // libcurl's line of `-v` about the last cookie of a response that `add_cookie` took or
   // dropped, or empty.
-  note : Vec<u8>,
+  pub get note : Vec<u8>,
   // The cookies of `Set-Cookie:` lines that the files of this load gave. libcurl counts them
   // against its limit for a response, and once that is full it takes no more of the files.
   file_header_cookies : i32,

@@ -37,7 +37,7 @@ struct HstsEntry {
 
 /// The HSTS cache of a run. As in curl's tool, which shares one between all its transfers, it
 /// is on with or without `--hsts`; `--hsts` only gives it a file.
-struct Hsts {
+pub struct Hsts {
   entries : Vec<HstsEntry>,
 }
 
@@ -51,8 +51,8 @@ pub fn new_hsts() -> Hsts {
 /// The cache that the transfers of a run share. `filled` says with no lock whether the cache
 /// ever had an entry: most runs have none, and with `-Z` the transfers would wait on each other
 /// for the lock only to find the cache empty.
-struct SharedHsts {
-  cache : Mutex<Hsts>,
+pub struct SharedHsts {
+  pub get cache : Mutex<Hsts>,
   filled : AtomicBool,
 }
 

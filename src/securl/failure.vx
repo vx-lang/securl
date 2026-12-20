@@ -4,25 +4,25 @@ import sys::text;
 
 /// Why a command did not work. `code` is the exit code of curl for the same error, for example
 /// 6 when a host name has no address. `message` is the text that curl prints for it.
-struct Failure {
-  code : i32,
-  message : Vec<u8>,
+pub struct Failure {
+  pub get code : i32,
+  pub get pkg set message : Vec<u8>,
   // The peer refused the connection, for `--retry-connrefused`.
-  refused : bool,
+  pub get pkg set refused : bool,
   // The lines that `-v` shows for the failure, when they are not just `message`, without their
   // `* `, and whether `-v` showed them already.
-  notes : Vec<Vec<u8>>,
-  shown : bool,
+  pkg notes : Vec<Vec<u8>>,
+  pkg shown : bool,
   // libcurl gives the code with no message of its own, and curl prints the text of the code:
   // `-v` has no line for it.
-  quiet : bool,
+  pkg quiet : bool,
   // `-v` showed what became of the connection already.
-  conn_done : bool,
+  pkg conn_done : bool,
   // The connection may stay for another request: only the stream of an HTTP/2 request failed.
-  conn_ok : bool,
+  pkg conn_ok : bool,
   // The bytes of a response that was no response, which curl's `-v` shows after the message as
   // a header line, with no line end of its own.
-  head_tail : Vec<u8>,
+  pkg head_tail : Vec<u8>,
 }
 
 // The size of libcurl's buffer for the message of an error, CURL_ERROR_SIZE, with its zero.
@@ -74,47 +74,47 @@ pub fn fail_lit(code : i32, message : *const i8) -> Failure {
 }
 
 // The exit codes of curl that securl uses. They are the CURLcode numbers of libcurl.
-const UNSUPPORTED_PROTOCOL : i32 = 1;
-const FAILED_INIT : i32 = 2;
-const URL_MALFORMAT : i32 = 3;
+pkg const UNSUPPORTED_PROTOCOL : i32 = 1;
+pub const FAILED_INIT : i32 = 2;
+pub const URL_MALFORMAT : i32 = 3;
 const NOT_BUILT_IN : i32 = 4;
-const COULDNT_RESOLVE_PROXY : i32 = 5;
-const COULDNT_RESOLVE_HOST : i32 = 6;
-const COULDNT_CONNECT : i32 = 7;
-const WEIRD_SERVER_REPLY : i32 = 8;
-const PARTIAL_FILE : i32 = 18;
-const HTTP_RETURNED_ERROR : i32 = 22;
-const WRITE_ERROR : i32 = 23;
-const READ_ERROR : i32 = 26;
-const OPERATION_TIMEDOUT : i32 = 28;
-const TOO_MANY_REDIRECTS : i32 = 47;
-const GOT_NOTHING : i32 = 52;
-const SEND_ERROR : i32 = 55;
-const RECV_ERROR : i32 = 56;
-const BAD_CONTENT_ENCODING : i32 = 61;
-const LOGIN_DENIED : i32 = 67;
-const FILESIZE_EXCEEDED : i32 = 63;
-const RANGE_ERROR : i32 = 33;
-const BAD_FUNCTION_ARGUMENT : i32 = 43;
+pub const COULDNT_RESOLVE_PROXY : i32 = 5;
+pub const COULDNT_RESOLVE_HOST : i32 = 6;
+pub const COULDNT_CONNECT : i32 = 7;
+pkg const WEIRD_SERVER_REPLY : i32 = 8;
+pkg const PARTIAL_FILE : i32 = 18;
+pub const HTTP_RETURNED_ERROR : i32 = 22;
+pub const WRITE_ERROR : i32 = 23;
+pub const READ_ERROR : i32 = 26;
+pub const OPERATION_TIMEDOUT : i32 = 28;
+pkg const TOO_MANY_REDIRECTS : i32 = 47;
+pkg const GOT_NOTHING : i32 = 52;
+pkg const SEND_ERROR : i32 = 55;
+pkg const RECV_ERROR : i32 = 56;
+pkg const BAD_CONTENT_ENCODING : i32 = 61;
+pkg const LOGIN_DENIED : i32 = 67;
+pkg const FILESIZE_EXCEEDED : i32 = 63;
+pkg const RANGE_ERROR : i32 = 33;
+pub const BAD_FUNCTION_ARGUMENT : i32 = 43;
 // `--interface` or `--local-port` could not bind the socket.
-const INTERFACE_FAILED : i32 = 45;
-const UPLOAD_FAILED : i32 = 25;
-const TOO_LARGE : i32 = 100;
-const PROXY_ERROR : i32 = 97;
-const PEER_FAILED_VERIFICATION : i32 = 60;
-const SSL_CONNECT_ERROR : i32 = 35;
-const SSL_CERTPROBLEM : i32 = 58;
-const SSL_CIPHER : i32 = 59;
-const SSL_CACERT_BADFILE : i32 = 77;
+pkg const INTERFACE_FAILED : i32 = 45;
+pub const UPLOAD_FAILED : i32 = 25;
+pub const TOO_LARGE : i32 = 100;
+pkg const PROXY_ERROR : i32 = 97;
+pub const PEER_FAILED_VERIFICATION : i32 = 60;
+pkg const SSL_CONNECT_ERROR : i32 = 35;
+pkg const SSL_CERTPROBLEM : i32 = 58;
+pkg const SSL_CIPHER : i32 = 59;
+pkg const SSL_CACERT_BADFILE : i32 = 77;
 // `--crlfile` did not load, `--pinnedpubkey` did not match, `--cert-status` found no good status.
-const SSL_CRL_BADFILE : i32 = 82;
-const SSL_PINNEDPUBKEYNOTMATCH : i32 = 90;
-const SSL_INVALIDCERTSTATUS : i32 = 91;
-const OUT_OF_MEMORY : i32 = 27;
-const SETOPT_OPTION_SYNTAX : i32 = 49;
+pkg const SSL_CRL_BADFILE : i32 = 82;
+pkg const SSL_PINNEDPUBKEYNOTMATCH : i32 = 90;
+pkg const SSL_INVALIDCERTSTATUS : i32 = 91;
+pkg const OUT_OF_MEMORY : i32 = 27;
+pkg const SETOPT_OPTION_SYNTAX : i32 = 49;
 // An error of the HTTP/2 framing layer, and an error of one HTTP/2 stream.
-const HTTP2_ERROR : i32 = 16;
-const HTTP2_STREAM_ERROR : i32 = 92;
+pkg const HTTP2_ERROR : i32 = 16;
+pkg const HTTP2_STREAM_ERROR : i32 = 92;
 // An error of the HTTP/3 layer, and a QUIC connect that failed.
-const HTTP3 : i32 = 95;
-const QUIC_CONNECT_ERROR : i32 = 96;
+pkg const HTTP3 : i32 = 95;
+pkg const QUIC_CONNECT_ERROR : i32 = 96;

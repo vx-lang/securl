@@ -17,9 +17,9 @@ import securl::failure;
 // The kinds of field.
 const FORM_TEXT : i32 = 0;
 // `@path`: a file that goes with its name.
-const FORM_FILE : i32 = 1;
+pkg const FORM_FILE : i32 = 1;
 // `<path`: the text of a file, with no file name.
-const FORM_FILE_TEXT : i32 = 2;
+pkg const FORM_FILE_TEXT : i32 = 2;
 // `@a,b`: a group of files, which goes as a multipart/mixed part.
 const FORM_GROUP : i32 = 3;
 // `(` opens a multipart part, with its type and headers, and `)` closes it. Only `parse_form`
@@ -28,28 +28,28 @@ const FORM_OPEN : i32 = 4;
 const FORM_CLOSE : i32 = 5;
 
 /// One field of a form.
-struct FormPart {
-  has_name : bool,
-  name : Vec<u8>,
-  kind : i32,
+pub struct FormPart {
+  pkg get has_name : bool,
+  pkg get name : Vec<u8>,
+  pkg get kind : i32,
   // The text, or the path of the file. `-` is standard input.
-  data : Vec<u8>,
-  has_type : bool,
-  mime_type : Vec<u8>,
+  pub get data : Vec<u8>,
+  pkg get has_type : bool,
+  pkg get mime_type : Vec<u8>,
   has_filename : bool,
-  filename : Vec<u8>,
+  pkg get filename : Vec<u8>,
   // `filename=` was given. A file of `@path` goes with the name of its path too.
-  given_filename : bool,
+  pkg get given_filename : bool,
   // `encoder=`: the Content-Transfer-Encoding of the field, as it was given.
-  has_encoder : bool,
-  encoder : Vec<u8>,
+  pkg get has_encoder : bool,
+  pkg get encoder : Vec<u8>,
   // `headers=`: more header lines for the field.
-  headers : Vec<Vec<u8>>,
+  pkg get headers : Vec<Vec<u8>>,
   // The bytes of the field: the text, or the content of the file.
-  content : Vec<u8>,
+  pub content : Vec<u8>,
   // The files of a group, and the boundary between them, which `main` makes.
-  parts : Vec<FormPart>,
-  boundary : Vec<u8>,
+  pub parts : Vec<FormPart>,
+  pub boundary : Vec<u8>,
 }
 
 fn empty_part() -> FormPart {

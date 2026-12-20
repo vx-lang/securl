@@ -81,7 +81,7 @@ fn varint_at(b : &Vec<u8>, at : i32) -> Varint {
 
 /// The capsules that come from the proxy, as their bytes arrive: `add` takes the bytes, and
 /// `next` gives the UDP payloads.
-struct CapsuleReader {
+pub struct CapsuleReader {
   bytes : Vec<u8>,
   // The first byte of `bytes` that `next` has not taken.
   start : i32,

@@ -18,7 +18,7 @@ import securl::url;
 /// The source so far, in the parts that curl's `dumpeasysrc` writes: the declarations, the data
 /// that the options use, the calls, the options that cannot be written as C (pointers), and the
 /// cleanup.
-struct Source {
+pub struct Source {
   decl : Vec<Vec<u8>>,
   data : Vec<Vec<u8>>,
   code : Vec<Vec<u8>>,
@@ -33,21 +33,21 @@ struct Source {
 }
 
 /// What one transfer sets besides its configuration.
-struct SourceTransfer {
+pub struct SourceTransfer {
   // The URL, with the upload name and the query of `-G`.
-  url : Vec<u8>,
+  pub url : Vec<u8>,
   // The `-H` headers, with those of `--json` and `--etag-compare`.
-  headers : Vec<Vec<u8>>,
+  pub headers : Vec<Vec<u8>>,
   // `-d`: a simple POST of `body`.
-  post : bool,
-  body : Vec<u8>,
+  pub post : bool,
+  pub body : Vec<u8>,
   // `-F`: a MIME POST of the fields.
-  mime : bool,
+  pub mime : bool,
   // `-T`, and `-T .`, which reads standard input as it comes.
-  upload : bool,
-  upload_dot : bool,
+  pub upload : bool,
+  pub upload_dot : bool,
   // `-C`: the byte that the transfer goes on from.
-  resume_from : i64,
+  pub resume_from : i64,
 }
 
 /// A source with no transfer yet (curl's `easysrc_init`).

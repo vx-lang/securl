@@ -64,7 +64,8 @@ def read_exit_codes():
     """The codes of failure.vx that the code uses, and 0."""
     text = (ROOT / "src" / "securl" / "failure.vx").read_text()
     code = "".join(p.read_text() for p in sorted((ROOT / "src").rglob("*.vx")))
-    codes = {int(v) for k, v in re.findall(r"^const ([A-Z0-9_]+) : i32 = (\d+);", text, re.M)
+    consts = re.findall(r"^(?:pub |pkg )?const ([A-Z0-9_]+) : i32 = (\d+);", text, re.M)
+    codes = {int(v) for k, v in consts
              if k != "ERROR_SIZE" and len(re.findall(r"\b" + k + r"\b", code)) > 1}
     return codes | {0}
 

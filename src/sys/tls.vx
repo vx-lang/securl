@@ -231,13 +231,13 @@ extern "C" {
 /// A TLS session of a connection, which a later connection to the same server can resume:
 /// OpenSSL's DER form of it, and what curl keeps with it. `der` is empty when the connection
 /// has no session to resume.
-struct TlsSession {
-  der : Vec<u8>,
-  tls13 : bool,
+pub struct TlsSession {
+  pub get der : Vec<u8>,
+  pub get tls13 : bool,
   // The protocol that ALPN chose, or empty.
-  alpn : Vec<u8>,
+  pub get alpn : Vec<u8>,
   // The check of the certificate of the connection, as SSL_get_verify_result gave it.
-  verify_result : i64,
+  pub get verify_result : i64,
 }
 
 /// Clear OpenSSL's queue of errors of this thread when it has one. `ERR_clear_error` frees the
@@ -335,9 +335,9 @@ pub fn tls_library_version() -> Vec<u8> {
 }
 
 /// What ALPN offers in a handshake (`prepare`): HTTP/1.1, HTTP/2 and then HTTP/1.1, or HTTP/2.
-const OFFER_HTTP1 : i32 = 1;
-const OFFER_H2_HTTP1 : i32 = 2;
-const OFFER_H2 : i32 = 3;
+pub const OFFER_HTTP1 : i32 = 1;
+pub const OFFER_H2_HTTP1 : i32 = 2;
+pub const OFFER_H2 : i32 = 3;
 // HTTP/3, over QUIC.
 const OFFER_H3 : i32 = 4;
 
@@ -466,14 +466,14 @@ const CURL_SSL_OPTIONS : u64 = 2181185616u64;
 // frees memory, for a fifth of a millisecond.
 const OPENSSL_INIT_NO_ATEXIT : u64 = 524288u64;
 
-struct TlsError {
-  code : i32,
-  message : Vec<u8>,
+pub struct TlsError {
+  pub get code : i32,
+  pub get message : Vec<u8>,
   // A second message of libcurl for the same error, which `-v` shows after the first, or empty.
-  note : Vec<u8>,
+  pub get note : Vec<u8>,
   // libcurl gives the code with no message of its own: curl prints the text of the code, and
   // `-v` has no line for it.
-  quiet : bool,
+  pub get quiet : bool,
 }
 
 fn tls_error(code : i32, message : Vec<u8>) -> TlsError {
@@ -756,7 +756,7 @@ fn socket_error(e : NetError, code : i32, message : *const i8) -> TlsError {
 
 /// The settings of TLS that all connections of a run share: the certificate authorities that
 /// securl trusts, and whether it checks the certificate of the server at all.
-struct TlsConfig {
+pub struct TlsConfig {
   verify : bool,
   // `--no-alpn` turns ALPN off, and `--no-sessionid` the reuse of TLS sessions.
   alpn : bool,
@@ -829,14 +829,14 @@ unsafe impl Send for TlsMade {}
 /// The client certificate of `--cert`, `--key`, `--pass`, `--cert-type` and `--key-type`, or
 /// of their `--proxy-` forms. An empty type is PEM. With no `has_key`, the key is in the file of
 /// `cert`. `--proxy-key` may name the empty file.
-struct ClientCert {
-  cert : Vec<u8>,
-  cert_type : Vec<u8>,
-  has_key : bool,
-  key : Vec<u8>,
-  key_type : Vec<u8>,
-  has_pass : bool,
-  pass : Vec<u8>,
+pub struct ClientCert {
+  pub cert : Vec<u8>,
+  pub cert_type : Vec<u8>,
+  pub has_key : bool,
+  pub key : Vec<u8>,
+  pub key_type : Vec<u8>,
+  pub has_pass : bool,
+  pub pass : Vec<u8>,
 }
 
 /// The OpenSSL file type of `--cert-type` or `--key-type`, as libcurl reads it: PEM (the
@@ -1707,7 +1707,7 @@ impl Drop for TlsConfig {
 /// QUIC through the CONNECT-UDP tunnel of a proxy works the same way: `inner` is the QUIC
 /// connection, over a pair of datagram BIOs, and this file moves its datagrams through the
 /// connection to the proxy, plain or `ssl`, as capsules (`net`).
-struct NetStream {
+pub struct NetStream {
   sock : Socket,
   // The OpenSSL connection, or null for a plain connection.
   ssl : *mut i8,
@@ -2859,26 +2859,26 @@ struct TlsLog {
 // The parts of curl's trace that securl has, which `--trace-config` names, as bits. Each line of
 // a part starts with its name in brackets, as `[TCP] `. The groups `protocol`, `network` and
 // `proxy` hold the parts as in curl, and `all` all of them.
-const TRC_SETUP : i64 = 1;
-const TRC_HTTPS_CONNECT : i64 = 2;
-const TRC_HTTP2 : i64 = 4;
-const TRC_SSL : i64 = 8;
-const TRC_SSL_PROXY : i64 = 16;
-const TRC_TCP : i64 = 32;
-const TRC_UNIX : i64 = 64;
-const TRC_H1_PROXY : i64 = 128;
-const TRC_HTTP_PROXY : i64 = 256;
-const TRC_HAPROXY : i64 = 512;
-const TRC_SOCKS : i64 = 1024;
-const TRC_READ : i64 = 2048;
-const TRC_WRITE : i64 = 4096;
-const TRC_PROTOCOL : i64 = 7;
-const TRC_NETWORK : i64 = 104;
-const TRC_PROXY : i64 = 1936;
-const TRC_ALL : i64 = 8191;
+pub const TRC_SETUP : i64 = 1;
+pub const TRC_HTTPS_CONNECT : i64 = 2;
+pub const TRC_HTTP2 : i64 = 4;
+pub const TRC_SSL : i64 = 8;
+pub const TRC_SSL_PROXY : i64 = 16;
+pub const TRC_TCP : i64 = 32;
+pub const TRC_UNIX : i64 = 64;
+pub const TRC_H1_PROXY : i64 = 128;
+pub const TRC_HTTP_PROXY : i64 = 256;
+pub const TRC_HAPROXY : i64 = 512;
+pub const TRC_SOCKS : i64 = 1024;
+pub const TRC_READ : i64 = 2048;
+pub const TRC_WRITE : i64 = 4096;
+pub const TRC_PROTOCOL : i64 = 7;
+pub const TRC_NETWORK : i64 = 104;
+pub const TRC_PROXY : i64 = 1936;
+pub const TRC_ALL : i64 = 8191;
 
 // The content type of a record of the log that holds a line of the trace, not a TLS message.
-const TRACE_LINE : i32 = 65535;
+pub const TRACE_LINE : i32 = 65535;
 
 /// The name of the part `part` of the trace, as curl writes it.
 fn trace_part_name(part : i64) -> *const i8 {
@@ -2908,27 +2908,27 @@ const TLS_RECORD : u64 = 11u64;
 ///
 /// The log is never freed. A connection in the pool keeps a pointer to it, and its close at the
 /// end of the run can still add to it.
-struct TlsTrace {
+pub struct TlsTrace {
   // The address of the log, or 0 when there is no memory for it.
   log : u64,
   recording : bool,
 }
 
 /// A message of a TLS connection, as OpenSSL reported it to a `TlsTrace`.
-struct TlsMessage {
+pub struct TlsMessage {
   // The client sent it.
-  outgoing : bool,
+  pub outgoing : bool,
   // The version of TLS, such as 0x0304 for TLS 1.3, or 0 when OpenSSL does not know it yet.
-  version : i32,
+  pub version : i32,
   // The content type: 20 a change of cipher, 21 an alert, 22 a handshake message, 256 the
   // header of a record and 257 the inner content type of a record of TLS 1.3.
-  content_type : i32,
+  pub content_type : i32,
   // The length of the message, and its first two bytes (0 past its end).
-  length : i64,
-  first : i32,
-  second : i32,
+  pub length : i64,
+  pub first : i32,
+  pub second : i32,
   // All its bytes, when the trace records them (`record_bytes`), or none.
-  bytes : Vec<u8>,
+  pub bytes : Vec<u8>,
 }
 
 /// OpenSSL calls this for each message of a connection with a `TlsTrace`: each record header,
@@ -3143,41 +3143,41 @@ fn byte_at(at : *const u8, k : i32) -> i32 {
 }
 
 /// What `-v` shows of a TLS connection after its handshake, as curl does.
-struct TlsReport {
+pub struct TlsReport {
   // Such as `TLSv1.3`, `TLS_AES_256_GCM_SHA384`, `X25519` and `RSASSA-PSS`. The group is empty
   // when OpenSSL does not name it.
-  version : Vec<u8>,
-  cipher : Vec<u8>,
-  group : Vec<u8>,
-  signature : Vec<u8>,
+  pub version : Vec<u8>,
+  pub cipher : Vec<u8>,
+  pub group : Vec<u8>,
+  pub signature : Vec<u8>,
   // The protocol that ALPN chose, or empty.
-  alpn : Vec<u8>,
+  pub alpn : Vec<u8>,
   // The certificate of the server: whether there is one, its names and dates as OpenSSL prints
   // them, and each certificate of its chain.
-  has_cert : bool,
-  subject : Vec<u8>,
-  issuer : Vec<u8>,
-  start_date : Vec<u8>,
-  expire_date : Vec<u8>,
-  levels : Vec<CertLevel>,
+  pub has_cert : bool,
+  pub subject : Vec<u8>,
+  pub issuer : Vec<u8>,
+  pub start_date : Vec<u8>,
+  pub expire_date : Vec<u8>,
+  pub levels : Vec<CertLevel>,
   // The name of the certificate that the host matched, or whether the address matched. Empty
   // and false when the connection does not check the name (`-k`).
-  matched_name : Vec<u8>,
-  matched_address : bool,
+  pub matched_name : Vec<u8>,
+  pub matched_address : bool,
   // OpenSSL's result of the check of the certificate: 0 when it is good.
-  verify_result : i64,
+  pub verify_result : i64,
   // With `--cert-status`, curl's line about the OCSP status of the certificate, or empty.
-  cert_status : Vec<u8>,
+  pub cert_status : Vec<u8>,
 }
 
 /// A certificate of the chain of the server: its key, such as `RSA` with 2048 bits and 112 bits
 /// of security, the group of an EC key or empty, and the algorithm of its signature.
-struct CertLevel {
-  key_type : Vec<u8>,
-  key_group : Vec<u8>,
-  bits : i32,
-  security_bits : i32,
-  signed_with : Vec<u8>,
+pub struct CertLevel {
+  pub key_type : Vec<u8>,
+  pub key_group : Vec<u8>,
+  pub bits : i32,
+  pub security_bits : i32,
+  pub signed_with : Vec<u8>,
 }
 
 /// What OpenSSL wrote into the memory BIO `bio`.
@@ -3416,21 +3416,21 @@ fn alpn_selected(ssl : *mut i8) -> Vec<u8> {
 
 /// What a read of a QUIC stream gave: bytes, maybe none, and then whether the peer ended the
 /// stream, reset it with the error `code`, or the connection closed.
-struct QuicRead {
-  data : Vec<u8>,
+pub struct QuicRead {
+  pub get data : Vec<u8>,
   // How many bytes came: those of `data`, or those that `quic_read_into` added.
-  got : i32,
-  fin : bool,
-  reset : bool,
-  code : i64,
-  closed : bool,
+  pub get got : i32,
+  pub get fin : bool,
+  pub get reset : bool,
+  pub get code : i64,
+  pub get closed : bool,
 }
 
 /// How a QUIC connection closed: whether it did, whether the peer closed it, whether with an
 /// error of QUIC itself (`transport`) rather than one of the application, the error code, and
 /// the reason.
-struct QuicClose {
-  closed : bool,
+pub struct QuicClose {
+  pub get closed : bool,
   by_peer : bool,
   transport : bool,
   code : i64,

@@ -8,7 +8,7 @@ import std::vec;
 import sys::text;
 
 // The 11070 names of the list, and the bytes of the text of `psl_rules`.
-const PSL_NAMES : i32 = 11070;
+pkg const PSL_NAMES : i32 = 11070;
 const PSL_TEXT_BYTES : i32 = 168879;
 
 /// The rules, one on each line, sorted by the bytes of their names: a digit, the sum of

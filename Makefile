@@ -20,7 +20,7 @@
 #
 #   make ARCH=aarch64 && make ARCH=aarch64 unit test-tls test-h2 test-h3
 #
-# securl builds with Vx at commit 0f2d71c, which tools/build-vx.sh builds (README.md). The
+# securl builds with Vx at commit cdb3b83, which tools/build-vx.sh builds (README.md). The
 # defaults below find a Vx that Vx's installer put in ~/.vx. Put the settings of your machine in
 # config.mk, which git ignores. For example:
 #
@@ -40,7 +40,7 @@ LLVM_BIN  ?= /usr/lib/llvm-22/bin
 CURL_SRC  ?= $(HOME)/curl-src
 JOBS      ?= 4
 # The commit of Vx that securl builds with, for the runtime of a build for another CPU.
-VX_COMMIT ?= 0f2d71c3115ea7fcea65fdb1a9be1b9bd62c75ee
+VX_COMMIT ?= cdb3b839b114d5186c59fe36916b69c8d82d0f78
 
 # A build for another CPU: vxc compiles for the CPU of tools/hosts/ARCH.vx, the C compiler of
 # that CPU links, and OpenSSL and the runtime of Vx are built for it. No Vx release has that

@@ -21,13 +21,13 @@ import securl::failure;
 import securl::url;
 
 // The kinds of proxy. HTTP is libcurl's default.
-const PROXY_HTTP : i32 = 0;
+pkg const PROXY_HTTP : i32 = 0;
 // An HTTP proxy that securl reaches over TLS: `-x https://`.
-const PROXY_HTTPS : i32 = 1;
-const PROXY_SOCKS4 : i32 = 4;
-const PROXY_SOCKS4A : i32 = 6;
-const PROXY_SOCKS5 : i32 = 5;
-const PROXY_SOCKS5H : i32 = 7;
+pkg const PROXY_HTTPS : i32 = 1;
+pkg const PROXY_SOCKS4 : i32 = 4;
+pkg const PROXY_SOCKS4A : i32 = 6;
+pkg const PROXY_SOCKS5 : i32 = 5;
+pkg const PROXY_SOCKS5H : i32 = 7;
 
 /// Whether a proxy of `kind` is a SOCKS proxy.
 pub fn is_socks(kind : i32) -> bool {
@@ -57,19 +57,19 @@ pub fn proxy_kind_of_scheme(scheme : &Vec<u8>) -> i32 {
 }
 
 /// What a SOCKS handshake needs to know.
-struct SocksRequest {
-  kind : i32,
+pub struct SocksRequest {
+  pkg kind : i32,
   // The server, after `--connect-to`, as the URL names it.
-  host : Vec<u8>,
-  port : i32,
+  pkg host : Vec<u8>,
+  pkg port : i32,
   // For SOCKS4 and SOCKS5: the addresses of `host`, 4 or 16 bytes each, and whether the
   // lookup worked at all. An address in brackets or an IPv4 address needs no lookup.
-  addresses : Vec<Vec<u8>>,
-  lookup_failed : bool,
+  pkg addresses : Vec<Vec<u8>>,
+  pkg lookup_failed : bool,
   // The proxy, and its user name and password, from its URL or `--proxy-user`. `auth.vx`
   // writes them into the messages, when they are for this proxy.
-  proxy : Url,
-  credential : Credential,
+  pkg proxy : Url,
+  pkg credential : Credential,
 }
 
 fn socks_fail(message : Vec<u8>) -> Failure {

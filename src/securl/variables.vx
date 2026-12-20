@@ -13,9 +13,9 @@ import securl::encode;
 const MAX_VARIABLE_NAME : i32 = 128;
 
 /// A variable of `--variable`.
-struct Variable {
-  name : Vec<u8>,
-  content : Vec<u8>,
+pub struct Variable {
+  pub name : Vec<u8>,
+  pub content : Vec<u8>,
 }
 
 /// The content of the newest variable called `name`, if there is one.
@@ -203,26 +203,26 @@ pub fn expand_variables(input : &Vec<u8>, vars : &Vec<Variable>, warnings : &mut
 }
 
 // Where the content of a `--variable` comes from.
-const VARIABLE_ASSIGN : i32 = 0;
-const VARIABLE_FILE : i32 = 1;
+pub const VARIABLE_ASSIGN : i32 = 0;
+pub const VARIABLE_FILE : i32 = 1;
 // Nothing: the environment gave the content of `%NAME`, or the syntax is bad.
 const VARIABLE_NONE : i32 = 2;
 
 /// A `--variable` argument, as curl's `setvariable` reads it, for the tool to fill in.
-struct VariableSpec {
+pub struct VariableSpec {
   // `%NAME`: the content comes from the environment variable `name`, if it is set.
-  from_env : bool,
-  name : Vec<u8>,
+  pub get from_env : bool,
+  pub get name : Vec<u8>,
   // The name is empty or too long: curl warns and skips it.
-  bad_name : bool,
+  pub get bad_name : bool,
   // Something comes after the name: for `%NAME`, what to do when it is not set.
-  has_more : bool,
+  pub get has_more : bool,
   // `[N-M]` or `[N-]`: the bytes N to M of the content.
-  start : i64,
-  end : i64,
+  pub get start : i64,
+  pub get end : i64,
   // A `VARIABLE_` value: `=CONTENT`, or `@FILE` (`-` for standard input).
-  source : i32,
-  rest : Vec<u8>,
+  pub get source : i32,
+  pub get rest : Vec<u8>,
 }
 
 /// The digits at `at` of `t` as a number, and where they end; None for no digits.
