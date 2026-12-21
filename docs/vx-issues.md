@@ -48,8 +48,9 @@ Open:
 - [#5087](https://github.com/vx-lang/Vx/issues/5087): a socket closed while another thread polls it stays open until the poll returns, so after a time limit or `--fail-early` with `-Z`, the server may not see securl close it. Vx v0.0.8 waits for its fix.
 - [#5151](https://github.com/vx-lang/Vx/issues/5151): what vxc inlines under `--profile-use`. Since #5019 the profile makes zstd's loop of sequences faster, but `codes_fast` of gzip takes 3% longer with it (215 ms in the place of 208), with no single hot spot.
 - [#5201](https://github.com/vx-lang/Vx/issues/5201): since #5019, LLVM packs two lanes of XXH64, the checksum of zstd, into one vector multiply (`vpmullq`, 15 cycles where `imul` takes 3), so zstd takes 9% longer (128 ms in the place of 118 without the profile). Changes to the loop in securl did not stop it.
+- [#5587](https://github.com/vx-lang/Vx/issues/5587): Vx builds `lib/libvx_solver.so` for all of the instructions of the CPU that builds it, and vxc loads it to compile securl. So CI keeps a Vx for each model of CPU. The v0.0.7 release needs AVX2.
 - `Vec` has no safe copy of a range, so `src/sys/copy.vx` copies with `extend_from_raw`.
-- vxc has no option for the CPU it compiles for: it uses all of the machine's, such as AVX-512, which valgrind cannot run.
+- vxc compiles for all of the instructions of the machine, such as AVX-512, which valgrind cannot run. A `--host` file with an older `isa:`, such as `nehalem`, avoids that, but `isa:` cannot name `x86-64-v2` or `x86-64-v3` yet (#5587).
 - Fields have no visibility levels yet, so `tools/check-secrets.sh` keeps password reads in `auth.vx`.
 - `std::io` cannot tell whether standard output is a terminal, so `src/sys/console.vx` calls `isatty` of the C library.
 - Vx has no constant for the CPU that a program is built for, so `src/sys/console.vx` asks `uname` for the name that `-V` shows.
