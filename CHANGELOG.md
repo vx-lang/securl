@@ -7,7 +7,8 @@
   Vx now asks for a level on each struct, const and field (Vx #5349, #5388), so each one has
   the lowest level that its uses need. The profile of `make` is new.
 - **ARM64:** `make ARCH=aarch64` builds securl for Linux on ARM64 on an x86-64 machine, and the
-  tests run it under qemu, where it passes all of them; CI does the same (#51).
+  tests run it under qemu, where it passes all of them. CI does the same, and then runs the
+  build again on an ARM64 machine (#51).
   `tools/build-vx-runtime.sh` builds Vx's runtime library for ARM64, as no Vx release has it
   yet. `ARCH=riscv64` builds for RISC-V too, and CI tests it as well (#52).
 - **`-V`** names the system as curl does, from the CPU that runs it, such as
