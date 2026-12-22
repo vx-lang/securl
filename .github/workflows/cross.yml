@@ -1,7 +1,8 @@
 # Build securl for Linux on ARM64 (aarch64) and RISC-V (riscv64) on an x86-64 runner, and run
 # its tests under qemu-user, as `make ARCH=...` does (docs/install.md). Vx comes from the cache of
 # the build workflow, or is built here as there. No Vx release runs on these CPUs yet
-# (vx-lang/Vx#5506), so the build is a cross build.
+# (vx-lang/Vx#5506), so the build is a cross build. The job `native` then runs the ARM64 build
+# and its tests again on an ARM64 runner, with no qemu.
 name: cross
 on:
   push:
@@ -68,12 +69,27 @@ jobs:
           echo "VX_LIBDIR = $HOME/vx/lib" >> config.mk
           echo "JOBS = 4" >> config.mk
       - name: Build
+        id: build
         run: |
           RUSTUP_TOOLCHAIN=$RUST_VERSION make ARCH="$CROSS_ARCH"
           file "build/$CROSS_ARCH/securl"
           "build/$CROSS_ARCH/securl" -V
       - name: Unit tests
         run: make ARCH="$CROSS_ARCH" unit
+      # For the job `native`: securl, the runtime of Vx and the unit tests. The tar keeps the
+      # modes of the files, which an artifact loses.
+      - name: Keep the ARM64 build
+        if: matrix.arch == 'aarch64' && !cancelled() && steps.build.outcome == 'success'
+        run: |
+          find build/aarch64/unit -type f -perm -u+x > build/unit-files
+          tar -cf build/aarch64.tar build/aarch64/securl build/aarch64/vx-runtime -T build/unit-files
+      - name: Upload the ARM64 build
+        if: matrix.arch == 'aarch64' && !cancelled() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aarch64-build
+          path: build/aarch64.tar
+          retention-days: 7
       - name: TLS tests
         run: make ARCH="$CROSS_ARCH" test-tls
       - name: HTTP/2 tests
@@ -97,3 +113,52 @@ jobs:
           CC=gcc-14 CXX=g++-14 JOBS=4 tools/build-test-tools.sh
       - name: The supported curl tests
         run: SECURL="$PWD/build/$CROSS_ARCH/securl" tests/check-supported.sh ~/curl-src
+
+  # The ARM64 build of the job above, on an ARM64 machine. It needs no Vx: the run path of securl
+  # names build/aarch64/vx-runtime, at the same place on both runners.
+  native:
+    name: aarch64 native
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    env:
+      SECURL: ${{ github.workspace }}/build/aarch64/securl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: aarch64-build
+          path: build
+      - name: The build of the x86-64 runner
+        run: |
+          tar -xf build/aarch64.tar
+          uname -m
+          file "$SECURL"
+          "$SECURL" -V
+      - name: Unit tests
+        run: RUN_ONLY=1 OUT="$PWD/build/aarch64/unit" tests/unit/run.sh
+      - name: TLS tests
+        run: tests/tls/run.sh
+      - name: HTTP/2 tests
+        run: tests/h2/run.sh
+      - name: HTTP/3 tests
+        run: tests/h3/run.sh
+      # As in the build workflow, for this CPU.
+      - name: Build curl's test servers, stunnel and nghttpx
+        run: |
+          sudo apt-get install -y -qq gcc-14 g++-14 cmake pkg-config
+          make openssl-dev
+          git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
+          git -C ~/curl-src checkout --detach "$CURL_COMMIT"
+          cmake -S ~/curl-src -B ~/curl-src/build -DCURL_ENABLE_SSL=ON -DCURL_USE_OPENSSL=ON \
+            -DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR="$PWD/build/openssl-dev/usr/local" \
+            -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_DISABLE_LDAP=ON \
+            -DBUILD_TESTING=ON
+          cmake --build ~/curl-src/build -j4
+          cmake --build ~/curl-src/build --target testdeps -j4
+          CC=gcc-14 CXX=g++-14 JOBS=4 tools/build-test-tools.sh
+      - name: The supported curl tests
+        run: tests/check-supported.sh ~/curl-src
