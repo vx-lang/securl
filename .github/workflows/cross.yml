@@ -1,8 +1,9 @@
 # Build securl for Linux on ARM64 (aarch64) and RISC-V (riscv64) on an x86-64 runner, and run
 # its tests under qemu-user, as `make ARCH=...` does (docs/install.md). Vx comes from the cache of
 # the build workflow, or is built here as there. No Vx release runs on these CPUs yet
-# (vx-lang/Vx#5506), so the build is a cross build. The job `native` then runs the ARM64 build
-# and its tests again on an ARM64 runner, with no qemu.
+# (vx-lang/Vx#5506), so the build is a cross build. The job `native` then runs each build and
+# its tests again on a machine of its CPU, with no qemu: GitHub's ARM64 runner, and a RISC-V
+# runner of the RISE project (https://riseproject.dev).
 name: cross
 on:
   push:
@@ -78,17 +79,18 @@ jobs:
         run: make ARCH="$CROSS_ARCH" unit
       # For the job `native`: securl, the runtime of Vx and the unit tests. The tar keeps the
       # modes of the files, which an artifact loses.
-      - name: Keep the ARM64 build
-        if: matrix.arch == 'aarch64' && !cancelled() && steps.build.outcome == 'success'
+      - name: Keep the build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          find build/aarch64/unit -type f -perm -u+x > build/unit-files
-          tar -cf build/aarch64.tar build/aarch64/securl build/aarch64/vx-runtime -T build/unit-files
-      - name: Upload the ARM64 build
-        if: matrix.arch == 'aarch64' && !cancelled() && steps.build.outcome == 'success'
+          find "build/$CROSS_ARCH/unit" -type f -perm -u+x > build/unit-files
+          tar -cf "build/$CROSS_ARCH.tar" "build/$CROSS_ARCH/securl" "build/$CROSS_ARCH/vx-runtime" \
+            -T build/unit-files
+      - name: Upload the build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
-          name: aarch64-build
-          path: build/aarch64.tar
+          name: ${{ matrix.arch }}-build
+          path: build/${{ matrix.arch }}.tar
           retention-days: 7
       - name: TLS tests
         run: make ARCH="$CROSS_ARCH" test-tls
@@ -114,31 +116,42 @@ jobs:
       - name: The supported curl tests
         run: SECURL="$PWD/build/$CROSS_ARCH/securl" tests/check-supported.sh ~/curl-src
 
-  # The ARM64 build of the job above, on an ARM64 machine. It needs no Vx: the run path of securl
-  # names build/aarch64/vx-runtime, at the same place on both runners.
+  # Each build of the job above, on a machine of its CPU. It needs no Vx, only Vx's runtime
+  # library, which LD_LIBRARY_PATH finds: the run path in the binaries names the folder of the
+  # x86-64 runner.
   native:
-    name: aarch64 native
+    name: ${{ matrix.arch }} native
     needs: test
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+          - arch: riscv64
+            runner: ubuntu-24.04-riscv
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
     env:
-      SECURL: ${{ github.workspace }}/build/aarch64/securl
+      SECURL: ${{ github.workspace }}/build/${{ matrix.arch }}/securl
+      LD_LIBRARY_PATH: ${{ github.workspace }}/build/${{ matrix.arch }}/vx-runtime
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: true
       - uses: actions/download-artifact@v4
         with:
-          name: aarch64-build
+          name: ${{ matrix.arch }}-build
           path: build
       - name: The build of the x86-64 runner
         run: |
-          tar -xf build/aarch64.tar
+          tar -xf "build/${{ matrix.arch }}.tar"
           uname -m
-          file "$SECURL"
+          if command -v file > /dev/null; then file "$SECURL"; fi
           "$SECURL" -V
       - name: Unit tests
-        run: RUN_ONLY=1 OUT="$PWD/build/aarch64/unit" tests/unit/run.sh
+        run: RUN_ONLY=1 OUT="$PWD/build/${{ matrix.arch }}/unit" tests/unit/run.sh
       - name: TLS tests
         run: tests/tls/run.sh
       - name: HTTP/2 tests
