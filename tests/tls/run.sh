@@ -19,6 +19,15 @@ HOME=$work/home
 export HOME
 unset CURL_HOME XDG_CONFIG_HOME
 mkdir -p "$work"
+# The loopback interface and its number, and the errno of a bind to a network device that is
+# not there: Linux and macOS differ.
+loop_if=lo
+no_device="19: No such device"
+if [ "$(uname -s)" = Darwin ]; then
+  loop_if=lo0
+  no_device="6: No such device or address"
+fi
+loop_index=$(python3 -I -c 'import socket, sys; print(socket.if_nametoindex(sys.argv[1]))' "$loop_if")
 : > "$work/proxy.log"
 : > "$work/ports"
 
@@ -915,6 +924,8 @@ if [ "$hole" != 0 ]; then
     printf '%s\n' "$src" | sed 's/^/     /'
     fail=1
   fi
+else
+  echo "skip happy eyeballs: no port where a connect gets no answer"
 fi
 check "--happy-eyeballs-timeout-ms takes no negative number" 2 "" \
   -s --happy-eyeballs-timeout-ms -1 "http://127.0.0.1:$http/"
@@ -1338,8 +1349,13 @@ sockopts "  0 sets neither" "TCP_NODELAY=1" \
   -s --no-keepalive --ip-tos CS0 --vlan-priority 0 "http://127.0.0.1:$http/"
 sockopts "  a Unix socket gets the priority alone" "SO_PRIORITY=3" \
   -s --ip-tos EF --vlan-priority 3 --unix-socket "$usock" "http://example.com/"
-# Without CAP_NET_ADMIN, Linux refuses a priority above 6, and curl warns.
-if [ "$(id -u)" -ne 0 ]; then
+# Without CAP_NET_ADMIN, Linux refuses a priority above 6, and curl warns. macOS has no
+# priority, and there curl sets none and does not warn.
+if [ "$(uname -s)" = Darwin ]; then
+  check "--vlan-priority 7 on macOS" 0 "hello over tls" -v --no-progress-meter \
+    --vlan-priority 7 "http://127.0.0.1:$http/"
+  stderr_lacks "  sets nothing, with no warning" "Warning"
+elif [ "$(id -u)" -ne 0 ]; then
   check "--vlan-priority 7 without CAP_NET_ADMIN" 0 "hello over tls" -v --no-progress-meter \
     --vlan-priority 7 "http://127.0.0.1:$http/"
   stderr_order "  warns after the try and before the connection" "Trying 127.0.0.1:$http..." \
@@ -2720,24 +2736,29 @@ else
   fail=1
 fi
 
-# A connect that the system refuses at once: Linux has no TCP to the broadcast address.
+# A connect that the system refuses at once: there is no TCP to the broadcast address. Linux
+# says that the network is unreachable, and macOS that the family is not supported.
+broadcast="Network is unreachable"
+if [ "$(uname -s)" = Darwin ]; then
+  broadcast="Address family not supported by protocol"
+fi
 check "-v of a connect that fails at once" 7 "" -sv "http://255.255.255.255:80/"
-stderr_has "  says so" "* Immediate connect fail for 255.255.255.255: Network is unreachable"
+stderr_has "  says so" "* Immediate connect fail for 255.255.255.255: $broadcast"
 stderr_has "  and names the any address" \
-  "* connect to 255.255.255.255 port 80 from 0.0.0.0 port 0 failed: Network is unreachable"
+  "* connect to 255.255.255.255 port 80 from 0.0.0.0 port 0 failed: $broadcast"
 
 # --interface with an interface binds the socket to that network device, as curl does.
-check "--interface of an interface" 0 "127.0.0.1" -sS --interface 'if!lo' -o /dev/null \
+check "--interface of an interface" 0 "127.0.0.1" -sS --interface "if!$loop_if" -o /dev/null \
   -w '%{local_ip}' "http://127.0.0.1:$http/"
-check "  and -v" 0 "" -sv --interface 'if!lo' -o /dev/null "http://127.0.0.1:$http/"
-stderr_has "  says so" "* socket successfully bound to interface 'lo'"
+check "  and -v" 0 "" -sv --interface "if!$loop_if" -o /dev/null "http://127.0.0.1:$http/"
+stderr_has "  says so" "* socket successfully bound to interface '$loop_if'"
 stderr_lacks "  and binds no port" "* Local port:"
-check "  and a plain name of one" 0 "127.0.0.1" -sS --interface lo -o /dev/null \
+check "  and a plain name of one" 0 "127.0.0.1" -sS --interface "$loop_if" -o /dev/null \
   -w '%{local_ip}' "http://127.0.0.1:$http/"
 check "  and an interface that is not there" 45 "" -sv --interface 'if!no-such-if' \
   "http://127.0.0.1:$http/"
 stderr_has "  with curl's line" \
-  "* Could not bind to interface 'no-such-if' with errno 19: No such device"
+  "* Could not bind to interface 'no-such-if' with errno $no_device"
 
 # -w '%{json}': all of curl's 68 variables, sorted, and curl_version last. json_is NAME FIELDS
 # EXPECTED CURL_ARGUMENTS... checks the values of FIELDS, as name=value with spaces between.
@@ -2857,18 +2878,17 @@ server.serve_forever()
     tries=$((tries + 1))
   done
   v6=$(cat "$work/v6port")
-  lo=$(cat /sys/class/net/lo/ifindex)
-  check "a zone that names an interface" 0 "ok" -sv "http://[::1%25lo]:$v6/"
-  stderr_has "  connects with its scope id" "*   Trying [::1]:$v6 scope_id=$lo..."
-  check "  and a zone that is its number" 0 "ok" -sv "http://[::1%25$lo]:$v6/"
-  stderr_has "  the same" "*   Trying [::1]:$v6 scope_id=$lo..."
+  check "a zone that names an interface" 0 "ok" -sv "http://[::1%25$loop_if]:$v6/"
+  stderr_has "  connects with its scope id" "*   Trying [::1]:$v6 scope_id=$loop_index..."
+  check "  and a zone that is its number" 0 "ok" -sv "http://[::1%25$loop_index]:$v6/"
+  stderr_has "  the same" "*   Trying [::1]:$v6 scope_id=$loop_index..."
   check "  and a zone that names no interface" 0 "ok" -sv "http://[::1%25no-such-if]:$v6/"
   stderr_has "  with none" "*   Trying [::1]:$v6..."
   check "reuse: a zone with the same scope id" 0 "$(two 1 0)" -s -o /dev/null -o /dev/null -w "$nc" \
-    "http://[::1%25lo]:$v6/" "http://[::1%25$lo]:$v6/"
+    "http://[::1%25$loop_if]:$v6/" "http://[::1%25$loop_index]:$v6/"
   check "reuse: none for another zone" 0 "$(two 1 1)" -s -o /dev/null -o /dev/null -w "$nc" \
-    "http://[::1%25lo]:$v6/" "http://[::1]:$v6/"
-  check "--interface of an interface over IPv6" 0 "::1" -sS --interface 'if!lo' -o /dev/null \
+    "http://[::1%25$loop_if]:$v6/" "http://[::1]:$v6/"
+  check "--interface of an interface over IPv6" 0 "::1" -sS --interface "if!$loop_if" -o /dev/null \
     -w '%{local_ip}' "http://[::1]:$v6/"
   # The link-local address of the first interface that is up and not the loopback one, as
   # libcurl picks it for an address with no zone, from /proc/net/if_inet6 (scope 20 is link).

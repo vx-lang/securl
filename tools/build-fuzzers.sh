@@ -12,6 +12,8 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 VXC=${VXC:-vxc}
+# The system, whose numbers are in src/os/$os: linux or darwin.
+os=${OS:-$(uname -s | tr A-Z a-z)}
 VX_LIBDIR=${VX_LIBDIR:-$HOME/.vx/current/lib}
 LLVM_BIN=${LLVM_BIN:-/usr/lib/llvm-22/bin}
 TLS_LIBS=${TLS_LIBS:--lssl -lcrypto}
@@ -36,8 +38,9 @@ if [ $# -eq 0 ]; then
 fi
 for name in "$@"; do
   src=$root/tests/fuzz/$name.vx
-  "$VXC" --package sys="$root/src/sys" --package securl="$root/src/securl" \
-    --no-trusted-code securl --action emit-llvm "$src" > "$out/$name.mlir"
+  "$VXC" --package os="$root/src/os/$os" --package sys="$root/src/sys" \
+    --package securl="$root/src/securl" --no-trusted-code securl --action emit-llvm "$src" \
+    > "$out/$name.mlir"
   mlir-translate --mlir-to-llvmir "$out/$name.mlir" -o "$out/$name.ll"
   "$CLANG" -O1 -g -Wno-override-module -fsanitize=fuzzer-no-link -c "$out/$name.ll" \
     -o "$out/$name.o"

@@ -14,6 +14,8 @@ TLS_LIBS=${TLS_LIBS:--lssl -lcrypto}
 VX_LIBDIR=${VX_LIBDIR:-$HOME/.vx/current/lib}
 HOST=${HOST:-}
 CC=${CC:-cc}
+# The system, whose numbers are in src/os/$os: linux or darwin.
+os=${OS:-$(uname -s | tr A-Z a-z)}
 out=${OUT:-$root/build/unit}
 mkdir -p "$out"
 export PATH="${LLVM_BIN:-/usr/lib/llvm-22/bin}:$PATH"
@@ -22,8 +24,9 @@ for t in "$here"/*.vx; do
   name=$(basename "$t" .vx)
   if [ "${RUN_ONLY:-0}" != 1 ]; then
     # shellcheck disable=SC2086
-    if ! "$VXC" $HOST --package sys="$root/src/sys" --package securl="$root/src/securl" \
-        --no-trusted-code securl -c "$t" -o "$out/$name.o" > "$out/$name.log" 2>&1; then
+    if ! "$VXC" $HOST --package os="$root/src/os/$os" --package sys="$root/src/sys" \
+        --package securl="$root/src/securl" --no-trusted-code securl -c "$t" -o "$out/$name.o" \
+        > "$out/$name.log" 2>&1; then
       echo "FAIL (compile) $name"; grep -v '^\[JIT\]' "$out/$name.log" | head -20; fail=1; continue
     fi
     # shellcheck disable=SC2086

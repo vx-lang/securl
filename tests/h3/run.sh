@@ -314,8 +314,12 @@ else
   echo "skip --ip-tos and --vlan-priority on each UDP socket: no strace"
 fi
 # Without CAP_NET_ADMIN, Linux refuses a priority above 6, and curl warns for each socket, after
-# its try and before the trust anchors.
-if [ "$(id -u)" -ne 0 ]; then
+# its try and before the trust anchors. macOS has no priority, and there curl sets none.
+if [ "$(uname -s)" = Darwin ]; then
+  check "--vlan-priority 7 on macOS" 0 "hello over h3" -v --no-progress-meter $ca $h3 $slow \
+    --vlan-priority 7 "$base/"
+  lacks "  sets nothing, with no warning" "Warning" "$work/stderr"
+elif [ "$(id -u)" -ne 0 ]; then
   check "--vlan-priority 7 without CAP_NET_ADMIN" 0 "hello over h3" -v --no-progress-meter $ca \
     $h3 $slow --vlan-priority 7 "$base/"
   in_order "  warns for each socket" "$work/stderr" "Trying [::1]:$port..." \

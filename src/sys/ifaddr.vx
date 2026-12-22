@@ -1,8 +1,9 @@
 // The network interfaces of this machine and their addresses, from the C library.
 //
 // TRUSTED CODE. `getifaddrs` gives a list of C structures, which this file reads at their
-// offsets on 64-bit Linux, and `if_nametoindex` gives the number of an interface. The rest of
+// offsets on 64-bit Linux and macOS, and `if_nametoindex` gives the number of an interface. The rest of
 // securl sees only `interface_addresses` and `interface_index`, which give byte lists.
+import os::system;
 import std::vec;
 
 extern "C" {
@@ -11,9 +12,6 @@ extern "C" {
   fn if_nametoindex(name : *const i8) -> u32;
 }
 
-// The address families of Linux.
-const AF_INET : i32 = 2;
-const AF_INET6 : i32 = 10;
 // The flags of an interface.
 const IFF_UP : u32 = 1u32;
 const IFF_LOOPBACK : u32 = 8u32;
@@ -26,7 +24,7 @@ pub struct IfAddress {
   pub get name : Vec<u8>,
   pub get up : bool,
   pub get loopback : bool,
-  // The address family: 2 for IPv4, 10 for IPv6, or another one, as the link of the interface.
+  // The address family: AF_INET, AF_INET6, or another one, as the link of the interface.
   family : i32,
   // The address: 4 bytes for IPv4 and 16 for IPv6, in network order. Empty for other families.
   pub get ip : Vec<u8>,
@@ -78,11 +76,10 @@ fn address_at(sockaddr : u64, name_at : u64, flags : u32) -> IfAddress {
       n = n + 1;
     }
   }
-  // sa_family is the first 16 bits of each sockaddr.
-  let family_at = unsafe { sockaddr as *const u16 };
-  let family_word = unsafe { family_at[0] };
-  let family = family_word as i32;
   let bytes = unsafe { sockaddr as *const u8 };
+  let first = unsafe { bytes[0] };
+  let second = unsafe { bytes[1] };
+  let family = sockaddr_family(first, second);
   let mut ip = Vec<u8>::new();
   let mut scope_id = 0u32;
   if family == AF_INET {

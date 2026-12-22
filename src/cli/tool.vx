@@ -9,6 +9,7 @@
 import core::option;
 import core::result;
 import core::time;
+import os::system;
 import std::env;
 import std::fs;
 import std::io;
@@ -955,11 +956,21 @@ fn report(console : &mut Console, cfg : &Config, f : &Failure) -> void {
 }
 
 /// The system that curl names in `-V`, as `config.guess` names it when curl is built:
-/// `x86_64-pc-linux-gnu`, `aarch64-unknown-linux-gnu` or `riscv64-unknown-linux-gnu`.
+/// `x86_64-pc-linux-gnu`, `aarch64-unknown-linux-gnu`, `riscv64-unknown-linux-gnu`, or on
+/// macOS `aarch64-apple-darwin` and the release of the kernel, such as `24.6.0`.
 fn system_name() -> Vec<u8> {
   let mut name = machine_name();
   if name.len() == 0 {
     push_lit(&mut name, "unknown");
+  }
+  if IS_MACOS {
+    // uname(2) says `arm64`, and config.guess `aarch64`.
+    if eq_lit(&name, "arm64") {
+      name = lit("aarch64");
+    }
+    push_lit(&mut name, "-apple-darwin");
+    append(&mut name, &release_name());
+    return name;
   }
   if eq_lit(&name, "x86_64") {
     push_lit(&mut name, "-pc-linux-gnu");

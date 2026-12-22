@@ -108,4 +108,6 @@ they got most of them.
 and fuzz tests, and the supported curl tests. A failure not in the known list fails the run.
 `.github/workflows/cross.yml` builds securl for ARM64 and RISC-V and runs the unit, TLS, HTTP/2,
 HTTP/3 and supported curl tests under qemu. Its job `native` then runs the same tests of the
-ARM64 build on an ARM64 runner, with no qemu.
+ARM64 build on an ARM64 runner, with no qemu. `.github/workflows/macos.yml` builds securl on
+macOS on Apple Silicon, runs the same tests, and makes the package `securl-macos-arm64`
+([Install](install.md#macos)).

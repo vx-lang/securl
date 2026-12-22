@@ -11,6 +11,11 @@
   build again on an ARM64 machine (#51).
   `tools/build-vx-runtime.sh` builds Vx's runtime library for ARM64, as no Vx release has it
   yet. `ARCH=riscv64` builds for RISC-V too, and CI tests it as well (#52).
+- **macOS:** securl builds on macOS on Apple Silicon and passes its tests there, and CI makes a
+  package of it for each commit (#53). The numbers of the system, such as its error numbers and
+  the layout of a socket address, come from a package of their own, `src/os/linux` or
+  `src/os/darwin`, which the Makefile picks. `-V` names macOS as config.guess does, such as
+  `aarch64-apple-darwin24.6.0`.
 - **`-V`** names the system as curl does, from the CPU that runs it, such as
   `aarch64-unknown-linux-gnu`. It said `x86_64-pc-linux-gnu` on every CPU (#49).
 - **Tests:** four checks no longer depend on the speed of the machine, which failed under qemu

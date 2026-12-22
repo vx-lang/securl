@@ -11,6 +11,7 @@
 // The rest of securl sees `udp_connect` and the safe methods of `UdpConn`. The addresses are
 // byte lists: 4 bytes for IPv4 and 16 for IPv6, in network order.
 import core::ptr;
+import os::system;
 import std::net;
 import std::time;
 import std::vec;
@@ -22,16 +23,12 @@ extern "C" {
   fn bind(fd : i32, addr : *const u8, len : u32) -> i32;
   fn getsockname(fd : i32, addr : *mut u8, len : *mut u32) -> i32;
   fn close(fd : i32) -> i32;
-  fn __errno_location() -> *mut i32;
+  // OpenSSL's way to make a socket not block, where `socket` cannot (macOS).
+  fn BIO_socket_nbio(fd : i32, mode : i32) -> i32;
 }
 
-// The numbers of Linux.
-const UDP_AF_INET : i32 = 2;
-const UDP_AF_INET6 : i32 = 10;
-const SOCK_DGRAM : i32 = 2;
-const SOCK_NONBLOCK : i32 = 2048;
-const SOCK_CLOEXEC : i32 = 524288;
-// The size of a `struct sockaddr_in6`, the larger of the two.
+// The sizes of a `struct sockaddr_in` and a `struct sockaddr_in6`, the larger of the two.
+const SOCKADDR_IN_SIZE : i32 = 16;
 const SOCKADDR_SIZE : i32 = 28;
 
 /// A connected UDP socket. It closes when it drops.
@@ -56,20 +53,19 @@ const UDP_STEP_BIND : i32 = 1;
 const UDP_STEP_CONNECT : i32 = 2;
 
 fn last_errno() -> i32 {
-  return unsafe { *__errno_location() };
+  return os_errno();
 }
 
 /// The `struct sockaddr_in` or `sockaddr_in6` of `ip` and `port`, with the scope id `scope`
-/// for IPv6, as Linux lays them out on a little-endian machine.
+/// for IPv6, as the system lays them out on a little-endian machine.
 fn sockaddr_of(ip : &Vec<u8>, port : i32, scope : u32) -> Vec<u8> {
   let mut out = Vec<u8>::new();
   let v6 = ip.len() == 16;
   if v6 {
-    out.push(UDP_AF_INET6 as u8);
+    start_sockaddr(&mut out, AF_INET6, SOCKADDR_SIZE);
   } else {
-    out.push(UDP_AF_INET as u8);
+    start_sockaddr(&mut out, AF_INET, SOCKADDR_IN_SIZE);
   }
-  out.push(0u8);
   out.push(((port / 256) % 256) as u8);
   out.push((port % 256) as u8);
   if v6 {
@@ -109,11 +105,11 @@ fn sockaddr_of(ip : &Vec<u8>, port : i32, scope : u32) -> Vec<u8> {
 /// the socket needs the right to use the network.
 pub fn udp_connect(_network : &Network, ip : &Vec<u8>, port : i32, scope : u32,
 local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpConn, UdpError> {
-  let mut family = UDP_AF_INET;
+  let mut family = AF_INET;
   if ip.len() == 16 {
-    family = UDP_AF_INET6;
+    family = AF_INET6;
   }
-  let fd = unsafe { socket(family, SOCK_DGRAM + SOCK_NONBLOCK + SOCK_CLOEXEC, 0) };
+  let fd = unsafe { socket(family, SOCK_DGRAM + SOCK_NONBLOCK_CLOEXEC, 0) };
   if fd < 0 {
     return Result<UdpConn, UdpError>::Err(UdpError {
       step : UDP_STEP_SOCKET,
@@ -126,6 +122,12 @@ local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpC
     tos_errno : 0,
     priority_errno : 0
   };
+  if SOCK_NONBLOCK_CLOEXEC == 0 && unsafe { BIO_socket_nbio(fd, 1) } != 1 {
+    return Result<UdpConn, UdpError>::Err(UdpError {
+      step : UDP_STEP_SOCKET,
+      errno : last_errno()
+    });
+  }
   if tos > 0 {
     conn.tos_errno = set_tos(fd, tos);
   }
@@ -135,7 +137,7 @@ local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpC
   if local_ip.len() > 0 || local_port != 0 {
     let mut any = Vec<u8>::new();
     let mut size = 4;
-    if family == UDP_AF_INET6 {
+    if family == AF_INET6 {
       size = 16;
     }
     let mut i = 0;
@@ -196,13 +198,13 @@ impl UdpConn {
       return Vec<u8>::new();
     }
     let mut out = Vec<u8>::new();
-    let family = addr.get(0) as i32;
+    let family = sockaddr_family(addr.get(0), addr.get(1));
     let mut from = 4;
     let mut size = 4;
-    if family == UDP_AF_INET6 {
+    if family == AF_INET6 {
       from = 8;
       size = 16;
-    } else if family != UDP_AF_INET {
+    } else if family != AF_INET {
       return out;
     }
     let mut k = 0;

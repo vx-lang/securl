@@ -54,6 +54,7 @@ It runs until it is killed.
 """
 import http.server
 import os
+import resource
 import select
 import socket
 import socketserver
@@ -745,16 +746,28 @@ class MuteHandler(socketserver.BaseRequestHandler):
 HOLES = []
 
 
+# The most connections that fill the queue of a hole.
+HOLE_FILLERS = 300
+
+
+class NoHole(Exception):
+    """The system answers each connect to a listener, however full its queue."""
+
+
 def hole(family, host, port):
     """A listener at host:port that never answers a connect: its queue of connections is full,
-    so the system drops each SYN, and the client waits until it gives up. Gives the port."""
+    so the system drops each SYN, and the client waits until it gives up. Gives the port.
+
+    Connections fill the queue until one of them waits for an answer: the second one on Linux,
+    whose queue of `listen(0)` holds one, and a later one on macOS. Raises NoHole when none
+    waits."""
     sock = socket.socket(family, socket.SOCK_STREAM)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     sock.bind((host, port))
     sock.listen(0)
     HOLES.append(sock)
     port = sock.getsockname()[1]
-    for _ in range(2):
+    for n in range(HOLE_FILLERS):
         filler = socket.socket(family, socket.SOCK_STREAM)
         filler.setblocking(False)
         try:
@@ -762,7 +775,9 @@ def hole(family, host, port):
         except BlockingIOError:
             pass
         HOLES.append(filler)
-    return port
+        if n >= 1 and not select.select([], [filler], [], 0.1)[1]:
+            return port
+    raise NoHole()
 
 
 def hole_ports(https_port):
@@ -771,7 +786,7 @@ def hole_ports(https_port):
     for _ in range(50):
         try:
             port = hole(socket.AF_INET6, "::1", 0)
-        except OSError:
+        except (OSError, NoHole):
             return 0, 0, None
         try:
             web = Server(("127.0.0.1", port), Handler)
@@ -782,17 +797,27 @@ def hole_ports(https_port):
     else:
         return 0, 0, None
     for _ in range(50):
-        both = hole(socket.AF_INET6, "::1", 0)
+        try:
+            both = hole(socket.AF_INET6, "::1", 0)
+        except NoHole:
+            return 0, 0, None
         try:
             hole(socket.AF_INET, "127.0.0.1", both)
         except OSError:
             continue
+        except NoHole:
+            return 0, 0, None
         time.sleep(0.2)
         return port, both, web
     return 0, 0, None
 
 
 def main():
+    # The fillers of the holes are many open files on macOS.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    want = 4096 if hard == resource.RLIM_INFINITY else min(4096, hard)
+    if soft != resource.RLIM_INFINITY and soft < want:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(os.path.join(CERT_DIR, "server.pem"),
                             os.path.join(CERT_DIR, "server.key"))

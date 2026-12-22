@@ -1,0 +1,82 @@
+// The numbers and layouts of Linux that securl needs, and the error number of the last call to
+// the C library. The Makefile picks this folder as the package `os` on Linux, and src/os/darwin
+// on macOS. Both files give the same names.
+//
+// TRUSTED CODE: `os_errno` reads the `errno` of the C library.
+import core::ptr;
+import std::vec;
+
+extern "C" {
+  fn __errno_location() -> *mut i32;
+}
+
+/// The error number of the last call to the C library that failed.
+pub fn os_errno() -> i32 {
+  return unsafe { *__errno_location() };
+}
+
+/// Whether the system is macOS, for the line of `-V`.
+pub const IS_MACOS : bool = false;
+
+// Address families, and the type of a UDP socket.
+pub const AF_INET : i32 = 2;
+pub const AF_INET6 : i32 = 10;
+pub const SOCK_DGRAM : i32 = 2;
+// The flags of `socket` for a socket that does not block and closes on exec: SOCK_NONBLOCK and
+// SOCK_CLOEXEC.
+pub const SOCK_NONBLOCK_CLOEXEC : i32 = 526336;
+
+/// Start the `struct sockaddr_in` or `sockaddr_in6` of `size` bytes for `family` in `out`: its
+/// family in 16 bits, little-endian here.
+pub fn start_sockaddr(out : &mut Vec<u8>, family : i32, _size : i32) -> void {
+  out.push(family as u8);
+  out.push(0u8);
+}
+
+/// The family of a `sockaddr` whose first two bytes are `b0` and `b1`.
+pub fn sockaddr_family(b0 : u8, b1 : u8) -> i32 {
+  return (b0 as i32) + (b1 as i32) * 256;
+}
+
+// Socket options. SO_PRIORITY is -1 where the system has none.
+pub const SOL_SOCKET : i32 = 1;
+pub const SO_KEEPALIVE : i32 = 9;
+pub const SO_PRIORITY : i32 = 12;
+pub const IPPROTO_IP : i32 = 0;
+pub const IP_TOS : i32 = 1;
+pub const IPPROTO_TCP : i32 = 6;
+pub const TCP_NODELAY : i32 = 1;
+pub const TCP_KEEPIDLE : i32 = 4;
+pub const TCP_KEEPINTVL : i32 = 5;
+pub const TCP_KEEPCNT : i32 = 6;
+pub const IPPROTO_IPV6 : i32 = 41;
+pub const IPV6_TCLASS : i32 = 67;
+
+// Error numbers.
+pub const EPERM : i32 = 1;
+pub const ENOENT : i32 = 2;
+pub const ENXIO : i32 = 6;
+pub const EACCES : i32 = 13;
+pub const ENODEV : i32 = 19;
+pub const EINVAL : i32 = 22;
+pub const EAFNOSUPPORT : i32 = 97;
+pub const EADDRINUSE : i32 = 98;
+pub const EADDRNOTAVAIL : i32 = 99;
+pub const ENETDOWN : i32 = 100;
+pub const ENETUNREACH : i32 = 101;
+pub const ECONNABORTED : i32 = 103;
+pub const ECONNRESET : i32 = 104;
+pub const ETIMEDOUT : i32 = 110;
+pub const ECONNREFUSED : i32 = 111;
+pub const EHOSTDOWN : i32 = 112;
+pub const EHOSTUNREACH : i32 = 113;
+
+// A `struct utsname` is six names of 65 bytes each. The third is the release of the kernel, and
+// the fifth the machine.
+pub const UTS_NAME_BYTES : i32 = 65;
+pub const UTS_RELEASE_AT : i32 = 130;
+pub const UTS_MACHINE_AT : i32 = 260;
+
+// A `struct termios` is 60 bytes: four flag words of 32 bits, then the line discipline, the
+// control characters and the two speeds. Its fourth word, `c_lflag`, has the ECHO bit.
+pub const TERMIOS_LFLAG_WORD : i32 = 3;

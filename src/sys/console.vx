@@ -10,6 +10,7 @@
 // right to standard input too.
 
 import core::ptr;
+import os::system;
 import std::io;
 import std::vec;
 
@@ -57,15 +58,24 @@ pub fn local_time_of_day(seconds : i64) -> i32 {
   return tm.get(2) * 3600 + tm.get(1) * 60 + tm.get(0);
 }
 
-// A `struct utsname` of Linux is six names of 65 bytes each, and the fifth is the machine.
-const UTS_NAME_BYTES : i32 = 65;
-const UTS_MACHINE_AT : i32 = 260;
-// More than the 390 bytes, in case a system has longer names.
+// More than a `struct utsname` (os::system has its layout): 390 bytes on Linux and 1280 on
+// macOS.
 const UTSNAME_BYTES : i32 = 1536;
 
-/// The CPU that the system runs, as uname(2) names it, such as `x86_64`, `aarch64` or
-/// `riscv64`, for the line of `-V`. Empty when the C library cannot tell.
+/// The CPU that the system runs, as uname(2) names it, such as `x86_64`, `aarch64`, `riscv64`
+/// or `arm64`, for the line of `-V`. Empty when the C library cannot tell.
 pub fn machine_name() -> Vec<u8> {
+  return uname_field(UTS_MACHINE_AT);
+}
+
+/// The release of the kernel, as uname(2) names it, such as `24.6.0` on macOS. Empty when the C
+/// library cannot tell.
+pub fn release_name() -> Vec<u8> {
+  return uname_field(UTS_RELEASE_AT);
+}
+
+/// The name at `start` in the `struct utsname` of the system.
+fn uname_field(start : i32) -> Vec<u8> {
   let mut names = Vec<u8>::new();
   let mut i = 0;
   while i < UTSNAME_BYTES {
@@ -76,18 +86,17 @@ pub fn machine_name() -> Vec<u8> {
   if unsafe { uname(names.as_mut_ptr()) } != 0 {
     return name;
   }
-  let mut at = UTS_MACHINE_AT;
-  while at < UTS_MACHINE_AT + UTS_NAME_BYTES && names.get(at) != 0u8 {
+  let mut at = start;
+  while at < start + UTS_NAME_BYTES && names.get(at) != 0u8 {
     name.push(names.get(at));
     at = at + 1;
   }
   return name;
 }
 
-// A `struct termios` of Linux is 60 bytes: four flag words, then the line discipline, the
-// control characters and the two speeds. Its fourth word, `c_lflag`, has the ECHO bit.
-const TERMIOS_WORDS : i32 = 16;
-const LFLAG_WORD : i32 = 3;
+// More than a `struct termios` (os::system has the word with its ECHO bit): 60 bytes on Linux
+// and 72 on macOS.
+const TERMIOS_WORDS : i32 = 32;
 const ECHO : u32 = 8u32;
 const TCSANOW : i32 = 0;
 const TCSAFLUSH : i32 = 2;
@@ -124,7 +133,7 @@ pub fn quiet_terminal(_stdin : &mut Stdin) -> QuietTerminal {
     for w in saved.iter() {
       quiet.push(*w);
     }
-    quiet[LFLAG_WORD] = quiet.get(LFLAG_WORD) & (ECHO ^ 4294967295u32);
+    quiet[TERMIOS_LFLAG_WORD] = quiet.get(TERMIOS_LFLAG_WORD) & (ECHO ^ 4294967295u32);
     echo_off = unsafe { tcsetattr(fd, TCSANOW, quiet.as_mut_ptr() as *const u32) } == 0;
   }
   return QuietTerminal { fd : fd, opened : opened, saved : saved, echo_off : echo_off };

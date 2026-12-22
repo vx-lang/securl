@@ -2,31 +2,16 @@
 //
 // TRUSTED CODE. `std::net::TcpStream` sets no socket options, so this file calls `setsockopt`
 // of the C library on the file descriptor of the stream, and `getsockname` for its address
-// family. The numbers of the options are the ones of Linux.
+// family. The numbers of the options are the ones of the system (os::system).
 import core::ptr;
+import os::system;
 import std::net;
 import std::vec;
 
 extern "C" {
   fn setsockopt(fd : i32, level : i32, name : i32, value : *const i32, len : u32) -> i32;
   fn getsockname(fd : i32, addr : *mut u8, len : *mut u32) -> i32;
-  fn __errno_location() -> *mut i32;
 }
-
-const SOL_SOCKET : i32 = 1;
-const SO_KEEPALIVE : i32 = 9;
-const IPPROTO_TCP : i32 = 6;
-const TCP_KEEPIDLE : i32 = 4;
-const TCP_KEEPINTVL : i32 = 5;
-const TCP_KEEPCNT : i32 = 6;
-const TCP_NODELAY : i32 = 1;
-const SO_PRIORITY : i32 = 12;
-const IPPROTO_IP : i32 = 0;
-const IP_TOS : i32 = 1;
-const IPPROTO_IPV6 : i32 = 41;
-const IPV6_TCLASS : i32 = 67;
-const SOCKET_AF_INET : i32 = 2;
-const SOCKET_AF_INET6 : i32 = 10;
 
 /// Set the option `name` of `level` to the number `value`. Gives false when the system says no.
 fn set_option(fd : i32, level : i32, name : i32, value : i32) -> bool {
@@ -63,7 +48,7 @@ fn set_option_errno(fd : i32, level : i32, name : i32, value : i32) -> i32 {
   if set_option(fd, level, name, value) {
     return 0;
   }
-  return unsafe { *__errno_location() };
+  return os_errno();
 }
 
 /// The address family of the socket `fd`, as its local address gives it, or 0.
@@ -80,8 +65,7 @@ fn family_of(fd : i32) -> i32 {
   if unsafe { getsockname(fd, addr.as_mut_ptr(), len.as_mut_ptr()) } != 0 {
     return 0;
   }
-  // `sa_family`, in the byte order of the machine, little-endian here.
-  return (addr.get(0) as i32) + (addr.get(1) as i32) * 256;
+  return sockaddr_family(addr.get(0), addr.get(1));
 }
 
 /// Set the type of service of the packets of the socket `fd` to `tos`, as curl's
@@ -89,10 +73,10 @@ fn family_of(fd : i32) -> i32 {
 /// Gives 0, or the error number of the system.
 pub fn set_tos(fd : i32, tos : i32) -> i32 {
   let family = family_of(fd);
-  if family == SOCKET_AF_INET {
+  if family == AF_INET {
     return set_option_errno(fd, IPPROTO_IP, IP_TOS, tos);
   }
-  if family == SOCKET_AF_INET6 {
+  if family == AF_INET6 {
     return set_option_errno(fd, IPPROTO_IPV6, IPV6_TCLASS, tos);
   }
   return 0;
@@ -100,7 +84,10 @@ pub fn set_tos(fd : i32, tos : i32) -> i32 {
 
 /// Set the priority of the packets of the socket `fd` (SO_PRIORITY), as curl's
 /// `--vlan-priority` does. Gives 0, or the error number of the system: above 6, Linux wants
-/// CAP_NET_ADMIN.
+/// CAP_NET_ADMIN. As in curl, a system with no SO_PRIORITY, such as macOS, does nothing.
 pub fn set_priority(fd : i32, priority : i32) -> i32 {
+  if SO_PRIORITY < 0 {
+    return 0;
+  }
   return set_option_errno(fd, SOL_SOCKET, SO_PRIORITY, priority);
 }

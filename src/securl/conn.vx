@@ -4,6 +4,7 @@ import core::mem;
 import core::option;
 import core::result;
 import core::time;
+import os::system;
 import std::net;
 import std::string;
 import std::sync::channel;
@@ -246,7 +247,7 @@ pub fn no_bind() -> LocalBind {
 }
 
 /// What `connect_from` gives when the server has no address of the family of the local one.
-const BIND_FAMILY_ERRNO : i32 = 97;
+const BIND_FAMILY_ERRNO : i32 = EAFNOSUPPORT;
 
 /// A connect that failed: why, and the local address of the socket for curl's `-v`, empty when
 /// it had none. It is the `ConnectFailure` of `std::net`, which only `std::net` can make
@@ -614,7 +615,7 @@ bind : &LocalBind, zone_scope_id : u32, notes : &mut Vec<Vec<u8>>)
   // As libcurl's `bindlocal`, the socket goes on the network device first. For `if!NAME` and a
   // plain `NAME` that is all: no address is bound. Where the system does not bind the socket to
   // the device, libcurl binds an address of the device instead.
-  let mut device_errno = 19;
+  let mut device_errno = ENODEV;
   let mut also_device = false;
   let mut device_text = String::new();
   match to_string(&bind.device) {
@@ -791,7 +792,7 @@ fn push_ip_port(m : &mut Vec<u8>, address : &Vec<u8>) -> void {
   append(m, &range_of(address, colon + 1, address.len()));
 }
 
-/// What the C library's `strerror` says for the error of a connect.
+/// What the C library's `strerror` says for the error of a connect, in the words of glibc.
 fn connect_error_text(e : NetError) -> Vec<u8> {
   match e {
     NetError::Refused() => {
@@ -807,46 +808,49 @@ fn connect_error_text(e : NetError) -> Vec<u8> {
       if code == 0 {
         return lit("Success");
       }
-      if code == 2 {
+      if code == ENOENT {
         return lit("No such file or directory");
       }
-      if code == 1 {
+      if code == EPERM {
         return lit("Operation not permitted");
       }
-      if code == 13 {
+      if code == ENXIO {
+        return lit("No such device or address");
+      }
+      if code == EACCES {
         return lit("Permission denied");
       }
-      if code == 19 {
+      if code == ENODEV {
         return lit("No such device");
       }
-      if code == 22 {
+      if code == EINVAL {
         return lit("Invalid argument");
       }
-      if code == 97 {
+      if code == EAFNOSUPPORT {
         return lit("Address family not supported by protocol");
       }
-      if code == 98 {
+      if code == EADDRINUSE {
         return lit("Address already in use");
       }
-      if code == 99 {
+      if code == EADDRNOTAVAIL {
         return lit("Cannot assign requested address");
       }
-      if code == 100 {
+      if code == ENETDOWN {
         return lit("Network is down");
       }
-      if code == 101 {
+      if code == ENETUNREACH {
         return lit("Network is unreachable");
       }
-      if code == 103 {
+      if code == ECONNABORTED {
         return lit("Software caused connection abort");
       }
-      if code == 110 {
+      if code == ETIMEDOUT {
         return lit("Connection timed out");
       }
-      if code == 112 {
+      if code == EHOSTDOWN {
         return lit("Host is down");
       }
-      if code == 113 {
+      if code == EHOSTUNREACH {
         return lit("No route to host");
       }
       let mut m = lit("Unknown error ");

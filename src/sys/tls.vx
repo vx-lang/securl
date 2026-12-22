@@ -31,6 +31,7 @@ import core::ptr;
 import core::result;
 import core::sync::atomic;
 import core::time;
+import os::system;
 import std::fs;
 import std::net;
 import std::string;
@@ -384,8 +385,6 @@ const SSL_CTRL_SET_READ_AHEAD : i32 = 41;
 // The buffer of OpenSSL for the records that a read takes: a few of 16 KB.
 const READ_AHEAD_BYTES : u64 = 65536u64;
 const SSL_MODE_ENABLE_PARTIAL_WRITE : i64 = 1i64;
-// The system's error number for a port where nothing listens.
-const ECONNREFUSED : u64 = 111u64;
 const CURLE_COULDNT_CONNECT : i32 = 7;
 
 // Values from the OpenSSL headers.
@@ -2807,7 +2806,9 @@ fn read_failure(e : i32, r : i32) -> TlsError {
     if r < 0 {
       // The socket's failure, and then libcurl's OpenSSL code says it again.
       let mut e = tls_error(CURLE_RECV_ERROR, lit("Recv failure: Connection reset by peer"));
-      e.note = lit("OpenSSL SSL_read: Connection reset by peer, errno 104");
+      let mut note = lit("OpenSSL SSL_read: Connection reset by peer, errno ");
+      push_bytes(&mut note, &u64_text(ECONNRESET as u64));
+      e.note = note;
       return e;
     }
     return tls_error(CURLE_RECV_ERROR, lit("Connection closed abruptly"));
@@ -3452,7 +3453,7 @@ fn quic_handshake_error(ssl : *mut i8, identity : &PeerIdentity) -> TlsError {
     if first == 0u64 {
       first = code;
     }
-    if errno_of(code) == ECONNREFUSED {
+    if errno_of(code) == ECONNREFUSED as u64 {
       refused = true;
     }
     k = k + 1;

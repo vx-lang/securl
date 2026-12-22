@@ -73,6 +73,9 @@ update its table in `docs/testing.md`.
 3. Write the notes: a line on what the release is about, then short points on security,
    features, fixes, tests, how to build, and what is not done. Links go to the tag
    (`blob/vX.Y.Z/...`), not to `main`. Then
-   `gh release create vX.Y.Z --title "securl X.Y.Z" --notes-file notes.md`. There are no
-   binaries: vxc builds for the CPU it runs on.
-4. The next change to `CHANGELOG.md` starts a new `## Unreleased` section above the release.
+   `gh release create vX.Y.Z --title "securl X.Y.Z" --notes-file notes.md`.
+4. Add the macOS package that CI made for that commit, from the run of `macos.yml`:
+   `gh run download RUN -n securl-macos-arm64`, then
+   `gh release upload vX.Y.Z securl-macos-arm64.tar.gz`. Linux gets no binary: vxc builds for
+   the CPU that it runs on.
+5. The next change to `CHANGELOG.md` starts a new `## Unreleased` section above the release.

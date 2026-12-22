@@ -35,8 +35,15 @@ VXC       ?= vxc
 VXFLAGS   ?= -O2
 # The folder that holds libvx_std_core, the runtime of Vx programs.
 VX_LIBDIR ?= $(HOME)/.vx/current/lib
-# vxc runs the LLVM tools, such as mlir-translate, from PATH.
+# The system: linux, or darwin on macOS. The package `os` is src/os/$(OS), its numbers.
+OS        := $(shell uname -s | tr A-Z a-z)
+# vxc runs the LLVM tools, such as mlir-translate, from PATH: apt.llvm.org's LLVM 22 on Linux,
+# and Homebrew's on macOS.
+ifeq ($(OS),darwin)
+LLVM_BIN  ?= /opt/homebrew/opt/llvm@22/bin
+else
 LLVM_BIN  ?= /usr/lib/llvm-22/bin
+endif
 CURL_SRC  ?= $(HOME)/curl-src
 JOBS      ?= 4
 # The commit of Vx that securl builds with, for the runtime of a build for another CPU.
@@ -85,13 +92,15 @@ else
   TLS_LIBS = $(OPENSSL_BUILD)/libssl.a $(OPENSSL_BUILD)/libcrypto.a -ldl -lpthread
 endif
 
-# Only `sys` may hold trusted code. The compiler refuses any `unsafe`, `extern`, `mlir!`,
-# `extern impl` or `unsafe impl` in the other packages: `securl` (the protocol code), `cli`
-# (the tool) and `disk` (its files). src/main.vx, outside any package, only calls `cli`.
-PKGS = --package sys=src/sys --package securl=src/securl --package disk=src/disk \
-  --package cli=src/cli --no-trusted-code securl --no-trusted-code disk --no-trusted-code cli
+# Only `sys`, and `os` for the error number of the system, may hold trusted code. The compiler
+# refuses any `unsafe`, `extern`, `mlir!`, `extern impl` or `unsafe impl` in the other packages:
+# `securl` (the protocol code), `cli` (the tool) and `disk` (its files). src/main.vx, outside
+# any package, only calls `cli`.
+PKGS = --package os=src/os/$(OS) --package sys=src/sys --package securl=src/securl \
+  --package disk=src/disk --package cli=src/cli \
+  --no-trusted-code securl --no-trusted-code disk --no-trusted-code cli
 
-SRCS = $(wildcard src/*.vx src/sys/*.vx src/securl/*.vx src/disk/*.vx src/cli/*.vx)
+SRCS = $(wildcard src/*.vx src/os/$(OS)/*.vx src/sys/*.vx src/securl/*.vx src/disk/*.vx src/cli/*.vx)
 LIBS = -L $(VX_LIBDIR) -lvx_std_core -Wl,-rpath,$(VX_LIBDIR)
 
 all: $(BUILD)/securl
@@ -137,7 +146,7 @@ audit:
 
 unit: $(TLS_DEPS) $(VX_RUNTIME)
 	VXC="$(VXC)" VX_LIBDIR="$(VX_LIBDIR)" LLVM_BIN="$(LLVM_BIN)" TLS_LIBS="$(TLS_LIBS)" \
-	  HOST="$(HOST)" CC="$(CC)" OUT="$(CURDIR)/$(BUILD)/unit" ./tests/unit/run.sh
+	  HOST="$(HOST)" CC="$(CC)" OS="$(OS)" OUT="$(CURDIR)/$(BUILD)/unit" ./tests/unit/run.sh
 
 test: $(BUILD)/securl
 	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/run-curl-tests.sh $(CURL_SRC) $(TESTS)
@@ -146,7 +155,7 @@ test: $(BUILD)/securl
 FUZZ_TIME ?= 60
 fuzz: $(TLS_DEPS)
 	VXC="$(VXC)" VX_LIBDIR="$(VX_LIBDIR)" LLVM_BIN="$(LLVM_BIN)" TLS_LIBS="$(TLS_LIBS)" \
-	  tools/build-fuzzers.sh
+	  OS="$(OS)" tools/build-fuzzers.sh
 	tools/run-fuzzers.sh $(FUZZ_TIME)
 
 # The TLS tests, against local servers with the test certificates in tests/tls/certs.
@@ -196,20 +205,30 @@ docs:
 
 # securl, Vx's runtime library, which it loads, and the man page, under PREFIX. The installed
 # binary looks for the library next to it, so the Vx build may go away. patchelf comes with the
-# Vx build (tools/build-vx.sh).
+# Vx build (tools/build-vx.sh). On macOS, install_name_tool of Xcode does its work.
 PREFIX ?= /usr/local
 BINDIR = $(DESTDIR)$(PREFIX)/bin
 LIBDIR = $(DESTDIR)$(PREFIX)/lib/securl
 MANDIR = $(DESTDIR)$(PREFIX)/share/man/man1
+ifeq ($(OS),darwin)
+VX_LIB = libvx_std_core.dylib
+else
+VX_LIB = libvx_std_core.so
+endif
 install: build/securl
 	install -d $(BINDIR) $(LIBDIR) $(MANDIR)
 	install -m 755 build/securl $(BINDIR)/securl
-	install -m 644 $(VX_LIBDIR)/libvx_std_core.so $(LIBDIR)/libvx_std_core.so
+	install -m 644 $(VX_LIBDIR)/$(VX_LIB) $(LIBDIR)/$(VX_LIB)
+ifeq ($(OS),darwin)
+	install_name_tool -delete_rpath $(VX_LIBDIR) -add_rpath @executable_path/../lib/securl \
+	  $(BINDIR)/securl
+else
 	patchelf --set-rpath '$$ORIGIN/../lib/securl' $(BINDIR)/securl
+endif
 	install -m 644 man/securl.1 $(MANDIR)/securl.1
 
 uninstall:
-	rm -f $(BINDIR)/securl $(LIBDIR)/libvx_std_core.so $(MANDIR)/securl.1
+	rm -f $(BINDIR)/securl $(LIBDIR)/$(VX_LIB) $(MANDIR)/securl.1
 	-rmdir $(LIBDIR)
 
 # `clean` keeps the OpenSSL build, which takes minutes. `distclean` removes it too.
