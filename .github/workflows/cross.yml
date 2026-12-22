@@ -132,7 +132,7 @@ jobs:
           - arch: riscv64
             runner: ubuntu-24.04-riscv
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       SECURL: ${{ github.workspace }}/build/${{ matrix.arch }}/securl
       LD_LIBRARY_PATH: ${{ github.workspace }}/build/${{ matrix.arch }}/vx-runtime
@@ -156,11 +156,35 @@ jobs:
         run: tests/tls/run.sh
       - name: HTTP/2 tests
         run: tests/h2/run.sh
+      # PyPI has no RISC-V wheels of cryptography and cffi, which aioquic needs, so pip builds
+      # them, with Rust and the headers of libffi and OpenSSL. The cache keeps what it builds.
+      - name: Restore the wheels of pip
+        id: wheels
+        if: matrix.arch == 'riscv64'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-riscv64-${{ hashFiles('tests/h2/run.sh', 'tests/h3/run.sh') }}
+      - name: What pip needs to build them
+        if: matrix.arch == 'riscv64' && steps.wheels.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libffi-dev libssl-dev pkg-config
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: HTTP/3 tests
+        timeout-minutes: 90
         run: tests/h3/run.sh
+      - name: Save the wheels of pip
+        if: ${{ !cancelled() && matrix.arch == 'riscv64' && steps.wheels.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-riscv64-${{ hashFiles('tests/h2/run.sh', 'tests/h3/run.sh') }}
       # As in the build workflow, for this CPU.
       - name: Build curl's test servers, stunnel and nghttpx
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq gcc-14 g++-14 cmake pkg-config
           make openssl-dev
           git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
