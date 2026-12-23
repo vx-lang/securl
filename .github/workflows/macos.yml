@@ -13,7 +13,8 @@ env:
   CURL_COMMIT: 2f5c65743b4af7f8cc0bd0305740237bd054774c
 jobs:
   test:
-    runs-on: macos-15
+    # macos-14, as GitHub often had no runner of macos-15 free. Both have an M1.
+    runs-on: macos-14
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +29,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-aarch64-darwin
+          key: vx-${{ env.VX_COMMIT }}-aarch64-macos14
       - name: Build Vx
         if: steps.vx.outputs.cache-hit != 'true'
         run: |
@@ -39,7 +40,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ~/vx
-          key: vx-${{ env.VX_COMMIT }}-aarch64-darwin
+          key: vx-${{ env.VX_COMMIT }}-aarch64-macos14
       # The tests use GNU tools, such as `timeout` and `sha256sum`, and the openssl command of
       # OpenSSL 3, not the LibreSSL of macOS. Linux has all of 127.0.0.0/8 on its loopback
       # interface, and macOS only 127.0.0.1, so 127.0.0.2 gets an alias.
