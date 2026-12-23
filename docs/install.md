@@ -75,8 +75,8 @@ make unit test-tls test-h2 test-h3
 CI builds a package for each commit (`securl-macos-arm64` in the run of `macos.yml`), with
 `bin/securl`, its library and its man page. It runs on any Mac with Apple Silicon, as the
 runner has an M1. It is not signed, so macOS refuses it when a browser downloaded it. Remove the
-mark of the download from its folder first: `xattr -dr com.apple.quarantine .`. The work is in
-[#53](https://github.com/vx-lang/securl/issues/53).
+mark of the download from its folder first: `xattr -dr com.apple.quarantine .`. Signing is
+[#54](https://github.com/vx-lang/securl/issues/54).
 
 ## Install
 
