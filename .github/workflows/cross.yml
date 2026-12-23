@@ -5,9 +5,11 @@
 # its tests again on a machine of its CPU, with no qemu: GitHub's ARM64 runner, and a RISC-V
 # runner of the RISE project (https://riseproject.dev).
 name: cross
+# Run it by hand from the Actions page too, as when no runner of a CPU was free.
 on:
   push:
   pull_request:
+  workflow_dispatch:
 env:
   VX_COMMIT: cdb3b839b114d5186c59fe36916b69c8d82d0f78
   RUST_VERSION: 1.98.1

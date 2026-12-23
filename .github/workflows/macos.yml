@@ -2,9 +2,11 @@
 # tools/build-vx.sh builds Vx at VX_COMMIT, here against Homebrew's LLVM 22 as Vx's own release
 # does, and the cache keeps it in ~/vx.
 name: macos
+# Run it by hand from the Actions page too, as when GitHub had no macOS runner free.
 on:
   push:
   pull_request:
+  workflow_dispatch:
 env:
   VX_COMMIT: cdb3b839b114d5186c59fe36916b69c8d82d0f78
   RUST_VERSION: 1.98.1
