@@ -159,17 +159,21 @@ jobs:
       - name: HTTP/2 tests
         run: tests/h2/run.sh
       # PyPI has no RISC-V wheels of cryptography and cffi, which aioquic needs, so pip builds
-      # them, with Rust and the headers of libffi and OpenSSL. The cache keeps what it builds.
-      - name: Restore the wheels of pip
-        id: wheels
+      # them, with Rust and the headers of libffi and OpenSSL, in some 40 minutes. The cache
+      # keeps the virtualenv of tests/h3/run.sh with them.
+      - name: Restore the virtualenv of the HTTP/3 tests
+        id: venv
         if: matrix.arch == 'riscv64'
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/pip
-          key: pip-riscv64-${{ hashFiles('tests/h2/run.sh', 'tests/h3/run.sh') }}
-      - name: What pip needs to build them
-        if: matrix.arch == 'riscv64' && steps.wheels.outputs.cache-hit != 'true'
+          path: build/h3-venv
+          key: h3-venv-riscv64-${{ hashFiles('tests/h3/run.sh') }}
+      - name: What pip needs to build aioquic
+        if: matrix.arch == 'riscv64'
         run: |
+          if build/h3-venv/bin/python -c "import aioquic.quic.connection" 2> /dev/null; then
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq libffi-dev libssl-dev pkg-config
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -177,12 +181,12 @@ jobs:
       - name: HTTP/3 tests
         timeout-minutes: 90
         run: tests/h3/run.sh
-      - name: Save the wheels of pip
-        if: ${{ !cancelled() && matrix.arch == 'riscv64' && steps.wheels.outputs.cache-hit != 'true' }}
+      - name: Save the virtualenv of the HTTP/3 tests
+        if: ${{ !cancelled() && matrix.arch == 'riscv64' && steps.venv.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
-          path: ~/.cache/pip
-          key: pip-riscv64-${{ hashFiles('tests/h2/run.sh', 'tests/h3/run.sh') }}
+          path: build/h3-venv
+          key: h3-venv-riscv64-${{ hashFiles('tests/h3/run.sh') }}
       # As in the build workflow, for this CPU.
       - name: Build curl's test servers, stunnel and nghttpx
         run: |
@@ -191,11 +195,19 @@ jobs:
           make openssl-dev
           git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
           git -C ~/curl-src checkout --detach "$CURL_COMMIT"
+          # On RISC-V, OpenSSL's AES code calls AES_set_encrypt_key with a jump of at most 1 MB.
+          # In libcurl.so the jump goes through the PLT, which is further away, so the link
+          # fails. With --exclude-libs, libcurl.so does not export the symbols of OpenSSL, and
+          # the jump goes straight to the function.
+          link=
+          if [ "${{ matrix.arch }}" = riscv64 ]; then
+            link=-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL
+          fi
           cmake -S ~/curl-src -B ~/curl-src/build -DCURL_ENABLE_SSL=ON -DCURL_USE_OPENSSL=ON \
             -DOPENSSL_USE_STATIC_LIBS=ON -DOPENSSL_ROOT_DIR="$PWD/build/openssl-dev/usr/local" \
             -DCURL_USE_LIBPSL=OFF -DUSE_LIBIDN2=OFF -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF \
             -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DCURL_USE_LIBSSH2=OFF -DCURL_DISABLE_LDAP=ON \
-            -DBUILD_TESTING=ON
+            -DBUILD_TESTING=ON $link
           cmake --build ~/curl-src/build -j4
           cmake --build ~/curl-src/build --target testdeps -j4
           CC=gcc-14 CXX=g++-14 JOBS=4 tools/build-test-tools.sh
