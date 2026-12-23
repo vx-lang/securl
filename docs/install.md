@@ -51,7 +51,7 @@ target `riscv64gc-unknown-linux-gnu`, and passes the same tests. The work on bot
 
 ## macOS
 
-securl builds on macOS 14 or later on Apple Silicon. Intel Macs are not supported, as no Vx runs
+securl builds on macOS 15 or later on Apple Silicon. Intel Macs are not supported, as no Vx runs
 there. Vx builds against Homebrew's LLVM 22, and the Makefile finds it there:
 
 ```sh
