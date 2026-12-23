@@ -10,7 +10,8 @@
   tests run it under qemu, where it passes all of them. CI does the same, and then runs the
   build again on an ARM64 machine (#51).
   `tools/build-vx-runtime.sh` builds Vx's runtime library for ARM64, as no Vx release has it
-  yet. `ARCH=riscv64` builds for RISC-V too, and CI tests it as well (#52).
+  yet. `ARCH=riscv64` builds for RISC-V too, and CI tests it the same way, on a RISC-V
+  machine of the RISE project too (#52).
 - **macOS:** securl builds on macOS on Apple Silicon and passes its tests there, and CI makes a
   package of it for each commit (#53). The numbers of the system, such as its error numbers and
   the layout of a socket address, come from a package of their own, `src/os/linux` or

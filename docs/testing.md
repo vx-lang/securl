@@ -107,7 +107,8 @@ they got most of them.
 `.github/workflows/build.yml` builds securl, runs the audit and the unit, TLS, HTTP/2, HTTP/3
 and fuzz tests, and the supported curl tests. A failure not in the known list fails the run.
 `.github/workflows/cross.yml` builds securl for ARM64 and RISC-V and runs the unit, TLS, HTTP/2,
-HTTP/3 and supported curl tests under qemu. Its job `native` then runs the same tests of the
-ARM64 build on an ARM64 runner, with no qemu. `.github/workflows/macos.yml` builds securl on
+HTTP/3 and supported curl tests under qemu. Its job `native` then runs the same tests of each
+build on a machine of its CPU, with no qemu: GitHub's ARM64 runner, and a RISC-V runner of the
+[RISE project](https://riseproject.dev). `.github/workflows/macos.yml` builds securl on
 macOS on Apple Silicon, runs the same tests, and makes the package `securl-macos-arm64`
 ([Install](install.md#macos)).
