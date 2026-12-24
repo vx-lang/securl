@@ -198,7 +198,7 @@ jobs:
           # On RISC-V, OpenSSL's AES code calls AES_set_encrypt_key with a jump of at most 1 MB.
           # In libcurl.so the jump goes through the PLT, which is further away, so the link
           # fails. With --exclude-libs, libcurl.so does not export the symbols of OpenSSL, and
-          # the jump goes straight to the function.
+          # the jump goes straight to the function (openssl/openssl#34684).
           link=
           if [ "${{ matrix.arch }}" = riscv64 ]; then
             link=-DCMAKE_SHARED_LINKER_FLAGS=-Wl,--exclude-libs,ALL
