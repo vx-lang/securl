@@ -46,7 +46,7 @@ Vx's compiler and standard library. Most of them are fixed.
   open). `make task-blocks` checks securl for the second.
 - **Some features are missing**, and scripts stand in for them: Vx has no private fields, so
   `tools/check-secrets.sh` keeps passwords in the files that handle them, and string literals
-  are raw pointers, so `tools/check-no-pointers.sh` keeps pointers in `src/sys`.
+  are raw pointers, so `tools/check-no-pointers.sh` keeps pointers in `src/sys` and `src/os`.
 - **Integer overflow wraps.** It cannot write outside a buffer, but it can give a wrong length,
   so securl checks the sizes that a server sends.
 - **A few cases are slower.** zstd decoding takes 1.3 times curl's time, and an HTTP/3 upload

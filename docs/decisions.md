@@ -10,12 +10,13 @@ securl copies curl's quirks too, and an option that securl lacks fails with exit
 
 securl is the command-line tool only. It has no library API as libcurl does.
 
-## Vx, with trusted code in one directory
+## Vx, with trusted code in two directories
 
 Vx gives memory safety without a garbage collector, compiles through LLVM, and has capability
-types. Code that may call C or use raw pointers is "trusted", and securl keeps all of it in
-`src/sys`, where `make audit` lists it. Vx is young: securl builds with a Vx commit newer than
-the last release, and [Vx issues](vx-issues.md) lists the compiler bugs found on the way.
+types. Code that may call C or use raw pointers is "trusted", and securl keeps it in `src/sys`,
+except the two items that read the error number of the system, which are in `src/os`.
+`make audit` lists it all. Vx is young: securl builds with a Vx commit newer than the last
+release, and [Vx issues](vx-issues.md) lists the compiler bugs found on the way.
 
 ## OpenSSL for TLS and QUIC
 

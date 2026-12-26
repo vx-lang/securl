@@ -42,8 +42,9 @@
     and no <code>free</code>, and every index is checked. <a href="docs/advisories.html">All 239</a></p>
   </div>
   <div>
-    <p class="big">One door to C</p>
-    <p>Only <code>src/sys</code> may call C. The parsers get no rights to the network, the
+    <p class="big">Two doors to C</p>
+    <p>Only <code>src/sys</code> and <code>src/os</code> may call C, and <code>make audit</code>
+    lists each call. The parsers get no rights to the network, the
     files or the environment.</p>
   </div>
 </section>

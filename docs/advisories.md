@@ -20,17 +20,18 @@ checked again, as [Releasing](releasing.md) says.
 
 ## What the types rule out
 
-A third of the advisories, 82, are memory bugs: buffer overflows and over-reads, use after
-free, double free. securl's code outside `src/sys` builds with `--no-trusted-code`: no raw
-pointers, no `free`, and a check on every index of a `Vec`. A bug of this class there stops the
-program with a message; it cannot read or write outside a buffer. 19 of the 82 are in work that
-securl does too, such as its URL, cookie, date and `.netrc` parsers, SOCKS5 (CVE-2023-38545,
-rated High) and HTTP/2; each row names the file. One more, a use after free in TLS session
-caching, cannot happen: securl keeps a session as its bytes, not as an object of OpenSSL.
+A third of the advisories, 82, are memory bugs: buffer overflows and over-reads, use after free,
+double free. securl's code outside `src/sys` and `src/os` builds with `--no-trusted-code`: no
+raw pointers, no `free`, and a check on every index of a `Vec`. A bug of this class there stops
+the program with a message; it cannot read or write outside a buffer. 19 of the 82 are in work
+that securl does too, such as its URL, cookie, date and `.netrc` parsers, SOCKS5
+(CVE-2023-38545, rated High) and HTTP/2; each row names the file. One more, a use after free in
+TLS session caching, cannot happen: securl keeps a session as its bytes, not as an object of
+OpenSSL.
 
 The limits: a stop still fails the transfer, an integer in Vx wraps, and the trusted code has
-no such guarantee: `src/sys` (489 items, 402 of them OpenSSL calls), OpenSSL itself and Vx's
-runtime.
+no such guarantee: `src/sys` and `src/os` (489 items, 402 of them OpenSSL calls), OpenSSL
+itself and Vx's runtime.
 
 ## The other bugs
 

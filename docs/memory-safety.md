@@ -2,7 +2,7 @@
 
 ## What the compiler checks
 
-securl is four Vx packages. The Makefile builds three of them with `--no-trusted-code`:
+securl is five Vx packages. The Makefile builds three of them with `--no-trusted-code`:
 
 | Package | Holds | Trusted code |
 |---|---|---|
@@ -10,13 +10,14 @@ securl is four Vx packages. The Makefile builds three of them with `--no-trusted
 | `cli` (`src/cli`) | the tool: options, files to read, transfers to run | refused by the compiler |
 | `disk` (`src/disk`) | every file that securl opens | refused by the compiler |
 | `sys` (`src/sys`) | OpenSSL, sockets, the list of interfaces, the terminal, byte copies | allowed, and listed |
+| `os` (`src/os/linux` or `src/os/darwin`) | the numbers of the system, such as its error numbers, and the error number of the last call to C | allowed, and listed |
 
 In a package built with `--no-trusted-code`, vxc refuses `unsafe` blocks and functions, `extern`
 functions (calls to C), `mlir!` blocks, `extern impl` and `unsafe impl`. `src/main.vx` sits
 outside the packages, so the flag cannot check it. It is one line, which hands the rights of the
 program to `cli`.
 
-`make audit` lists every trusted item that is left: 489 on 2026-12-20.
+`make audit` lists every trusted item that is left: 489 on 2026-12-26.
 
 | File | Items | What they do |
 |---|---|---|
@@ -26,8 +27,9 @@ program to `cli`.
 | `copy.vx` | 15 | copies of byte ranges, checked before they copy |
 | `udp.vx` | 12 | the UDP socket of QUIC |
 | `hash.vx` | 10 | MD5 and the SHA-2 hashes from OpenSSL, and random bytes, for Digest |
-| `socket.vx` | 6 | socket options such as `TCP_NODELAY` and the type of service |
+| `socket.vx` | 4 | socket options such as `TCP_NODELAY` and the type of service |
 | `text.vx` | 4 | the bytes of string literals |
+| `system.vx` of `src/os` | 2 | the error number of the last call to C: `__errno_location` on Linux, `__error` on macOS |
 
 `capsule.vx` has none. It reads the capsules that a proxy sends in a CONNECT-UDP tunnel, so it
 is safe Vx, in `sys` only because `tls.vx` uses it.
@@ -54,7 +56,8 @@ or change memory. The fuzz tests count each stop as a crash.
   ([#3](https://github.com/vx-lang/securl/issues/3)).
 - **Raw pointers.** Safe Vx may make a raw pointer, for example with `Vec::as_mut_ptr`, though
   only `unsafe` code may read through one. Some functions of `src/sys` read through the pointers
-  they are given, so `tools/check-no-pointers.sh` refuses any pointer outside `src/sys`.
+  they are given, so `tools/check-no-pointers.sh` refuses any pointer outside `src/sys` and
+  `src/os`.
 - **Private fields.** Vx has no private fields yet, so `tools/check-secrets.sh` refuses a read of
   a password outside the four files that handle credentials.
 
@@ -78,7 +81,7 @@ file or a socket, and the compiler checks it.
 
 ## What securl trusts
 
-- The 489 items of `src/sys`, listed by `make audit`.
+- The 489 items of `src/sys` and `src/os`, listed by `make audit`.
 - OpenSSL, for TLS, QUIC, the hashes of Digest and random bytes. It is C.
 - Vx's compiler, its standard library and its runtime. The standard library has trusted code
   of its own: `vxc --audit-library` lists it. Vx is young, and its checks have had bugs, such as
