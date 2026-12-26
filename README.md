@@ -16,7 +16,7 @@ Alt-Svc, proxies, and the gzip, deflate, brotli and zstd decoders.
 [Releases](https://github.com/vx-lang/securl/releases) ·
 [Security](SECURITY.md)
 
-[![How securl works: a video of 1 min 35 s that follows one command through the code](www/media/how-securl-works.png)](https://vx-lang.github.io/securl/media/how-securl-works.webm)
+https://github.com/user-attachments/assets/ef69e3e0-a673-4ff7-830d-22a68814bd71
 
 ## Usage
 
