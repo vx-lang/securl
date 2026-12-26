@@ -58,6 +58,8 @@ h2 { font-size: 1.5em; letter-spacing: -0.01em; margin: 0 0 12px; }
 .facts p { margin: 0; color: var(--muted); }
 .facts .big { font-size: 1.6em; font-weight: 700; color: var(--fg); margin-bottom: 6px; }
 
+.film { display: block; width: 100%; height: auto; margin-top: 16px; border: 1px solid var(--line); border-radius: 10px; background: #f3f3f1; }
+
 table { border-collapse: collapse; width: 100%; margin-top: 12px; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
 th:not(:first-child), td:not(:first-child) { text-align: right; width: 7em; }
