@@ -8,6 +8,8 @@ The documentation is at **[vx-lang.github.io/securl](https://vx-lang.github.io/s
 use securl, its [threat model](https://vx-lang.github.io/securl/docs/threat-model.html), and its
 design. To report a security flaw, see [SECURITY.md](SECURITY.md).
 
+[![How securl works: a video of 1 min 35 s that follows one command through the code](www/media/how-securl-works.png)](https://vx-lang.github.io/securl/media/how-securl-works.webm)
+
 ## Why Vx
 
 - **No trusted code outside `src/sys` and `src/os`.** The protocol code, the tool and its file

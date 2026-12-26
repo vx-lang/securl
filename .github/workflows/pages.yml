@@ -46,6 +46,7 @@ jobs:
           set -eu
           mkdir -p _site/docs
           cp www/index.html www/style.css www/favicon.svg _site/
+          cp -R www/media _site/
           cp -R build/book/* _site/docs/
 
       - name: Check the links
