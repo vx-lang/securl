@@ -76,8 +76,9 @@ curl's (#36). OpenSSL 4.1's QUIC sends datagrams of 1200 bytes
 ([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)), which made the upload
 over HTTP/3 take 1.12 times curl's time. With the patch of `third_party/openssl-patches`, OpenSSL
 probes the path, as curl's ngtcp2 does, and sends 1450 bytes on loopback: 76,876 datagrams for the
-upload in the place of 92,824. Run in turn with curl, 15 times each on a busy machine, the upload
-took 416 ms (curl: 420; securl with no patch: 503).
+upload in the place of 92,824. In `make bench` at 300086b (2026-12-27), the upload took 297 ms
+(curl: 306). Run in turn with curl, 15 times each on a busy machine, it took 416 ms (curl: 420;
+securl with no patch: 503).
 
 ## Task blocks
 

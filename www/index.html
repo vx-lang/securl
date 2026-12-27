@@ -162,15 +162,15 @@
           </tr>
           <tr>
             <td>100 MB upload over HTTP/3</td>
-            <td class="num securl">344 <span class="unit">ms</span></td>
-            <td class="num curl">307 <span class="unit">ms</span></td>
+            <td class="num securl">297 <span class="unit">ms</span></td>
+            <td class="num curl">306 <span class="unit">ms</span></td>
             <td class="cmp">
               <div class="cmp-wrap">
                 <div class="bars" aria-hidden="true">
-                  <span class="bar-securl" style="width: 100%"></span>
-                  <span class="bar-curl" style="width: 89.2%"></span>
+                  <span class="bar-securl" style="width: 97.1%"></span>
+                  <span class="bar-curl" style="width: 100%"></span>
                 </div>
-                <span class="delta slow">+12%</span>
+                <span class="delta even">&minus;3%</span>
               </div>
             </td>
           </tr>
@@ -211,10 +211,11 @@
       <span class="legend-note">Shorter bar and negative % are faster.</span>
     </div>
   </div>
-  <p>securl's zstd decoder takes 1.3 times the time of curl's libzstd. HTTP/3 uploads wait on
-  OpenSSL's QUIC, which sends packets of 1200 bytes where curl's ngtcp2 sends 1452
-  (<a href="https://github.com/openssl/openssl/issues/33398">OpenSSL #33398</a>). The
-  <a href="docs/testing.html#benchmarks">full table</a> has the other cases.</p>
+  <p>securl's zstd decoder takes 1.3 times the time of curl's libzstd. HTTP/3 uploads take curl's
+  time with a patch to OpenSSL's QUIC, which securl carries until OpenSSL has it
+  (<a href="https://github.com/openssl/openssl/issues/33398">OpenSSL #33398</a>). The upload row
+  is from 2026-12-27. The <a href="docs/testing.html#benchmarks">full table</a> has the other
+  cases.</p>
 </section>
 
 <section>
