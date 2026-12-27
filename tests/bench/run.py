@@ -64,8 +64,10 @@ def make_files():
                       ("text.br", [brotli, "-q", "5", "-c"])):
         out = os.path.join(WWW, name)
         if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(text):
-            with open(out, "wb") as f:
+            # A compressor that fails, or is missing, leaves no file that a later run takes.
+            with open(out + ".tmp", "wb") as f:
                 subprocess.run(cmd + [text], stdout=f, check=True)
+            os.replace(out + ".tmp", out)
 
 
 def free_port():
