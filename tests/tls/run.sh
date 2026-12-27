@@ -2890,22 +2890,26 @@ server.serve_forever()
     "http://[::1%25$loop_if]:$v6/" "http://[::1]:$v6/"
   check "--interface of an interface over IPv6" 0 "::1" -sS --interface "if!$loop_if" -o /dev/null \
     -w '%{local_ip}' "http://[::1]:$v6/"
-  # The link-local address of the first interface that is up and not the loopback one, as
-  # libcurl picks it for an address with no zone, from /proc/net/if_inet6 (scope 20 is link).
+  # A link-local address of an interface that is up and not the loopback one, from
+  # /proc/net/if_inet6 (scope 20 is link), and the number of such interfaces. For an address
+  # with no zone, libcurl takes the first of them in the order of getifaddrs(), which the
+  # kernel does not keep by index, so the check of that needs just one.
   ll=$(python3 -I -c '
 import ipaddress
 best = None
+names = set()
 for line in open("/proc/net/if_inet6"):
     hexaddr, index, _, scope, _, name = line.split()
     if scope != "20" or name == "lo":
         continue
     if not int(open("/sys/class/net/%s/flags" % name).read(), 16) & 1:
         continue
+    names.add(name)
     if best is None or int(index, 16) < best[0]:
         text = ":".join(hexaddr[i:i + 4] for i in range(0, 32, 4))
         best = (int(index, 16), ipaddress.ip_address(text), name)
 if best:
-    print(*best)
+    print(*best, len(names))
 ' 2> /dev/null)
   if [ -n "$ll" ]; then
     # shellcheck disable=SC2086
@@ -2913,12 +2917,17 @@ if best:
     llindex=$1
     lladdr=$2
     llname=$3
+    llcount=$4
     check "a link-local address with its zone" 0 "ok" -sv "http://[$lladdr%25$llname]:$v6/"
     stderr_has "  connects with its scope id" "*   Trying [$lladdr]:$v6 scope_id=$llindex..."
     stderr_has "  and names the local end without it" "from $lladdr port"
-    check "  and with no zone" 0 "ok" -sv "http://[$lladdr]:$v6/"
-    stderr_has "  gets the one of the interface" \
-      "* determined scope_id=$llindex for link-local address from local interface"
+    if [ "$llcount" = 1 ]; then
+      check "  and with no zone" 0 "ok" -sv "http://[$lladdr]:$v6/"
+      stderr_has "  gets the one of the interface" \
+        "* determined scope_id=$llindex for link-local address from local interface"
+    else
+      echo "skip   and with no zone: $llcount interfaces have a link-local address"
+    fi
     check "  and --interface of the interface" 0 "$lladdr" -sS --interface "if!$llname" \
       -o /dev/null -w '%{local_ip}' "http://[$lladdr%25$llname]:$v6/"
     # On that device, the socket cannot reach 127.0.0.1, which is on lo.
