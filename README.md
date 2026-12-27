@@ -19,6 +19,9 @@ Alt-Svc, proxies, and the gzip, deflate, brotli and zstd decoders.
 
 https://github.com/user-attachments/assets/ef69e3e0-a673-4ff7-830d-22a68814bd71
 
+Prefer to listen? [Audio overview (6 min, MP3)](https://vx-lang.github.io/securl/media/securl-overview.mp3)
+— a two-host discussion of securl's design, Vx safety model, advisory audit and benchmarks.
+
 ## Usage
 
 securl takes curl's flags, so existing commands and scripts work as they are:
