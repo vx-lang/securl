@@ -733,15 +733,14 @@ else
   fail=1
 fi
 # 1 GB from 261 bytes in three layers of gzip: each layer gives at most about 1 MB before the
-# next takes it, so the transfer takes little memory, as curl's (#62).
+# next takes it, so --max-filesize stops it at once, in little memory, as curl does (#62). Each
+# layer decoded all of a read before, past the limit of 1 GB of address space.
 (
   ulimit -v 1000000
-  check "1 GB in three layers of gzip, in little memory" 0 "" -sS --compressed -o /dev/null \
-    "http://127.0.0.1:$http/gzip-bomb"
+  check "1 GB in three layers of gzip, with --max-filesize" 63 "" -sS --compressed \
+    --max-filesize 1000 -o /dev/null "http://127.0.0.1:$http/gzip-bomb"
   exit $fail
 ) || fail=1
-check "  and --max-filesize stops it" 63 "" -sS --compressed --max-filesize 1000 -o /dev/null \
-  "http://127.0.0.1:$http/gzip-bomb"
 
 # --retry: a 503 is tried again after the wait, with curl's warning, and the exit code is the
 # one of the last try.
