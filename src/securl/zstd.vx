@@ -1141,10 +1141,25 @@ impl Xxh64 {
     let mut v2 = self.v2;
     let mut v3 = self.v3;
     let mut v4 = self.v4;
+    // LLVM packs two lanes into one vector multiply (`vpmullq`) on processors with AVX-512,
+    // which takes 5 times as long as the multiply of one lane (Vx #5201). A check after each
+    // lane keeps each lane in a block of its own, and LLVM packs only within a block. The
+    // checks never stop the program: `z` is 0, as no count of bytes comes near 2^63, but the
+    // compiler cannot know that.
+    let z = self.total >> 63;
     while to - i >= 32 {
       v1 = xxh_round(v1, le64(src, i));
+      if (v1 & z) != 0u64 {
+        panic("xxh64: lane 1");
+      }
       v2 = xxh_round(v2, le64(src, i + 8));
+      if (v2 & z) != 0u64 {
+        panic("xxh64: lane 2");
+      }
       v3 = xxh_round(v3, le64(src, i + 16));
+      if (v3 & z) != 0u64 {
+        panic("xxh64: lane 3");
+      }
       v4 = xxh_round(v4, le64(src, i + 24));
       i = i + 32;
     }
