@@ -43,7 +43,8 @@ fetch c-ares https://github.com/c-ares/c-ares/releases/download/v1.34.9/c-ares-1
   9364b70a12eb59a06830fb488d9357f90100dff0d98b23ea3593a183d43e6f2f
 fetch nghttp2 https://github.com/nghttp2/nghttp2/releases/download/v1.71.0/nghttp2-1.71.0.tar.xz \
   c0f55121d88650e4b9227aec28cebaf664d2417ca60fe70be0f8d38829f52116
-fetch stunnel https://www.stunnel.org/downloads/stunnel-5.82.tar.gz \
+# stunnel.org moves a release to its archive when the next one is out: the archive keeps it.
+fetch stunnel https://www.stunnel.org/downloads/archive/5.x/stunnel-5.82.tar.gz \
   8e7438ccd6b3a2ab05182d0846e112a56a7f557ecdee40de07bf67820008bef7
 
 echo "building libev"
