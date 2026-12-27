@@ -129,6 +129,10 @@ check "1 MiB" 0 "1048576" -sS $ca $h3 -o "$work/big" -w '%{size_download}' "$ip/
 head -c 3000000 /dev/urandom > "$work/upload"
 sum=$(sha256sum "$work/upload" | cut -d' ' -f1)
 check "3 MB upload" 0 "3000000 $sum" -sS $ca $h3 -T "$work/upload" "$ip/echo"
+# OpenSSL 4.1 sends datagrams of 1200 bytes. With third_party/openssl-patches, it probes the path
+# after the handshake, and loopback carries 1452 bytes, the most that it tries.
+check "  in datagrams of 1452 bytes" 0 "largest 1452, many above 1400 bytes" -sS $ca $h3 \
+  -T "$work/upload" -o /dev/null "$ip/echo" --next -sS $ca $h3 "$ip/datagrams"
 check "POST body" 0 "7 $(printf 'a=1&b=2' | sha256sum | cut -d' ' -f1)" -sS $ca $h3 \
   -d 'a=1&b=2' "$ip/echo"
 check "HEAD" 0 "200" -sS $ca $h3 -I -o /dev/null -w '%{http_code}' "$ip/"

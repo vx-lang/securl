@@ -4,7 +4,8 @@ The curl command-line tool, rewritten in [Vx](https://github.com/vx-lang/Vx), a 
 capability-based language. securl speaks HTTP/1.1, HTTP/2, HTTP/3 and HTTPS with 192 of curl's
 options, messages and exit codes.
 
-TLS and QUIC come from OpenSSL, a git submodule. Everything else is Vx: the URL parser,
+TLS and QUIC come from OpenSSL, a git submodule, with one patch, which OpenSSL has yet to take
+([third_party/openssl-patches](third_party/openssl-patches)). Everything else is Vx: the URL parser,
 HTTP/1.1, HTTP/2 with HPACK, HTTP/3 with QPACK, cookies with the Public Suffix List, HSTS,
 Alt-Svc, proxies, and the gzip, deflate, brotli and zstd decoders.
 

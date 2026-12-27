@@ -187,11 +187,12 @@ jobs:
         with:
           path: build/h3-venv
           key: h3-venv-riscv64-${{ hashFiles('tests/h3/run.sh') }}
-      # As in the build workflow, for this CPU.
+      # As in the build workflow, for this CPU. The build of OpenSSL needs `patch`
+      # (third_party/openssl-patches), which a lean image may lack.
       - name: Build curl's test servers, stunnel and nghttpx
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-14 g++-14 cmake pkg-config
+          sudo apt-get install -y -qq gcc-14 g++-14 cmake pkg-config patch
           make openssl-dev
           git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
           git -C ~/curl-src checkout --detach "$CURL_COMMIT"

@@ -71,11 +71,13 @@ HTTP, HTTP/1.1 and HTTP/2, the median of 11 runs (curl: 18, 42 and 20). That is 
 its 4 workers, which take half of curl's time to 0.6 of it. On one worker
 (`VX_TASK_WORKERS=1`), securl takes about curl's CPU and time: 18, 44 and 22 ms.
 
-An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 15 MB of memory, as
-curl's (#36). Over HTTP/3, OpenSSL's QUIC sends packets of 1200 bytes, where curl's ngtcp2 sends
-1452 once it has probed the path. With an OpenSSL changed to send 1452 bytes, as a test, the
-upload took 297 ms (curl: 314), so the size of the packets is all of the gap
-([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)).
+An upload of 100 MB takes 0.9 (HTTP/2) to 1.0 (HTTP/3) times curl's time, in 15 MB of memory, as
+curl's (#36). OpenSSL 4.1's QUIC sends datagrams of 1200 bytes
+([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)), which made the upload
+over HTTP/3 take 1.12 times curl's time. With the patch of `third_party/openssl-patches`, OpenSSL
+probes the path, as curl's ngtcp2 does, and sends 1450 bytes on loopback: 76,876 datagrams for the
+upload in the place of 92,824. Run in turn with curl, 15 times each on a busy machine, the upload
+took 416 ms (curl: 420; securl with no patch: 503).
 
 ## Task blocks
 

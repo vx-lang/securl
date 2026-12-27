@@ -178,13 +178,18 @@ bench: build/securl
 test-supported: $(BUILD)/securl
 	SECURL=$(CURDIR)/$(BUILD)/securl ./tests/run-curl-tests.sh $(CURL_SRC) $$(cat tests/supported-tests.txt)
 
-# OpenSSL builds out of its source tree, with only what a TLS client needs, and again when the
-# submodule moves to another version.
-$(OPENSSL_STAMP): $(wildcard $(OPENSSL_SRC)/VERSION.dat)
+# OpenSSL builds with only what a TLS client needs, from a copy of the submodule with the
+# patches of third_party/openssl-patches (its README says why each is there), and again when
+# the submodule moves to another version or a patch changes. The submodule stays as released.
+OPENSSL_PATCHES = $(sort $(wildcard third_party/openssl-patches/*.patch))
+$(OPENSSL_STAMP): $(wildcard $(OPENSSL_SRC)/VERSION.dat) $(OPENSSL_PATCHES)
 	@test -f $(OPENSSL_SRC)/Configure || \
 	  { echo "OpenSSL is missing. Run: git submodule update --init --depth 1"; exit 1; }
-	@mkdir -p $(OPENSSL_BUILD)
-	cd $(OPENSSL_BUILD) && perl $(CURDIR)/$(OPENSSL_SRC)/Configure $(OPENSSL_TARGET) \
+	rm -rf $(BUILD)/openssl-src
+	@mkdir -p $(BUILD)/openssl-src $(OPENSSL_BUILD)
+	(cd $(OPENSSL_SRC) && tar -cf - --exclude=.git .) | (cd $(BUILD)/openssl-src && tar -xf -)
+	for p in $(OPENSSL_PATCHES); do patch -s -p1 -d $(BUILD)/openssl-src < $$p || exit 1; done
+	cd $(OPENSSL_BUILD) && perl $(CURDIR)/$(BUILD)/openssl-src/Configure $(OPENSSL_TARGET) \
 	  no-shared no-tests no-docs no-apps no-module no-dso no-engine > configure.log
 	$(MAKE) -C $(OPENSSL_BUILD) -j$(JOBS) build_libs > $(OPENSSL_BUILD)/build.log
 	@touch $@

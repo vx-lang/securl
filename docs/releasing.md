@@ -30,7 +30,8 @@ Each of these comes from somewhere else and goes out of date.
   `tools/gen-psl.py public_suffix_list.dat COMMIT DATE > src/securl/psl_list.vx`.
 - **OpenSSL.** When the 4.1 series has a newer patch release, check it out in
   `third_party/openssl`, run `make openssl`, and read its notes for anything that a client
-  can reach.
+  can reach. `make openssl` applies the patches of `third_party/openssl-patches`: remove a
+  patch that the release has, and port one that no longer applies.
 - **Vx.** Keep the pinned commit unless a newer one fixes a bug that securl hits, or a Vx
   release has everything that securl needs. A new pin means a new profile (`make profile`)
   and `make bench`.

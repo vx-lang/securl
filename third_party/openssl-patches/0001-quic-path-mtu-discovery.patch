@@ -1,0 +1,1578 @@
+From 0c8e08cde524ecba3c02c047ac7ff633be52cb8a Mon Sep 17 00:00:00 2001
+From: Aditya Kumar <1894981+hiraditya@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:40:15 -0800
+Subject: [PATCH] QUIC: Add path MTU discovery (DPLPMTUD)
+
+OpenSSL QUIC sent every datagram at 1200 bytes, as ossl_qtx_set_mdpl()
+was never called. For bulk sending, that means more datagrams and more
+work per byte than other stacks, which probe for larger datagrams.
+
+Once the handshake is confirmed, the channel now searches for the path
+MTU as RFC 8899 and RFC 9000 section 14.3 describe, up to 1452 bytes and
+the peer's max_udp_payload_size:
+
+- A probe is a 1-RTT packet with a PING frame and PADDING frames, in a
+  datagram of its own. Its loss is not taken as congestion (RFC 9000
+  section 14.4); the ACKM already had an is_mtu_probe flag for this.
+- The largest size is tried first, as most paths carry it. Then the gap
+  between the largest size that worked and the smallest that failed is
+  halved, until it is 16 bytes or less. A size fails when 3 probes of it
+  are lost. A search that ends below the largest size runs again after
+  600 seconds (PMTU_RAISE_TIMER).
+- Black hole detection falls back to 1200 bytes and searches again: when
+  3 packets larger than 1200 bytes are lost and a smaller packet sent
+  after them is acknowledged, when 2 probe timeouts in a row bring no
+  acknowledgement, or when the system refuses a datagram as too large.
+- A datagram larger than 1200 bytes that the system refuses as too large
+  (EMSGSIZE) is dropped, as the network would drop it, instead of ending
+  the connection.
+- Probes need the DF bit, or a path could fragment them and they would
+  get through. The channel sets it on the network BIO and keeps to 1200
+  bytes if that fails. BIO_CTRL_DGRAM_SET_DONT_FRAG now uses the family
+  of the socket when the BIO has no peer address, as for a server socket.
+
+The decisions are in quic_pmtud.c, with a unit test. quicfaultstest
+checks that a server finds the size that a path carries and that the
+data arrives whole, and that it keeps to the client's
+max_udp_payload_size.
+
+Fixes #33398
+
+Assisted-by: Claude Code:claude-opus-5-5
+---
+ crypto/bio/bss_dgram.c            |  11 +-
+ include/internal/quic_ackm.h      |  21 +-
+ include/internal/quic_pmtud.h     | 165 ++++++++++++++++
+ include/internal/quic_record_tx.h |   9 +
+ include/internal/quic_txp.h       |  11 ++
+ ssl/quic/build.info               |   2 +-
+ ssl/quic/quic_ackm.c              |  30 ++-
+ ssl/quic/quic_channel.c           | 122 ++++++++++++
+ ssl/quic/quic_channel_local.h     |   4 +
+ ssl/quic/quic_pmtud.c             | 237 +++++++++++++++++++++++
+ ssl/quic/quic_record_tx.c         |  49 +++++
+ ssl/quic/quic_txp.c               |  90 ++++++++-
+ test/build.info                   |   5 +
+ test/quic_pmtud_test.c            | 308 ++++++++++++++++++++++++++++++
+ test/quicfaultstest.c             | 146 ++++++++++++++
+ test/recipes/70-test_quic_pmtud.t |  19 ++
+ 16 files changed, 1221 insertions(+), 8 deletions(-)
+ create mode 100644 include/internal/quic_pmtud.h
+ create mode 100644 ssl/quic/quic_pmtud.c
+ create mode 100644 test/quic_pmtud_test.c
+ create mode 100644 test/recipes/70-test_quic_pmtud.t
+
+diff --git a/crypto/bio/bss_dgram.c b/crypto/bio/bss_dgram.c
+index 94fa9eb820..3b8207f1a0 100644
+--- a/crypto/bio/bss_dgram.c
++++ b/crypto/bio/bss_dgram.c
+@@ -907,7 +907,16 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
+         break;
+ #endif
+     case BIO_CTRL_DGRAM_SET_DONT_FRAG:
+-        switch (data->peer.sa.sa_family) {
++        /*
++         * The options depend on the family of the peer, or of the socket
++         * itself when it has no peer, as a socket that serves many peers.
++         */
++        if (data->peer.sa.sa_family != AF_UNSPEC)
++            ss.ss_family = data->peer.sa.sa_family;
++        else if (getsockname(b->num, (struct sockaddr *)&ss, &ss_len) != 0)
++            ss.ss_family = AF_UNSPEC;
++
++        switch (ss.ss_family) {
+         case AF_INET:
+ #if defined(IP_DONTFRAG)
+             sockopt_val = num ? 1 : 0;
+diff --git a/include/internal/quic_ackm.h b/include/internal/quic_ackm.h
+index 5b325e166b..93a33691a2 100644
+--- a/include/internal/quic_ackm.h
++++ b/include/internal/quic_ackm.h
+@@ -101,7 +101,10 @@ struct ossl_ackm_tx_pkt_st {
+     /* 1 if the packet is a PTO probe. */
+     unsigned int is_pto_probe : 1;
+ 
+-    /* 1 if the packet is an MTU probe. */
++    /*
++     * 1 if the packet is an MTU probe. Its loss is not taken as a sign of
++     * congestion.
++     */
+     unsigned int is_mtu_probe : 1;
+ 
+     /* Callback called if frames in this packet are lost. arg is cb_arg. */
+@@ -130,6 +133,22 @@ struct ossl_ackm_tx_pkt_st {
+ 
+ int ossl_ackm_on_tx_packet(OSSL_ACKM *ackm, OSSL_ACKM_TX_PKT *pkt);
+ 
++/*
++ * Sets a callback which the ACKM calls when it finds that an in-flight packet
++ * was acknowledged (lost is 0) or lost (lost is 1), before the on_acked or
++ * on_lost callback of the packet. It is not called for pseudo-losses.
++ */
++void ossl_ackm_set_tx_pkt_outcome_callback(OSSL_ACKM *ackm,
++    void (*fn)(const OSSL_ACKM_TX_PKT *pkt,
++        int lost, void *arg),
++    void *arg);
++
++/*
++ * The number of probe timeouts since the last acknowledgement of a new packet
++ * (pto_count, RFC 9002 s. 6.2.1).
++ */
++uint32_t ossl_ackm_get_pto_count(const OSSL_ACKM *ackm);
++
+ /*
+  * Records transmission of a packet containing only ACK frames.
+  */
+diff --git a/include/internal/quic_pmtud.h b/include/internal/quic_pmtud.h
+new file mode 100644
+index 0000000000..b8974c4886
+--- /dev/null
++++ b/include/internal/quic_pmtud.h
+@@ -0,0 +1,165 @@
++/*
++ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
++ *
++ * Licensed under the Apache License 2.0 (the "License").  You may not use
++ * this file except in compliance with the License.  You can obtain a copy
++ * in the file LICENSE in the source distribution or at
++ * https://www.openssl.org/source/license.html
++ */
++
++#ifndef OSSL_QUIC_PMTUD_H
++#define OSSL_QUIC_PMTUD_H
++
++#include <stddef.h>
++#include "internal/quic_types.h"
++#include "internal/time.h"
++
++#ifndef OPENSSL_NO_QUIC
++
++/*
++ * QUIC Path MTU Discovery
++ * =======================
++ *
++ * Datagram Packetization Layer PMTU Discovery (DPLPMTUD, RFC 8899, applied to
++ * QUIC by RFC 9000 s. 14.3). A connection starts with datagrams of
++ * QUIC_MIN_INITIAL_DGRAM_LEN (1200) bytes, the BASE_PLPMTU. Once the handshake
++ * is confirmed, the channel sends probes: 1-RTT packets with a PING frame and
++ * PADDING, which fill a datagram of the size to test. A probe that is
++ * acknowledged raises the PLPMTU, the largest datagram the path is known to
++ * carry. A size whose probe is lost QUIC_PMTUD_MAX_PROBES times in a row is
++ * taken as too large. The search tries the largest size first, as most paths
++ * carry it, and then halves the gap between the largest size that worked and
++ * the smallest that failed.
++ *
++ * The PLPMTU falls back to the BASE_PLPMTU when the path stops carrying it
++ * (black hole detection, RFC 8899 s. 4.3), and the search starts again:
++ *
++ *   - when QUIC_PMTUD_BLACK_HOLE_LOSSES packets larger than the BASE_PLPMTU
++ *     are lost while a smaller packet sent after them is acknowledged, and no
++ *     larger packet sent after them is;
++ *
++ *   - when QUIC_PMTUD_BLACK_HOLE_PTOS probe timeouts in a row bring no
++ *     acknowledgement at all; or
++ *
++ *   - when the system refuses to send a datagram for its size (EMSGSIZE).
++ *
++ * This object only decides. The channel sends the probes, reports what became
++ * of them and of the other packets of the application data packet number
++ * space, and applies the PLPMTU to the QTX and the congestion controller.
++ */
++
++/* The size that each path must carry (BASE_PLPMTU). */
++#define QUIC_PMTUD_BASE QUIC_MIN_INITIAL_DGRAM_LEN
++
++/*
++ * The default largest size to probe: an Ethernet MTU of 1500 bytes less the
++ * headers of IPv6 (40) and UDP (8), as other QUIC stacks use.
++ */
++#define QUIC_PMTUD_DEFAULT_MAX 1452
++
++/* The number of lost probes of one size that makes the size fail. */
++#define QUIC_PMTUD_MAX_PROBES 3
++
++/* The search stops when the sizes that work and fail are this close. */
++#define QUIC_PMTUD_SEARCH_STEP 16
++
++/* The black hole thresholds; see above. */
++#define QUIC_PMTUD_BLACK_HOLE_LOSSES 3
++#define QUIC_PMTUD_BLACK_HOLE_PTOS 2
++
++/*
++ * When a search ends below the largest size, a new search starts this long
++ * after (PMTU_RAISE_TIMER, RFC 8899 s. 5.1.1).
++ */
++#define QUIC_PMTUD_RAISE_TIMER_MS (600 * 1000)
++
++#define QUIC_PMTUD_STATE_DISABLED 0
++#define QUIC_PMTUD_STATE_SEARCHING 1
++#define QUIC_PMTUD_STATE_COMPLETE 2
++
++typedef struct quic_pmtud_st {
++    /* One of QUIC_PMTUD_STATE_*. */
++    int state;
++
++    /* The largest datagram the path is known to carry (PLPMTU). */
++    size_t plpmtu;
++
++    /* The largest size to probe (MAX_PLPMTU). */
++    size_t max;
++
++    /*
++     * The smallest size known to fail, or max + 1 if none. The search tries
++     * only sizes between plpmtu and this.
++     */
++    size_t fail;
++
++    /* The size of the next probe, or 0 if none is due. */
++    size_t next;
++
++    /* The probe in flight: its size (0 if none) and packet number. */
++    size_t probe;
++    QUIC_PN probe_pn;
++
++    /* The number of probes of size next that were lost in a row. */
++    unsigned int probe_losses;
++
++    /*
++     * Black hole detection: the largest packet number of an acknowledged
++     * packet larger than the BASE_PLPMTU (or QUIC_PN_INVALID), and the number
++     * of larger packets sent after it that were lost.
++     */
++    QUIC_PN largest_acked_large;
++    unsigned int large_losses;
++
++    /* In state COMPLETE below max, when to search again. */
++    OSSL_TIME raise_time;
++} QUIC_PMTUD;
++
++/* Initialises the state as DISABLED, with a PLPMTU of QUIC_PMTUD_BASE. */
++void ossl_quic_pmtud_init(QUIC_PMTUD *pmtud);
++
++/*
++ * Starts the search for sizes up to max at the time now. Leaves the state
++ * DISABLED if max is not larger than QUIC_PMTUD_BASE.
++ */
++void ossl_quic_pmtud_start(QUIC_PMTUD *pmtud, size_t max, OSSL_TIME now);
++
++/* The PLPMTU: the largest datagram size to send. */
++size_t ossl_quic_pmtud_get_plpmtu(const QUIC_PMTUD *pmtud);
++
++/*
++ * The size of the probe to send at the time now, or 0 if none is due. A probe
++ * is due when the search needs one and no probe is in flight.
++ */
++size_t ossl_quic_pmtud_get_probe_size(QUIC_PMTUD *pmtud, OSSL_TIME now);
++
++/* Records that the probe of the given size went out as packet pn. */
++void ossl_quic_pmtud_on_probe_sent(QUIC_PMTUD *pmtud, size_t size, QUIC_PN pn);
++
++/*
++ * Report the acknowledgement or loss of a packet of the application data
++ * packet number space: its number, its size in bytes and whether it was a
++ * probe. They return 1 if the PLPMTU changed.
++ */
++int ossl_quic_pmtud_on_pkt_acked(QUIC_PMTUD *pmtud, QUIC_PN pn, size_t size,
++    int is_probe, OSSL_TIME now);
++int ossl_quic_pmtud_on_pkt_lost(QUIC_PMTUD *pmtud, QUIC_PN pn, size_t size,
++    int is_probe, OSSL_TIME now);
++
++/*
++ * Reports the number of probe timeouts in a row (the PTO count of RFC 9002).
++ * Returns 1 if the PLPMTU changed.
++ */
++int ossl_quic_pmtud_on_pto(QUIC_PMTUD *pmtud, uint32_t pto_count,
++    OSSL_TIME now);
++
++/*
++ * Reports that the system refused to send a datagram of the given size as too
++ * large. Returns 1 if the PLPMTU changed.
++ */
++int ossl_quic_pmtud_on_too_large(QUIC_PMTUD *pmtud, size_t size,
++    OSSL_TIME now);
++
++#endif
++
++#endif
+diff --git a/include/internal/quic_record_tx.h b/include/internal/quic_record_tx.h
+index d983d8bc79..4103ea2d0a 100644
+--- a/include/internal/quic_record_tx.h
++++ b/include/internal/quic_record_tx.h
+@@ -315,6 +315,15 @@ int ossl_qtx_set_mdpl(OSSL_QTX *qtx, size_t mdpl);
+ /* Retrieves the current MDPL. */
+ size_t ossl_qtx_get_mdpl(OSSL_QTX *qtx);
+ 
++/*
++ * Sets a callback for when the network BIO refuses to send a datagram larger
++ * than QUIC_MIN_INITIAL_DGRAM_LEN as too large for the path MTU (EMSGSIZE).
++ * The QTX drops such a datagram and goes on; dgram_len is its size.
++ */
++void ossl_qtx_set_too_large_callback(OSSL_QTX *qtx,
++    void (*cb)(size_t dgram_len, void *arg),
++    void *arg);
++
+ /*
+  * Key Update
+  * ----------
+diff --git a/include/internal/quic_txp.h b/include/internal/quic_txp.h
+index ef1faff547..57df2584cb 100644
+--- a/include/internal/quic_txp.h
++++ b/include/internal/quic_txp.h
+@@ -108,6 +108,17 @@ typedef struct quic_txp_status_st {
+ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
+     QUIC_TXP_STATUS *status);
+ 
++/*
++ * Generates an MTU probe (RFC 9000 s. 14.4): a datagram of exactly dgram_len
++ * bytes holding one 1-RTT packet with a PING frame and PADDING frames. The
++ * ACKM learns of it as an MTU probe. Returns 1 and writes the packet number of
++ * the probe to *pn if the probe went to the QTX, or 0 if no probe can be sent
++ * now, for example as the congestion controller does not allow it or the
++ * 1-RTT keys are not there yet.
++ */
++int ossl_quic_tx_packetiser_generate_mtu_probe(OSSL_QUIC_TX_PACKETISER *txp,
++    size_t dgram_len, QUIC_PN *pn);
++
+ /*
+  * Returns a deadline after which a call to ossl_quic_tx_packetiser_generate()
+  * might succeed even if it did not previously. This may return
+diff --git a/ssl/quic/build.info b/ssl/quic/build.info
+index c13c6dffbf..f444a40b07 100644
+--- a/ssl/quic/build.info
++++ b/ssl/quic/build.info
+@@ -8,7 +8,7 @@ IF[{- !$disabled{quic} -}]
+     SOURCE[$LIBSSL]=quic_record_tx.c quic_record_util.c quic_record_shared.c quic_wire_pkt.c
+     SOURCE[$LIBSSL]=quic_rx_depack.c
+     SOURCE[$LIBSSL]=quic_fc.c uint_set.c
+-    SOURCE[$LIBSSL]=quic_cfq.c quic_txpim.c quic_fifd.c quic_txp.c
++    SOURCE[$LIBSSL]=quic_cfq.c quic_txpim.c quic_fifd.c quic_txp.c quic_pmtud.c
+     SOURCE[$LIBSSL]=quic_stream_map.c
+     SOURCE[$LIBSSL]=quic_strm_reas.c quic_rstream.c quic_sstream.c
+     SOURCE[$LIBSSL]=quic_reactor.c
+diff --git a/ssl/quic/quic_ackm.c b/ssl/quic/quic_ackm.c
+index 2ba6734319..01e114ed45 100644
+--- a/ssl/quic/quic_ackm.c
++++ b/ssl/quic/quic_ackm.c
+@@ -609,6 +609,11 @@ struct ossl_ackm_st {
+ 
+     void (*ack_deadline_cb)(OSSL_TIME deadline, int pkt_space, void *arg);
+     void *ack_deadline_cb_arg;
++
++    /* Callback for the acknowledgement or loss of each in-flight packet. */
++    void (*tx_pkt_outcome_cb)(const OSSL_ACKM_TX_PKT *pkt, int lost,
++        void *arg);
++    void *tx_pkt_outcome_cb_arg;
+ };
+ 
+ static ossl_inline uint32_t min_u32(uint32_t x, uint32_t y)
+@@ -970,11 +975,15 @@ static void ackm_on_pkts_lost(OSSL_ACKM *ackm, int pkt_space,
+             if (p->pkt_num > largest_pn_lost)
+                 largest_pn_lost = p->pkt_num;
+ 
+-            if (!pseudo) {
++            if (!pseudo && ackm->tx_pkt_outcome_cb != NULL)
++                ackm->tx_pkt_outcome_cb(p, 1, ackm->tx_pkt_outcome_cb_arg);
++
++            if (!pseudo && !p->is_mtu_probe) {
+                 /*
+                  * If this is pseudo-loss (e.g. during connection retry) we do not
+                  * inform the CC as it is not a real loss and not reflective of
+-                 * network conditions.
++                 * network conditions. Nor is the loss of an MTU probe, which
++                 * may be lost for its size alone (RFC 9000 s. 14.4).
+                  */
+                 loss_info.tx_time = p->time;
+                 loss_info.tx_size = p->num_bytes;
+@@ -1035,6 +1044,9 @@ static void ackm_on_pkts_acked(OSSL_ACKM *ackm, const OSSL_ACKM_TX_PKT *apkt)
+         ainfo.tx_time = apkt->time;
+         ainfo.tx_size = apkt->num_bytes;
+ 
++        if (apkt->is_inflight && ackm->tx_pkt_outcome_cb != NULL)
++            ackm->tx_pkt_outcome_cb(apkt, 0, ackm->tx_pkt_outcome_cb_arg);
++
+         is_inflight = apkt->is_inflight;
+         anext = apkt->anext;
+         apkt->on_acked(apkt->cb_arg); /* may free apkt */
+@@ -1740,6 +1752,20 @@ void ossl_ackm_set_loss_detection_deadline_callback(OSSL_ACKM *ackm,
+     ackm->loss_detection_deadline_cb_arg = arg;
+ }
+ 
++void ossl_ackm_set_tx_pkt_outcome_callback(OSSL_ACKM *ackm,
++    void (*fn)(const OSSL_ACKM_TX_PKT *pkt,
++        int lost, void *arg),
++    void *arg)
++{
++    ackm->tx_pkt_outcome_cb = fn;
++    ackm->tx_pkt_outcome_cb_arg = arg;
++}
++
++uint32_t ossl_ackm_get_pto_count(const OSSL_ACKM *ackm)
++{
++    return ackm->pto_count;
++}
++
+ void ossl_ackm_set_ack_deadline_callback(OSSL_ACKM *ackm,
+     void (*fn)(OSSL_TIME deadline,
+         int pkt_space,
+diff --git a/ssl/quic/quic_channel.c b/ssl/quic/quic_channel.c
+index 926645e3e0..9d64364135 100644
+--- a/ssl/quic/quic_channel.c
++++ b/ssl/quic/quic_channel.c
+@@ -88,6 +88,9 @@ static void ch_start_terminating(QUIC_CHANNEL *ch,
+ static void ch_on_txp_ack_tx(const OSSL_QUIC_FRAME_ACK *ack, uint32_t pn_space,
+     void *arg);
+ static void ch_record_state_transition(QUIC_CHANNEL *ch, uint32_t new_state);
++static void ch_on_tx_pkt_outcome(const OSSL_ACKM_TX_PKT *pkt, int lost,
++    void *arg);
++static void ch_on_dgram_too_large(size_t dgram_len, void *arg);
+ 
+ DEFINE_LHASH_OF_EX(QUIC_SRT_ELEM);
+ 
+@@ -221,6 +224,10 @@ static int ch_init(QUIC_CHANNEL *ch)
+         == NULL)
+         goto err;
+ 
++    ossl_quic_pmtud_init(&ch->pmtud);
++    ossl_ackm_set_tx_pkt_outcome_callback(ch->ackm, ch_on_tx_pkt_outcome, ch);
++    ossl_qtx_set_too_large_callback(ch->qtx, ch_on_dgram_too_large, ch);
++
+     if (!ossl_quic_stream_map_init(&ch->qsm, get_stream_limit, ch,
+             &ch->max_streams_bidi_rxfc,
+             &ch->max_streams_uni_rxfc,
+@@ -2714,6 +2721,114 @@ static void ch_rx_handle_packet(QUIC_CHANNEL *ch, int channel_only)
+ }
+ 
+ /* Try to generate packets and if possible, flush them to the network. */
++/*
++ * Path MTU Discovery
++ * ==================
++ * See internal/quic_pmtud.h. The PLPMTU is the MDPL of the QTX and the
++ * maximum datagram size of the congestion controller.
++ */
++static void ch_pmtud_apply(QUIC_CHANNEL *ch)
++{
++    size_t mdpl = ossl_quic_pmtud_get_plpmtu(&ch->pmtud);
++    OSSL_PARAM params[2];
++
++    ossl_qtx_set_mdpl(ch->qtx, mdpl);
++
++    params[0] = OSSL_PARAM_construct_size_t(OSSL_CC_OPTION_MAX_DGRAM_PAYLOAD_LEN,
++        &mdpl);
++    params[1] = OSSL_PARAM_construct_end();
++    ch->cc_method->set_input_params(ch->cc_data, params);
++}
++
++static void ch_pmtud_start(QUIC_CHANNEL *ch)
++{
++    BIO *net_wbio = ossl_quic_port_get_net_wbio(ch->port);
++    size_t max = QUIC_PMTUD_DEFAULT_MAX, old_mdpl;
++    long dont_frag;
++
++    if (net_wbio == NULL)
++        return;
++
++    /*
++     * The path must not fragment the probes, or probes larger than the path
++     * MTU would get through (RFC 9000 s. 14). Without the DF bit, keep to the
++     * BASE_PLPMTU. A BIO which does not know the control returns 0: no socket
++     * of OpenSSL fragments its datagrams.
++     */
++    ERR_set_mark();
++    dont_frag = BIO_ctrl(net_wbio, BIO_CTRL_DGRAM_SET_DONT_FRAG, 1, NULL);
++    ERR_pop_to_mark();
++    if (dont_frag < 0)
++        return;
++
++    /* The peer's limit (RFC 9000 s. 18.2). */
++    if (max > ch->rx_max_udp_payload_size)
++        max = (size_t)ch->rx_max_udp_payload_size;
++
++    /* The limit of the QTX, from the MTU of the BIO. */
++    old_mdpl = ossl_qtx_get_mdpl(ch->qtx);
++    if (ossl_qtx_set_mdpl(ch->qtx, max))
++        max = ossl_qtx_get_mdpl(ch->qtx);
++    ossl_qtx_set_mdpl(ch->qtx, old_mdpl);
++
++    ossl_quic_pmtud_start(&ch->pmtud, max, get_time(ch));
++}
++
++static void ch_pmtud_tx(QUIC_CHANNEL *ch)
++{
++    uint32_t pto_count = ossl_ackm_get_pto_count(ch->ackm);
++    OSSL_TIME now = get_time(ch);
++    size_t size;
++    QUIC_PN pn;
++
++    if (ossl_quic_pmtud_on_pto(&ch->pmtud, pto_count, now))
++        ch_pmtud_apply(ch);
++
++    /*
++     * While packets of any size go unacknowledged, probes would fail for
++     * reasons other than their size.
++     */
++    if (pto_count > 0)
++        return;
++
++    size = ossl_quic_pmtud_get_probe_size(&ch->pmtud, now);
++    if (size == 0)
++        return;
++
++    if (ossl_quic_tx_packetiser_generate_mtu_probe(ch->txp, size, &pn))
++        ossl_quic_pmtud_on_probe_sent(&ch->pmtud, size, pn);
++}
++
++static void ch_on_tx_pkt_outcome(const OSSL_ACKM_TX_PKT *pkt, int lost,
++    void *arg)
++{
++    QUIC_CHANNEL *ch = arg;
++    int changed;
++
++    if (pkt->pkt_space != QUIC_PN_SPACE_APP)
++        return;
++
++    if (lost)
++        changed = ossl_quic_pmtud_on_pkt_lost(&ch->pmtud, pkt->pkt_num,
++            pkt->num_bytes, pkt->is_mtu_probe,
++            get_time(ch));
++    else
++        changed = ossl_quic_pmtud_on_pkt_acked(&ch->pmtud, pkt->pkt_num,
++            pkt->num_bytes, pkt->is_mtu_probe,
++            get_time(ch));
++
++    if (changed)
++        ch_pmtud_apply(ch);
++}
++
++static void ch_on_dgram_too_large(size_t dgram_len, void *arg)
++{
++    QUIC_CHANNEL *ch = arg;
++
++    if (ossl_quic_pmtud_on_too_large(&ch->pmtud, dgram_len, get_time(ch)))
++        ch_pmtud_apply(ch);
++}
++
+ static int ch_tx(QUIC_CHANNEL *ch, int *notify_other_threads)
+ {
+     QUIC_TXP_STATUS status;
+@@ -2751,6 +2866,12 @@ static int ch_tx(QUIC_CHANNEL *ch, int *notify_other_threads)
+ 
+     ch->rxku_pending_confirm_done = 0;
+ 
++    /*
++     * Send an MTU probe first if one is due, as data would otherwise take all
++     * of the congestion window while there is much of it.
++     */
++    ch_pmtud_tx(ch);
++
+     /* Loop until we stop generating packets to send */
+     do {
+         /*
+@@ -3165,6 +3286,7 @@ int ossl_quic_channel_on_handshake_confirmed(QUIC_CHANNEL *ch)
+     ch->handshake_confirmed = 1;
+     ch_record_state_transition(ch, ch->state);
+     ossl_ackm_on_handshake_confirmed(ch->ackm);
++    ch_pmtud_start(ch);
+     return 1;
+ }
+ 
+diff --git a/ssl/quic/quic_channel_local.h b/ssl/quic/quic_channel_local.h
+index 487159caf8..a470b59bca 100644
+--- a/ssl/quic/quic_channel_local.h
++++ b/ssl/quic/quic_channel_local.h
+@@ -20,6 +20,7 @@
+ #include "internal/quic_fc.h"
+ #include "internal/quic_stream_map.h"
+ #include "internal/quic_tls.h"
++#include "internal/quic_pmtud.h"
+ 
+ /*
+  * This is a part of PATH_CHALLENGE flood [1] mitigation. This limits the
+@@ -127,6 +128,9 @@ struct quic_channel_st {
+     OSSL_QTX *qtx;
+     OSSL_QRX *qrx;
+ 
++    /* Path MTU discovery, which sets the MDPL of the QTX. */
++    QUIC_PMTUD pmtud;
++
+     /* Message callback related arguments */
+     ossl_msg_cb msg_callback;
+     void *msg_callback_arg;
+diff --git a/ssl/quic/quic_pmtud.c b/ssl/quic/quic_pmtud.c
+new file mode 100644
+index 0000000000..3867fbbf33
+--- /dev/null
++++ b/ssl/quic/quic_pmtud.c
+@@ -0,0 +1,237 @@
++/*
++ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
++ *
++ * Licensed under the Apache License 2.0 (the "License").  You may not use
++ * this file except in compliance with the License.  You can obtain a copy
++ * in the file LICENSE in the source distribution or at
++ * https://www.openssl.org/source/license.html
++ */
++
++#include "internal/quic_pmtud.h"
++
++void ossl_quic_pmtud_init(QUIC_PMTUD *pmtud)
++{
++    pmtud->state = QUIC_PMTUD_STATE_DISABLED;
++    pmtud->plpmtu = QUIC_PMTUD_BASE;
++    pmtud->max = QUIC_PMTUD_BASE;
++    pmtud->fail = QUIC_PMTUD_BASE + 1;
++    pmtud->next = 0;
++    pmtud->probe = 0;
++    pmtud->probe_pn = QUIC_PN_INVALID;
++    pmtud->probe_losses = 0;
++    pmtud->largest_acked_large = QUIC_PN_INVALID;
++    pmtud->large_losses = 0;
++    pmtud->raise_time = ossl_time_infinite();
++}
++
++static void pmtud_complete(QUIC_PMTUD *pmtud, OSSL_TIME now)
++{
++    pmtud->state = QUIC_PMTUD_STATE_COMPLETE;
++    pmtud->next = 0;
++
++    if (pmtud->plpmtu < pmtud->max)
++        pmtud->raise_time
++            = ossl_time_add(now, ossl_ms2time(QUIC_PMTUD_RAISE_TIMER_MS));
++    else
++        pmtud->raise_time = ossl_time_infinite();
++}
++
++/* Picks the size of the next probe, or ends the search. */
++static void pmtud_plan(QUIC_PMTUD *pmtud, OSSL_TIME now)
++{
++    pmtud->probe_losses = 0;
++
++    if (pmtud->fail > pmtud->max) {
++        /* No size failed: try the largest, which most paths carry. */
++        if (pmtud->plpmtu >= pmtud->max)
++            pmtud_complete(pmtud, now);
++        else
++            pmtud->next = pmtud->max;
++        return;
++    }
++
++    if (pmtud->fail <= pmtud->plpmtu
++        || pmtud->fail - pmtud->plpmtu <= QUIC_PMTUD_SEARCH_STEP) {
++        pmtud_complete(pmtud, now);
++        return;
++    }
++
++    pmtud->next = pmtud->plpmtu + (pmtud->fail - pmtud->plpmtu) / 2;
++}
++
++/*
++ * Falls back to the BASE_PLPMTU and searches again, below fail (or up to max
++ * if fail is above it).
++ */
++static void pmtud_restart(QUIC_PMTUD *pmtud, size_t fail, OSSL_TIME now)
++{
++    pmtud->state = QUIC_PMTUD_STATE_SEARCHING;
++    pmtud->plpmtu = QUIC_PMTUD_BASE;
++    pmtud->fail = fail;
++    /* What becomes of a probe still in flight no longer counts. */
++    pmtud->probe = 0;
++    pmtud->large_losses = 0;
++    pmtud_plan(pmtud, now);
++}
++
++void ossl_quic_pmtud_start(QUIC_PMTUD *pmtud, size_t max, OSSL_TIME now)
++{
++    if (max <= QUIC_PMTUD_BASE) {
++        pmtud->state = QUIC_PMTUD_STATE_DISABLED;
++        return;
++    }
++
++    pmtud->max = max;
++    pmtud->largest_acked_large = QUIC_PN_INVALID;
++    pmtud_restart(pmtud, max + 1, now);
++}
++
++size_t ossl_quic_pmtud_get_plpmtu(const QUIC_PMTUD *pmtud)
++{
++    return pmtud->plpmtu;
++}
++
++size_t ossl_quic_pmtud_get_probe_size(QUIC_PMTUD *pmtud, OSSL_TIME now)
++{
++    if (pmtud->state == QUIC_PMTUD_STATE_DISABLED || pmtud->probe != 0)
++        return 0;
++
++    if (pmtud->state == QUIC_PMTUD_STATE_COMPLETE) {
++        if (ossl_time_compare(now, pmtud->raise_time) < 0)
++            return 0;
++
++        /* The path may carry more now (RFC 8899 s. 5.1.1). */
++        pmtud->state = QUIC_PMTUD_STATE_SEARCHING;
++        pmtud->fail = pmtud->max + 1;
++        pmtud_plan(pmtud, now);
++        if (pmtud->state != QUIC_PMTUD_STATE_SEARCHING)
++            return 0;
++    }
++
++    return pmtud->next;
++}
++
++void ossl_quic_pmtud_on_probe_sent(QUIC_PMTUD *pmtud, size_t size, QUIC_PN pn)
++{
++    pmtud->probe = size;
++    pmtud->probe_pn = pn;
++}
++
++/* Whether pn is the probe in flight. */
++static int pmtud_is_probe(const QUIC_PMTUD *pmtud, QUIC_PN pn)
++{
++    return pmtud->probe != 0 && pn == pmtud->probe_pn;
++}
++
++int ossl_quic_pmtud_on_pkt_acked(QUIC_PMTUD *pmtud, QUIC_PN pn, size_t size,
++    int is_probe, OSSL_TIME now)
++{
++    int changed = 0;
++
++    if (pmtud->state == QUIC_PMTUD_STATE_DISABLED)
++        return 0;
++
++    if (is_probe) {
++        if (!pmtud_is_probe(pmtud, pn))
++            return 0;
++
++        pmtud->probe = 0;
++        if (size > pmtud->plpmtu) {
++            pmtud->plpmtu = size;
++            changed = 1;
++        }
++
++        pmtud_plan(pmtud, now);
++    }
++
++    if (size > QUIC_PMTUD_BASE
++        && (pmtud->largest_acked_large == QUIC_PN_INVALID
++            || pn > pmtud->largest_acked_large)) {
++        pmtud->largest_acked_large = pn;
++        pmtud->large_losses = 0;
++    }
++
++    return changed;
++}
++
++int ossl_quic_pmtud_on_pkt_lost(QUIC_PMTUD *pmtud, QUIC_PN pn, size_t size,
++    int is_probe, OSSL_TIME now)
++{
++    if (pmtud->state == QUIC_PMTUD_STATE_DISABLED)
++        return 0;
++
++    if (is_probe) {
++        if (!pmtud_is_probe(pmtud, pn))
++            return 0;
++
++        pmtud->probe = 0;
++        if (size >= pmtud->fail) {
++            /* The size already failed, for example as too large to send. */
++            pmtud_plan(pmtud, now);
++        } else if (++pmtud->probe_losses >= QUIC_PMTUD_MAX_PROBES) {
++            pmtud->fail = size;
++            pmtud_plan(pmtud, now);
++        }
++
++        return 0;
++    }
++
++    /*
++     * Black hole detection. The ACKM declares a packet lost only once a packet
++     * sent after it is acknowledged; if that packet had been larger than the
++     * BASE_PLPMTU, largest_acked_large would be above pn.
++     */
++    if (pmtud->plpmtu <= QUIC_PMTUD_BASE || size <= QUIC_PMTUD_BASE)
++        return 0;
++
++    if (pmtud->largest_acked_large != QUIC_PN_INVALID
++        && pn < pmtud->largest_acked_large)
++        return 0;
++
++    if (++pmtud->large_losses < QUIC_PMTUD_BLACK_HOLE_LOSSES)
++        return 0;
++
++    pmtud_restart(pmtud, pmtud->plpmtu, now);
++    return 1;
++}
++
++int ossl_quic_pmtud_on_pto(QUIC_PMTUD *pmtud, uint32_t pto_count,
++    OSSL_TIME now)
++{
++    if (pmtud->state == QUIC_PMTUD_STATE_DISABLED
++        || pmtud->plpmtu <= QUIC_PMTUD_BASE
++        || pto_count < QUIC_PMTUD_BLACK_HOLE_PTOS)
++        return 0;
++
++    /*
++     * The path may have stopped carrying packets of any size, so no size is
++     * taken as failed: the search tries the largest again.
++     */
++    pmtud_restart(pmtud, pmtud->max + 1, now);
++    return 1;
++}
++
++int ossl_quic_pmtud_on_too_large(QUIC_PMTUD *pmtud, size_t size,
++    OSSL_TIME now)
++{
++    if (pmtud->state == QUIC_PMTUD_STATE_DISABLED
++        || size <= QUIC_PMTUD_BASE)
++        return 0;
++
++    if (size < pmtud->fail)
++        pmtud->fail = size;
++
++    if (size <= pmtud->plpmtu) {
++        /* The PLPMTU itself is too large now. */
++        pmtud_restart(pmtud, pmtud->fail, now);
++        return 1;
++    }
++
++    if (pmtud->probe == size) {
++        /* The probe never left: try the next size now. */
++        pmtud->probe = 0;
++        pmtud_plan(pmtud, now);
++    }
++
++    return 0;
++}
+diff --git a/ssl/quic/quic_record_tx.c b/ssl/quic/quic_record_tx.c
+index f5bd5b2f83..9ff9d24cf4 100644
+--- a/ssl/quic/quic_record_tx.c
++++ b/ssl/quic/quic_record_tx.c
+@@ -13,6 +13,7 @@
+ #include "internal/common.h"
+ #include "quic_record_shared.h"
+ #include "internal/list.h"
++#include "internal/sockets.h"
+ #include "../ssl_local.h"
+ 
+ #define QTX_DEFAULT_MTU 1500
+@@ -115,6 +116,10 @@ struct ossl_qtx_st {
+     ossl_msg_cb msg_callback;
+     void *msg_callback_arg;
+     SSL *msg_callback_ssl;
++
++    /* Called when the network refuses a datagram as too large. */
++    void (*too_large_cb)(size_t dgram_len, void *arg);
++    void *too_large_cb_arg;
+ };
+ 
+ /* Instantiates a new QTX. */
+@@ -911,6 +916,23 @@ static void txe_to_msg(TXE *txe, BIO_MSG *msg)
+ 
+ #define MAX_MSGS_PER_SEND 32
+ 
++/* Whether err says that a datagram is too large for the path MTU. */
++static int qtx_is_too_large_error(unsigned long err)
++{
++    if (!ERR_SYSTEM_ERROR(err))
++        return 0;
++
++#ifdef EMSGSIZE
++    if (ERR_GET_REASON(err) == EMSGSIZE)
++        return 1;
++#endif
++#ifdef WSAEMSGSIZE
++    if (ERR_GET_REASON(err) == WSAEMSGSIZE)
++        return 1;
++#endif
++    return 0;
++}
++
+ int ossl_qtx_flush_net(OSSL_QTX *qtx)
+ {
+     BIO_MSG msg[MAX_MSGS_PER_SEND];
+@@ -943,6 +965,25 @@ int ossl_qtx_flush_net(OSSL_QTX *qtx)
+             ERR_clear_last_mark();
+             break;
+         } else if (!res) {
++            txe = ossl_list_txe_head(&qtx->pending);
++            if (qtx_is_too_large_error(ERR_peek_last_error())
++                && txe->data_len > QUIC_MIN_INITIAL_DGRAM_LEN) {
++                /*
++                 * The system refuses to send the first datagram as larger
++                 * than the MTU it knows of, as with the DF bit set. Drop it, as
++                 * the network would; the ACKM finds its packets lost. Each path
++                 * must carry datagrams of QUIC_MIN_INITIAL_DGRAM_LEN, so this
++                 * error stays fatal for those.
++                 */
++                size_t dgram_len = txe->data_len;
++
++                ERR_pop_to_mark();
++                qtx_pending_to_free(qtx);
++                if (qtx->too_large_cb != NULL)
++                    qtx->too_large_cb(dgram_len, qtx->too_large_cb_arg);
++                continue;
++            }
++
+             /*
+              * We did not get anything, so further calls will probably not
+              * succeed either.
+@@ -1036,6 +1077,14 @@ size_t ossl_qtx_get_mdpl(OSSL_QTX *qtx)
+     return qtx->mdpl;
+ }
+ 
++void ossl_qtx_set_too_large_callback(OSSL_QTX *qtx,
++    void (*cb)(size_t dgram_len, void *arg),
++    void *arg)
++{
++    qtx->too_large_cb = cb;
++    qtx->too_large_cb_arg = arg;
++}
++
+ size_t ossl_qtx_get_queue_len_datagrams(OSSL_QTX *qtx)
+ {
+     return qtx->pending_count;
+diff --git a/ssl/quic/quic_txp.c b/ssl/quic/quic_txp.c
+index ebba1cf070..7afffd7eda 100644
+--- a/ssl/quic/quic_txp.c
++++ b/ssl/quic/quic_txp.c
+@@ -1058,6 +1058,86 @@ out:
+     return res;
+ }
+ 
++int ossl_quic_tx_packetiser_generate_mtu_probe(OSSL_QUIC_TX_PACKETISER *txp,
++    size_t dgram_len, QUIC_PN *pn)
++{
++    const uint32_t enc_level = QUIC_ENC_LEVEL_1RTT;
++    const uint32_t pn_space = QUIC_PN_SPACE_APP;
++    OSSL_QTX *qtx = txp->args.qtx;
++    size_t old_mdpl = ossl_qtx_get_mdpl(qtx), len;
++    struct txp_pkt pkt;
++    QUIC_TXPIM_PKT *tpkt;
++    WPACKET *wpkt;
++    int ok = 0, txpim_pkt_reffed = 0;
++
++    pkt.h_valid = 0;
++
++    if (!txp->handshake_complete
++        || txp->want_conn_close
++        || !ossl_qtx_is_enc_level_provisioned(qtx, enc_level)
++        || !ossl_quic_pn_valid(txp->next_pn[pn_space])
++        || txp->args.cc_method->get_tx_allowance(txp->args.cc_data) < dgram_len
++        || !ossl_quic_tx_packetiser_check_unvalidated_credit(txp, dgram_len))
++        return 0;
++
++    /* The probe is a datagram of its own, of exactly dgram_len bytes. */
++    ossl_qtx_finish_dgram(qtx);
++    if (!ossl_qtx_set_mdpl(qtx, dgram_len)
++        || ossl_qtx_get_mdpl(qtx) != dgram_len)
++        goto out;
++
++    if (!txp_pkt_init(&pkt, txp, enc_level, TX_PACKETISER_ARCHETYPE_NORMAL, 0))
++        goto out;
++
++    if ((pkt.tpkt = tpkt = ossl_quic_txpim_pkt_alloc(txp->args.txpim)) == NULL)
++        goto out;
++
++    /* A PING frame makes the probe ACK-eliciting. */
++    if ((wpkt = tx_helper_begin(&pkt.h)) == NULL)
++        goto out;
++
++    if (!ossl_quic_wire_encode_frame_ping(wpkt)) {
++        tx_helper_rollback(&pkt.h);
++        goto out;
++    }
++
++    if (!tx_helper_commit(&pkt.h))
++        goto out;
++
++    /* A 1-RTT packet has no Length field, so its overhead is as planned. */
++    len = pkt.h.bytes_appended + pkt.geom.pkt_overhead;
++    if (len > dgram_len)
++        goto out;
++
++    tpkt->ackm_pkt.num_bytes = len;
++    tpkt->ackm_pkt.pkt_num = txp->next_pn[pn_space];
++    tpkt->ackm_pkt.largest_acked = QUIC_PN_INVALID;
++    tpkt->ackm_pkt.pkt_space = pn_space;
++    tpkt->ackm_pkt.is_inflight = 1;
++    tpkt->ackm_pkt.is_ack_eliciting = 1;
++    tpkt->ackm_pkt.is_pto_probe = 0;
++    tpkt->ackm_pkt.is_mtu_probe = 1;
++    tpkt->ackm_pkt.time = txp->args.now(txp->args.now_arg);
++    tpkt->pkt_type = pkt.phdr.type;
++
++    /* PADDING frames fill the rest of the datagram. */
++    if (!txp_pkt_append_padding(&pkt, txp, dgram_len - len))
++        goto out;
++
++    *pn = txp->next_pn[pn_space];
++    ossl_quic_tx_packetiser_consume_unvalidated_credit(txp, dgram_len);
++    ok = txp_pkt_commit(txp, &pkt, TX_PACKETISER_ARCHETYPE_NORMAL,
++        &txpim_pkt_reffed);
++    if (txpim_pkt_reffed)
++        pkt.tpkt = NULL; /* don't free */
++
++out:
++    ossl_qtx_finish_dgram(qtx);
++    txp_pkt_cleanup(&pkt, txp);
++    ossl_qtx_set_mdpl(qtx, old_mdpl);
++    return ok;
++}
++
+ static const struct archetype_data archetypes[QUIC_ENC_LEVEL_NUM][TX_PACKETISER_ARCHETYPE_NUM] = {
+     /* EL 0(INITIAL) */
+     {
+@@ -3130,8 +3210,12 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
+             ossl_quic_stream_map_notify_all_data_sent(txp->args.qsm, stream);
+     }
+ 
+-    /* We have now sent the packet, so update state accordingly. */
+-    if (tpkt->ackm_pkt.is_ack_eliciting)
++    /*
++     * We have now sent the packet, so update state accordingly. An MTU probe
++     * may be lost for its size alone, so it does not count as the
++     * ACK-eliciting packet or the probe that is wanted.
++     */
++    if (tpkt->ackm_pkt.is_ack_eliciting && !tpkt->ackm_pkt.is_mtu_probe)
+         txp->force_ack_eliciting &= ~(1UL << pn_space);
+ 
+     if (tpkt->had_handshake_done_frame)
+@@ -3162,7 +3246,7 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
+      * Decrement probe request counts if we have sent a packet that meets
+      * the requirement of a probe, namely being ACK-eliciting.
+      */
+-    if (tpkt->ackm_pkt.is_ack_eliciting) {
++    if (tpkt->ackm_pkt.is_ack_eliciting && !tpkt->ackm_pkt.is_mtu_probe) {
+         OSSL_ACKM_PROBE_INFO *probe_info
+             = ossl_ackm_get0_probe_request(txp->args.ackm);
+ 
+diff --git a/test/build.info b/test/build.info
+index 30ff50f0f3..97f20479f4 100644
+--- a/test/build.info
++++ b/test/build.info
+@@ -460,6 +460,10 @@ IF[{- !$disabled{tests} -}]
+       INCLUDE[quic_txpim_test]=../include ../apps/include
+       DEPEND[quic_txpim_test]=../libcrypto ../libssl.a libtestutil.a
+ 
++      SOURCE[quic_pmtud_test]=quic_pmtud_test.c
++      INCLUDE[quic_pmtud_test]=../include ../apps/include
++      DEPEND[quic_pmtud_test]=../libcrypto ../libssl.a libtestutil.a
++
+       SOURCE[quic_srtm_test]=quic_srtm_test.c
+       INCLUDE[quic_srtm_test]=../include ../apps/include
+       DEPEND[quic_srtm_test]=../libcrypto ../libssl.a libtestutil.a
+@@ -1489,6 +1493,7 @@ ENDIF
+   IF[{- !$disabled{'quic'} -}]
+     PROGRAMS{noinst}=quic_wire_test quic_ackm_test quic_record_test
+     PROGRAMS{noinst}=quic_fc_test quic_stream_test quic_cfq_test quic_txpim_test
++    PROGRAMS{noinst}=quic_pmtud_test
+     PROGRAMS{noinst}=quic_srtm_test quic_lcidm_test quic_rcidm_test
+     PROGRAMS{noinst}=quic_fifd_test quic_txp_test quic_tserver_test
+     PROGRAMS{noinst}=quic_client_test quic_cc_test quic_multistream_test
+diff --git a/test/quic_pmtud_test.c b/test/quic_pmtud_test.c
+new file mode 100644
+index 0000000000..19c0ae2b36
+--- /dev/null
++++ b/test/quic_pmtud_test.c
+@@ -0,0 +1,308 @@
++/*
++ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
++ *
++ * Licensed under the Apache License 2.0 (the "License").  You may not use
++ * this file except in compliance with the License.  You can obtain a copy
++ * in the file LICENSE in the source distribution or at
++ * https://www.openssl.org/source/license.html
++ */
++
++#include "internal/quic_pmtud.h"
++#include "testutil.h"
++
++/*
++ * A path that carries datagrams of up to path_mtu bytes: each probe due is
++ * sent and acknowledged or lost, until no probe is due. Returns the number of
++ * probes sent.
++ */
++static size_t run_search(QUIC_PMTUD *p, size_t path_mtu, QUIC_PN *pn,
++    OSSL_TIME now)
++{
++    size_t size, probes = 0;
++
++    while ((size = ossl_quic_pmtud_get_probe_size(p, now)) != 0
++        && probes < 100) {
++        ossl_quic_pmtud_on_probe_sent(p, size, *pn);
++        if (size <= path_mtu)
++            ossl_quic_pmtud_on_pkt_acked(p, *pn, size, 1, now);
++        else
++            ossl_quic_pmtud_on_pkt_lost(p, *pn, size, 1, now);
++        ++*pn;
++        ++probes;
++    }
++
++    return probes;
++}
++
++static int test_disabled(void)
++{
++    QUIC_PMTUD p;
++
++    ossl_quic_pmtud_init(&p);
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), QUIC_PMTUD_BASE)
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, ossl_time_zero()), 0))
++        return 0;
++
++    /* A peer which takes no more than the BASE_PLPMTU. */
++    ossl_quic_pmtud_start(&p, QUIC_PMTUD_BASE, ossl_time_zero());
++    if (!TEST_int_eq(p.state, QUIC_PMTUD_STATE_DISABLED)
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, ossl_time_zero()), 0))
++        return 0;
++
++    /* Nothing changes it then. */
++    if (!TEST_false(ossl_quic_pmtud_on_pto(&p, 5, ossl_time_zero()))
++        || !TEST_false(ossl_quic_pmtud_on_too_large(&p, 1300, ossl_time_zero()))
++        || !TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, 1, 1300, 0,
++            ossl_time_zero())))
++        return 0;
++
++    return TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), QUIC_PMTUD_BASE);
++}
++
++/* A path which carries the largest size takes one probe. */
++static int test_search_max(void)
++{
++    QUIC_PMTUD p;
++    QUIC_PN pn = 10;
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, ossl_time_zero());
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, ossl_time_zero()),
++            1452)
++        || !TEST_size_t_eq(run_search(&p, 1500, &pn, ossl_time_zero()), 1)
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), 1452)
++        || !TEST_int_eq(p.state, QUIC_PMTUD_STATE_COMPLETE))
++        return 0;
++
++    /* At the largest size, there is nothing to search for later. */
++    return TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p,
++                              ossl_seconds2time(100000)),
++        0);
++}
++
++/*
++ * Paths which carry less: the search ends below the size the path carries,
++ * by less than QUIC_PMTUD_SEARCH_STEP, after QUIC_PMTUD_MAX_PROBES lost probes
++ * of each size that failed.
++ */
++static const size_t path_mtus[] = { 1201, 1250, 1280, 1350, 1400, 1451 };
++
++static int test_search_lower(int idx)
++{
++    QUIC_PMTUD p;
++    QUIC_PN pn = 0;
++    size_t mtu = path_mtus[idx], probes;
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, ossl_time_zero());
++    probes = run_search(&p, mtu, &pn, ossl_time_zero());
++
++    if (!TEST_int_eq(p.state, QUIC_PMTUD_STATE_COMPLETE)
++        || !TEST_size_t_le(ossl_quic_pmtud_get_plpmtu(&p), mtu)
++        || !TEST_size_t_ge(ossl_quic_pmtud_get_plpmtu(&p) + QUIC_PMTUD_SEARCH_STEP,
++            mtu)
++        || !TEST_size_t_le(probes, 30))
++        return 0;
++
++    /* No size that the path carries was taken as failed. */
++    return TEST_size_t_gt(p.fail, mtu);
++}
++
++/* A probe is lost twice, then gets through: the size works. */
++static int test_probe_retry(void)
++{
++    QUIC_PMTUD p;
++    OSSL_TIME now = ossl_time_zero();
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, now);
++
++    ossl_quic_pmtud_on_probe_sent(&p, 1452, 1);
++    ossl_quic_pmtud_on_pkt_lost(&p, 1, 1452, 1, now);
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now), 1452))
++        return 0;
++
++    ossl_quic_pmtud_on_probe_sent(&p, 1452, 2);
++    ossl_quic_pmtud_on_pkt_lost(&p, 2, 1452, 1, now);
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now), 1452))
++        return 0;
++
++    ossl_quic_pmtud_on_probe_sent(&p, 1452, 3);
++    /* No new probe while one is in flight. */
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now), 0))
++        return 0;
++
++    /* What becomes of an older packet number is not the probe's. */
++    if (!TEST_false(ossl_quic_pmtud_on_pkt_acked(&p, 2, 1452, 1, now))
++        || !TEST_true(ossl_quic_pmtud_on_pkt_acked(&p, 3, 1452, 1, now)))
++        return 0;
++
++    return TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), 1452);
++}
++
++/* Searches again PMTU_RAISE_TIMER after a search that ended low. */
++static int test_raise_timer(void)
++{
++    QUIC_PMTUD p;
++    QUIC_PN pn = 0;
++    OSSL_TIME t0 = ossl_seconds2time(5);
++    OSSL_TIME before = ossl_time_add(t0,
++        ossl_ms2time(QUIC_PMTUD_RAISE_TIMER_MS - 1));
++    OSSL_TIME after = ossl_time_add(t0, ossl_ms2time(QUIC_PMTUD_RAISE_TIMER_MS));
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, t0);
++    run_search(&p, 1300, &pn, t0);
++    if (!TEST_size_t_le(ossl_quic_pmtud_get_plpmtu(&p), 1300)
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, before), 0)
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, after), 1452))
++        return 0;
++
++    /* The path carries all now. */
++    run_search(&p, 1500, &pn, after);
++    return TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), 1452);
++}
++
++/*
++ * Black hole detection by losses: large packets are lost while a smaller one
++ * sent after them gets through.
++ */
++static int test_black_hole_losses(void)
++{
++    QUIC_PMTUD p;
++    QUIC_PN pn = 0;
++    OSSL_TIME now = ossl_time_zero();
++    unsigned int i;
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, now);
++    run_search(&p, 1500, &pn, now);
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), 1452))
++        return 0;
++
++    /* Large packets 100 to 102 are acknowledged. */
++    for (i = 100; i <= 102; ++i)
++        ossl_quic_pmtud_on_pkt_acked(&p, i, 1452, 0, now);
++
++    /* Losses of packets sent before 102 do not count: 102 got through. */
++    for (i = 90; i < 100; ++i)
++        if (!TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, i, 1452, 0, now)))
++            return 0;
++
++    /* Nor do losses of packets no larger than the BASE_PLPMTU. */
++    for (i = 103; i < 110; ++i)
++        if (!TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, i, QUIC_PMTUD_BASE, 0,
++                now)))
++            return 0;
++
++    /* Nor those of probes. */
++    for (i = 110; i < 120; ++i)
++        if (!TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, i, 1452, 1, now)))
++            return 0;
++
++    /* Two large ones are lost, then a large one is acknowledged. */
++    if (!TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, 120, 1452, 0, now))
++        || !TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, 121, 1452, 0, now)))
++        return 0;
++    ossl_quic_pmtud_on_pkt_acked(&p, 122, 1452, 0, now);
++
++    /* Three after the last that was acknowledged make a black hole. */
++    if (!TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, 123, 1452, 0, now))
++        || !TEST_false(ossl_quic_pmtud_on_pkt_lost(&p, 124, 1300, 0, now))
++        || !TEST_true(ossl_quic_pmtud_on_pkt_lost(&p, 125, 1452, 0, now))
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), QUIC_PMTUD_BASE))
++        return 0;
++
++    /* The size that failed is not tried again: the search goes below it. */
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now),
++            (QUIC_PMTUD_BASE + 1452) / 2))
++        return 0;
++
++    run_search(&p, 1400, &pn, now);
++    return TEST_size_t_le(ossl_quic_pmtud_get_plpmtu(&p), 1400)
++        && TEST_size_t_ge(ossl_quic_pmtud_get_plpmtu(&p),
++            1400 - QUIC_PMTUD_SEARCH_STEP);
++}
++
++/* Black hole detection by probe timeouts: no size is taken as failed. */
++static int test_black_hole_pto(void)
++{
++    QUIC_PMTUD p;
++    QUIC_PN pn = 0;
++    OSSL_TIME now = ossl_time_zero();
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, now);
++    run_search(&p, 1500, &pn, now);
++
++    if (!TEST_false(ossl_quic_pmtud_on_pto(&p, 0, now))
++        || !TEST_false(ossl_quic_pmtud_on_pto(&p, QUIC_PMTUD_BLACK_HOLE_PTOS - 1,
++            now))
++        || !TEST_true(ossl_quic_pmtud_on_pto(&p, QUIC_PMTUD_BLACK_HOLE_PTOS,
++            now))
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), QUIC_PMTUD_BASE)
++        /* Once is enough. */
++        || !TEST_false(ossl_quic_pmtud_on_pto(&p, QUIC_PMTUD_BLACK_HOLE_PTOS + 1,
++            now))
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now), 1452))
++        return 0;
++
++    run_search(&p, 1500, &pn, now);
++    return TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), 1452);
++}
++
++/* The system refuses datagrams that are too large to send (EMSGSIZE). */
++static int test_too_large(void)
++{
++    QUIC_PMTUD p;
++    QUIC_PN pn = 0;
++    OSSL_TIME now = ossl_time_zero();
++
++    ossl_quic_pmtud_init(&p);
++    ossl_quic_pmtud_start(&p, 1452, now);
++
++    /* A probe which never left: the next size is due at once. */
++    ossl_quic_pmtud_on_probe_sent(&p, 1452, pn);
++    if (!TEST_false(ossl_quic_pmtud_on_too_large(&p, 1452, now))
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now),
++            (QUIC_PMTUD_BASE + 1452) / 2))
++        return 0;
++
++    /* Its loss, found later, changes nothing. */
++    ossl_quic_pmtud_on_pkt_lost(&p, pn++, 1452, 1, now);
++    if (!TEST_size_t_eq(ossl_quic_pmtud_get_probe_size(&p, now),
++            (QUIC_PMTUD_BASE + 1452) / 2))
++        return 0;
++
++    run_search(&p, 1400, &pn, now);
++    if (!TEST_size_t_le(ossl_quic_pmtud_get_plpmtu(&p), 1400))
++        return 0;
++
++    /* The PLPMTU itself is too large now: back to the BASE_PLPMTU. */
++    if (!TEST_true(ossl_quic_pmtud_on_too_large(&p,
++            ossl_quic_pmtud_get_plpmtu(&p), now))
++        || !TEST_size_t_eq(ossl_quic_pmtud_get_plpmtu(&p), QUIC_PMTUD_BASE))
++        return 0;
++
++    run_search(&p, 1300, &pn, now);
++    if (!TEST_size_t_le(ossl_quic_pmtud_get_plpmtu(&p), 1300)
++        || !TEST_size_t_ge(ossl_quic_pmtud_get_plpmtu(&p),
++            1300 - QUIC_PMTUD_SEARCH_STEP))
++        return 0;
++
++    /* Datagrams no larger than the BASE_PLPMTU are not this object's matter. */
++    return TEST_false(ossl_quic_pmtud_on_too_large(&p, QUIC_PMTUD_BASE, now));
++}
++
++int setup_tests(void)
++{
++    ADD_TEST(test_disabled);
++    ADD_TEST(test_search_max);
++    ADD_ALL_TESTS(test_search_lower, OSSL_NELEM(path_mtus));
++    ADD_TEST(test_probe_retry);
++    ADD_TEST(test_raise_timer);
++    ADD_TEST(test_black_hole_losses);
++    ADD_TEST(test_black_hole_pto);
++    ADD_TEST(test_too_large);
++    return 1;
++}
+diff --git a/test/quicfaultstest.c b/test/quicfaultstest.c
+index 38eba2b47c..ef7be3de9b 100644
+--- a/test/quicfaultstest.c
++++ b/test/quicfaultstest.c
+@@ -11,6 +11,7 @@
+ #include <openssl/ssl.h>
+ #include "helpers/quictestlib.h"
+ #include "internal/quic_error.h"
++#include "internal/quic_pmtud.h"
+ #include "testutil.h"
+ 
+ static char *cert = NULL;
+@@ -369,6 +370,150 @@ err:
+     return testresult;
+ }
+ 
++/*
++ * Path MTU discovery. The datagrams of the server take a path which drops
++ * those larger than limit bytes, or none for 0, to a client which takes
++ * datagrams of up to client_max bytes (max_udp_payload_size), or 0 for the
++ * default of 1200. Once the server has sent much data, its datagrams are as
++ * large as the path and the client allow, less at most QUIC_PMTUD_SEARCH_STEP
++ * and the overhead of the frames, and the data arrives whole.
++ */
++static const struct {
++    size_t limit, client_max;
++} pmtud_paths[] = {
++    /* A datagram BIO pair carries 1472 bytes, more than the largest probe. */
++    { 0, 1472 },
++    { 1350, 1472 },
++    { 1250, 1472 },
++    { 0, 1300 },
++    { 0, 0 },
++};
++static size_t pmtud_limit, pmtud_largest, pmtud_full, pmtud_full_count;
++
++static int on_datagram_pmtud_cb(QTEST_FAULT *fault, BIO_MSG *m, size_t stride,
++    void *cbarg)
++{
++    if (pmtud_limit != 0 && m->data_len > pmtud_limit)
++        /* Too short to hold a packet, so the client drops it. */
++        return qtest_fault_resize_datagram(fault, 1);
++
++    if (m->data_len > pmtud_largest)
++        pmtud_largest = m->data_len;
++    if (m->data_len >= pmtud_full)
++        ++pmtud_full_count;
++
++    return 1;
++}
++
++/* Sends len bytes of msg from the server to the client, which must get them whole. */
++static int pmtud_transfer(QUIC_TSERVER *srv, uint64_t sid, SSL *cssl,
++    const unsigned char *msg, unsigned char *buf, size_t len)
++{
++    size_t sent = 0, received = 0, n, i;
++
++    for (i = 0; i < 100000 && received < len; ++i) {
++        if (sent < len) {
++            if (!TEST_true(ossl_quic_tserver_write(srv, sid, msg + sent, len - sent, &n)))
++                return 0;
++            sent += n;
++        }
++
++        ossl_quic_tserver_tick(srv);
++        qtest_add_time(1);
++
++        if (SSL_read_ex(cssl, buf + received, len - received, &n))
++            received += n;
++        else if (!TEST_int_eq(SSL_get_error(cssl, 0), SSL_ERROR_WANT_READ))
++            return 0;
++    }
++
++    return TEST_mem_eq(msg, len, buf, received);
++}
++
++/* Lets the connection run with no data for a second. */
++static int pmtud_idle(QUIC_TSERVER *srv, uint64_t sid, SSL *cssl)
++{
++    size_t i;
++
++    for (i = 0; i < 1000; ++i) {
++        ossl_quic_tserver_tick(srv);
++        qtest_add_time(1);
++        if (!TEST_true(SSL_handle_events(cssl)))
++            return 0;
++    }
++
++    return 1;
++}
++
++static int test_pmtud(int idx)
++{
++    QTEST_FAULT *fault = NULL;
++    SSL_CTX *cctx = SSL_CTX_new(OSSL_QUIC_client_method());
++    QUIC_TSERVER *qtserv = NULL;
++    SSL *cssl = NULL;
++    uint64_t sid = UINT64_MAX;
++    unsigned char *msg = NULL, *buf = NULL;
++    size_t msglen = 1024 * 1024, i, max;
++    int testresult = 0;
++
++    pmtud_limit = pmtud_paths[idx].limit;
++    max = QUIC_PMTUD_DEFAULT_MAX;
++    if (pmtud_limit != 0 && pmtud_limit < max)
++        max = pmtud_limit;
++    if (pmtud_paths[idx].client_max == 0)
++        max = QUIC_MIN_INITIAL_DGRAM_LEN;
++    else if (pmtud_paths[idx].client_max < max)
++        max = pmtud_paths[idx].client_max;
++    pmtud_full = max - QUIC_PMTUD_SEARCH_STEP - 16;
++
++    if (!TEST_ptr(cctx)
++        || !TEST_ptr(msg = OPENSSL_malloc(msglen))
++        || !TEST_ptr(buf = OPENSSL_malloc(msglen)))
++        goto err;
++
++    for (i = 0; i < msglen; ++i)
++        msg[i] = (unsigned char)(i * 7 + i / 251);
++
++    if (!TEST_true(qtest_create_quic_objects(NULL, cctx, NULL, cert, privkey,
++            QTEST_FLAG_FAKE_TIME, &qtserv,
++            &cssl, &fault, NULL))
++        || (pmtud_paths[idx].client_max != 0
++            && !TEST_true(SSL_set_value_uint(cssl, SSL_VALUE_CLASS_FEATURE_REQUEST,
++                SSL_VALUE_QUIC_UDP_PAYLOAD_SIZE_MAX,
++                pmtud_paths[idx].client_max)))
++        || !TEST_true(qtest_fault_set_datagram_listener(fault,
++            on_datagram_pmtud_cb, NULL))
++        || !TEST_true(qtest_create_quic_connection(qtserv, cssl))
++        || !TEST_true(ossl_quic_tserver_stream_new(qtserv, /*is_uni=*/0, &sid)))
++        goto err;
++
++    /*
++     * The search takes a round trip for each probe, and the data in flight
++     * doubles with each one in slow start: send much data, then let the last
++     * probes finish with none, then look at the datagrams of more data.
++     */
++    if (!pmtud_transfer(qtserv, sid, cssl, msg, buf, msglen)
++        || !pmtud_idle(qtserv, sid, cssl))
++        goto err;
++
++    pmtud_largest = 0;
++    pmtud_full_count = 0;
++    if (!pmtud_transfer(qtserv, sid, cssl, msg, buf, msglen / 4)
++        || !TEST_size_t_le(pmtud_largest, max)
++        || !TEST_size_t_ge(pmtud_full_count, 50))
++        goto err;
++
++    testresult = 1;
++err:
++    qtest_fault_free(fault);
++    SSL_free(cssl);
++    ossl_quic_tserver_free(qtserv);
++    SSL_CTX_free(cctx);
++    OPENSSL_free(msg);
++    OPENSSL_free(buf);
++    return testresult;
++}
++
+ OPT_TEST_DECLARE_USAGE("certsdir\n")
+ 
+ int setup_tests(void)
+@@ -395,6 +540,7 @@ int setup_tests(void)
+     ADD_TEST(test_unknown_frame);
+     ADD_ALL_TESTS(test_drop_extensions, 2);
+     ADD_ALL_TESTS(test_corrupted_data, 2);
++    ADD_ALL_TESTS(test_pmtud, OSSL_NELEM(pmtud_paths));
+ 
+     return 1;
+ 
+diff --git a/test/recipes/70-test_quic_pmtud.t b/test/recipes/70-test_quic_pmtud.t
+new file mode 100644
+index 0000000000..3663a51a48
+--- /dev/null
++++ b/test/recipes/70-test_quic_pmtud.t
+@@ -0,0 +1,19 @@
++#! /usr/bin/env perl
++# Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
++#
++# Licensed under the Apache License 2.0 (the "License").  You may not use
++# this file except in compliance with the License.  You can obtain a copy
++# in the file LICENSE in the source distribution or at
++# https://www.openssl.org/source/license.html
++
++use OpenSSL::Test;
++use OpenSSL::Test::Utils;
++
++setup("test_quic_pmtud");
++
++plan skip_all => "QUIC protocol is not supported by this OpenSSL build"
++    if disabled('quic');
++
++plan tests => 1;
++
++ok(run(test(["quic_pmtud_test"])));

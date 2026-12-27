@@ -47,11 +47,14 @@ jobs:
         with:
           path: ~/vx
           key: vx-${{ env.VX_COMMIT }}-x86_64-linux
+      # The build of OpenSSL, and the patched copy of its source that the build reads.
       - name: Cache OpenSSL
         uses: actions/cache@v4
         with:
-          path: build/openssl
-          key: openssl-${{ hashFiles('.git/modules/third_party/openssl/HEAD', 'Makefile') }}
+          path: |
+            build/openssl
+            build/openssl-src
+          key: openssl-${{ hashFiles('.git/modules/third_party/openssl/HEAD', 'Makefile', 'third_party/openssl-patches/*.patch') }}
       - name: Settings
         run: |
           echo "VXC = $HOME/vx/bin/vxc" > config.mk
@@ -88,7 +91,7 @@ jobs:
       - name: Build curl's test servers, stunnel and nghttpx
         run: |
           now=$(date +%s)
-          find build/openssl -type f -exec touch -d "@$now" {} +
+          find build/openssl build/openssl-src -type f -exec touch -d "@$now" {} +
           make openssl-dev
           git clone --filter=blob:none https://github.com/curl/curl ~/curl-src
           git -C ~/curl-src checkout --detach "$CURL_COMMIT"

@@ -29,6 +29,13 @@
   ms in the place of 14, and 100 MB of text decodes in 121 ms in the place of 125 (curl: 94).
 - **Bench:** a compressor that fails no longer leaves an empty file, which the next
   `make bench` then timed as 100 MB of brotli.
+- **HTTP/3 uploads:** OpenSSL now builds with a patch of ours that finds the largest datagram
+  the path carries (path MTU discovery, RFC 8899), up to 1452 bytes. OpenSSL 4.1 sent each
+  datagram at 1200 bytes, so an upload of 100 MB over HTTP/3 took 1.12 times curl's time
+  ([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)); now it takes
+  0.99 times. The patch is in `third_party/openssl-patches`, and goes away when OpenSSL has the
+  change. The Makefile builds OpenSSL from a copy of the submodule with the patches, and a test
+  of `make test-h3` checks that an upload goes out in datagrams of about 1450 bytes.
 
 ## 1.0.0 (2026-12-18)
 

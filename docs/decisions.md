@@ -25,10 +25,18 @@ curl builds with OpenSSL too, and OpenSSL has a QUIC client, so one C library gi
 
 curl uses ngtcp2 and nghttp3 for HTTP/3. securl keeps HTTP/3 and QPACK in Vx on top of
 OpenSSL's QUIC, so it has one C library, not three
-([#40](https://github.com/vx-lang/securl/issues/40)). The cost: OpenSSL's QUIC sends only
-packets of 1200 bytes ([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)),
-so an upload of 100 MB over HTTP/3 takes 1.12 times curl's time. With packets of 1452 bytes, as
-ngtcp2 sends, it took 0.95 times curl's time in a test.
+([#40](https://github.com/vx-lang/securl/issues/40)).
+
+## A patch to OpenSSL's QUIC
+
+OpenSSL 4.1's QUIC sends each packet at 1200 bytes
+([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)), so an upload of 100
+MB over HTTP/3 took 1.12 times curl's time: curl's ngtcp2 probes the path and then sends 1452.
+securl builds OpenSSL with a patch that adds the same probing (path MTU discovery, RFC 8899),
+written so that OpenSSL can take it as it is. The patch is in
+[third_party/openssl-patches](https://github.com/vx-lang/securl/tree/main/third_party/openssl-patches),
+and goes away when an OpenSSL release has the change. Until then, securl trusts 740 lines of C
+(with comments) that OpenSSL has not reviewed. The patch has 450 lines of tests too.
 
 ## OpenSSL 4.1, not 3.5
 

@@ -74,6 +74,15 @@ class H3Server(QuicConnectionProtocol):
         super().__init__(*args, **kwargs)
         self.http = None
         self.requests = {}
+        # The largest datagram of the connection, and the number above 1400 bytes, for
+        # /datagrams.
+        self.largest = 0
+        self.large = 0
+
+    def datagram_received(self, data, addr):
+        self.largest = max(self.largest, len(data))
+        self.large += len(data) > 1400
+        super().datagram_received(data, addr)
 
     def quic_event_received(self, event):
         if isinstance(event, ProtocolNegotiated) and event.alpn_protocol in H3_ALPN:
@@ -122,6 +131,10 @@ class H3Server(QuicConnectionProtocol):
             self.respond(stream, 200, [], text.encode())
         elif path == "/early":
             self.respond(stream, 413, [], b"too large\n")
+        elif path == "/datagrams":
+            text = "largest %d, %s above 1400 bytes\n" % (
+                self.largest, "many" if self.large >= 100 else "few")
+            self.respond(stream, 200, [], text.encode())
         elif path == "/trailers":
             self.respond(stream, 200, [(b"trailer", b"x-checksum")], b"body\n", end=False)
             self.http.send_headers(stream, [(b"x-checksum", b"abc")], end_stream=True)
