@@ -25,6 +25,8 @@ import securl::prefix;
 // code 61 or 23 of libcurl.
 const BR_NEED_MORE : i32 = -1;
 const BR_BAD : i32 = -2;
+// The most output of a call of `feed`, as for inflate (#62).
+const BROTLI_OUT_CAP : i32 = 1048576;
 const BR_BAD_23 : i32 = -3;
 
 // The states of the decoder.
@@ -161,6 +163,8 @@ pub struct Brotli {
   dictionary : Vec<u8>,
   // Some input came, so the end of the body must also be the end of the stream.
   started : bool,
+  // The last `feed` stopped at BROTLI_OUT_CAP bytes of output, with more to give.
+  capped : bool,
   error_code : i32,
   // The buffer of the last output, which the caller gives back (`give_back`) for the next one.
   spare : Vec<u8>,
@@ -242,6 +246,7 @@ pub fn idle_brotli() -> Brotli {
     commands : Vec<u64>::with_capacity(0),
     dictionary : Vec<u8>::with_capacity(0),
     started : false,
+    capped : false,
     error_code : 0,
     spare : Vec<u8>::with_capacity(0)
   };
@@ -1307,7 +1312,9 @@ impl Brotli {
   /// Decode `piece`, the next part of the body. Gives the bytes that it could decode, or
   /// Err with the exit code of libcurl, 61 or 23.
   pub fn feed(self : &mut Brotli, piece : &Vec<u8>) -> Result<Vec<u8>, i32> {
-    if piece.len() == 0 {
+    let resume = self.capped;
+    self.capped = false;
+    if piece.len() == 0 && !resume {
       return Result<Vec<u8>, i32>::Ok(Vec<u8>::with_capacity(0));
     }
     if self.state == S_DONE || self.state == S_FAILED {
@@ -1324,6 +1331,11 @@ impl Brotli {
     append(&mut self.input, piece);
     let out_from = self.hist.len();
     loop {
+      // At the start of a step, the stream can stop and go on (#62).
+      if self.hist.len() - out_from >= BROTLI_OUT_CAP {
+        self.capped = true;
+        return self.output_from(out_from);
+      }
       if self.br.pos <= self.input.len() - SAFE_BYTES && self.state == S_COMMAND {
         let f = self.fast_run();
         if f < 0 {
@@ -1529,8 +1541,10 @@ impl Brotli {
       // its part of the map.
       let mut mode = 512 * (self.context_modes.get(self.lit.current) & 3);
       let mut lit_base = LOOKUP_SIZE + 64 * self.lit.current;
+      // A command starts after BROTLI_OUT_CAP bytes no more: `feed` then stops (#62).
+      let stop = hist.len() + BROTLI_OUT_CAP;
       while pos <= limit {
-        if (hist.len() as i64) >= end {
+        if (hist.len() as i64) >= end || hist.len() >= stop {
           break;
         }
         w = w | (le64_at(&input, pos) << (nb as u64));
@@ -1943,6 +1957,11 @@ impl Brotli {
     if out.capacity() > self.spare.capacity() {
       self.spare = out;
     }
+  }
+
+  /// Whether the last `feed` stopped at BROTLI_OUT_CAP bytes, with more to give.
+  pub fn has_more(self : &Brotli) -> bool {
+    return self.capped;
   }
 
   /// Whether the body may end here: before any input, or after the end of the stream.

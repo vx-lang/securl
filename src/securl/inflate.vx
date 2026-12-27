@@ -41,6 +41,12 @@ const FAILED : i32 = -2;
 const WINDOW_SIZE : i32 = 32768;
 // The input that `codes_fast` needs: a symbol reads at most 48 bits, in two loads of 8 bytes.
 const FAST_INPUT : i32 = 16;
+// `deflate_data` stopped at OUT_CAP bytes of output.
+const CAPPED : i32 = -3;
+// The most output that a call of `feed` gives before it stops, at a point where it can go on:
+// `has_more` then says that it has more, which a `feed` of no bytes gives (#62). The decoders
+// of zstd and brotli have the same limit.
+const OUT_CAP : i32 = 1048576;
 
 /// A canonical Huffman code: how many codes each length from 0 to 15 has, and the symbols in
 /// the order of their codes. `fast`, by the next FAST_BITS bits of the input, gives
@@ -83,6 +89,8 @@ pub struct Inflate {
   trailer_left : i32,
   // Some input came, so the end of the body must also be the end of the data.
   started : bool,
+  // The last `feed` stopped at OUT_CAP bytes of output, with more to give.
+  capped : bool,
   pub get error : Vec<u8>,
   pkg get error_code : i32,
 }
@@ -149,6 +157,7 @@ pub fn new_inflate(wrap : i32) -> Inflate {
     can_fall_back : wrap == WRAP_ZLIB,
     trailer_left : 0,
     started : false,
+    capped : false,
     error : Vec<u8>::with_capacity(0),
     error_code : 0
   };
@@ -176,6 +185,7 @@ pub fn idle_inflate() -> Inflate {
     can_fall_back : false,
     trailer_left : 0,
     started : false,
+    capped : false,
     error : Vec<u8>::with_capacity(0),
     error_code : 0
   };
@@ -628,6 +638,10 @@ impl Inflate {
   /// ST_BLOCK or ST_DONE at the end of the block, or NEED_MORE or FAILED.
   fn codes(self : &mut Inflate, out : &mut Vec<u8>) -> i32 {
     loop {
+      // Between two symbols, the state can stop and go on (#62).
+      if out.len() >= OUT_CAP {
+        return CAPPED;
+      }
       if self.pos <= self.input.len() - FAST_INPUT {
         self.codes_fast(out);
       }
@@ -703,7 +717,7 @@ impl Inflate {
     let mut pos = self.pos;
     let mut bit = self.bit;
     let mut total = self.total;
-    while pos <= limit {
+    while pos <= limit && out.len() < OUT_CAP {
       let w = le64_at(input, pos) >> (bit as u64);
       let entry = lens.get((w & ((FAST_SIZE - 1) as u64)) as i32);
       if entry <= 0 {
@@ -796,7 +810,7 @@ impl Inflate {
         continue;
       }
       let next = self.codes(out);
-      if next == NEED_MORE || next == FAILED {
+      if next == NEED_MORE || next == FAILED || next == CAPPED {
         return next;
       }
       self.state = next;
@@ -966,7 +980,9 @@ impl Inflate {
   /// text in `error` and the exit code in `error_code`.
   pub fn feed(self : &mut Inflate, piece : &Vec<u8>) -> Result<Vec<u8>, i32> {
     let mut out = Vec<u8>::with_capacity(0);
-    if piece.len() == 0 {
+    let resume = self.capped;
+    self.capped = false;
+    if piece.len() == 0 && !resume {
       return Result<Vec<u8>, i32>::Ok(out);
     }
     self.started = true;
@@ -1049,7 +1065,13 @@ impl Inflate {
     if step == FAILED {
       return Result<Vec<u8>, i32>::Err(FAILED);
     }
+    self.capped = step == CAPPED;
     return Result<Vec<u8>, i32>::Ok(out);
+  }
+
+  /// Whether the last `feed` stopped at OUT_CAP bytes, with more to give.
+  pub fn has_more(self : &Inflate) -> bool {
+    return self.capped;
   }
 
   /// Whether the data ended, so that the end of the body is fine.

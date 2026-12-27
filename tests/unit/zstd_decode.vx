@@ -100,6 +100,47 @@ fn ends_with(frame : *const i8, status : i32) -> bool {
   return true;
 }
 
+/// A frame of 16 RLE blocks of 128 KB, 2 MB from 72 bytes: `feed` gives it in parts of about
+/// 1 MB, and `has_more` says that more waits, which a `feed` of no bytes gives (#62).
+fn check_output_limit() -> void {
+  let mut frame = unhex("28b52ffd0038");
+  let mut i = 0;
+  while i < 16 {
+    let mut h = (131072 * 8) + 2;
+    if i == 15 {
+      h = h + 1;
+    }
+    frame.push((h & 255) as u8);
+    frame.push(((h >> 8) & 255) as u8);
+    frame.push(((h >> 16) & 255) as u8);
+    frame.push(97u8);
+    i = i + 1;
+  }
+  let mut z = new_zstd();
+  let mut total = 0;
+  let mut parts = 0;
+  let mut piece = frame;
+  loop {
+    match z.feed(&piece) {
+      Result<Vec<u8>, i32>::Ok(out) => {
+        assert(out.len() <= 1048576 + 131072, "a part of at most about 1 MB");
+        total = total + out.len();
+      },
+      Result<Vec<u8>, i32>::Err(_e) => {
+        panic("the frame of RLE blocks did not decode");
+      }
+    }
+    parts = parts + 1;
+    piece = Vec<u8>::new();
+    if !z.has_more() {
+      break;
+    }
+  }
+  assert(total == 2097152, "all of the 2 MB");
+  assert(parts >= 2, "in more than one part");
+  assert(z.complete(), "the frame ended");
+}
+
 fn main() -> i32 {
   assert(decodes_to("28b52ffd2401090000615b6e8ca9",
     1, 12638187200555641996u64), "one byte");
@@ -128,5 +169,6 @@ fn main() -> i32 {
   assert(ends_with("28b52ffd64b80a05130042c6151850770effcc0c96888a1e098d26adc04ded5298c94c18550ddc62d97ddb86d1368c86d17f561e9bdbc2e80f43313591764da8fadd3a0f8de436f4002a9d95ae71222084445190cb9a7df7be85ba9f5995269d728b31018115a8914f928dbd0321084261a0c494fa620820098f4070016484184702a9212db0d366da3cda982db40ba3dd908a6a8fd2501b10311b23811cd8ed4ae84366d75f634087b1d93fec4692b55891c7e848a9fc3afa1f2414ef65ee7960f63ff0dd11988eded5df043daaf66882ee50d2e0b6b079d45ce651d86b8b72c3270d0ac3adae01e414a73e118aec11ca209bbbe0bdf6a0e88a1261c63dc0bc5d49be80280ccb8426003cb24ab734699d0c3b79b7453218f29ab7c93e4bfeea4e495dbbe43bcfca1a1c9e3370af8e1b7fc5b8c84e4a7a75475936c289fb62b3389bc1134cd7d7d8d102ea93c01ae499dda4c442f125c2889f2577a340d129b843d8ab150f6404d4a4ef2e9e083589817e157b6e3a7d1845f2db207b247cb2bbfe9e0e38cbb3efda0851185221abe25c2b74800c675524934ac2d5e311ba9c33cc89ad57418fcdd17b7fb61d8eac3950e85bccd0d82a65e085ea4ee6ba2779af51f04950806c276812e416642b11d0ecdc46d3e6a805652b77b1c0e6fce84ed9a5dbc39796bd8ed93a3e03717458752a628007753e40808252221eb13a8153b7488ac9bcd9d79077185c367887a7024b43b264af0d0827eb5ae5397473afbba58eb7a499dd5886d75366652cb514fcd610766079f996cc435d87f98034d69c259dd6e7c40ba3291e912a8e4be39221e947ef7c845adf1b2563750c49addaa66a77f45fb7661090250f55b9ee8c3f", 1), "a flipped byte in a block fails");
   assert(ends_with("28b52ffd64b80a05130042c6151850770effcc0c96888a1e098d26adc04ded5298c94c18550ddc628c7ddb86d1368c86d17f561e9bdbc2e80f43313591764da8fadd3a0f8de436f4002a9d95ae71222084445190cb9a7df7be85ba9f5995269d728b31018115a8914f928dbd0321084261a0c494fa620820098f4070016484184702a9212db0d366da3cda982db40ba3dd908a6a8fd2501b10311b23811cd8ed4ae84366d75f634087b1d93fec4692b55891c7e848a9fc3afa1f2414ef65ee7960f63ff0dd11988eded5df043daaf66882ee50d2e0b6b079d45ce651d86b8b72c3270d0ac3adae01e414a73e118aec11ca209bbbe0bdf6a0e88a1261c63dc0bc5d49be80280ccb8426003cb24ab734699d0c3b79b7453218f29ab7c93e4bfeea4e495dbbe43bcfca1a1c9e3370af8e1b7fc5b8c84e4a7a", 2), "a frame cut in its block is incomplete");
   assert(ends_with("28b52ffd64b80a05130042c6151850770effcc0c96888a1e098d26adc04ded5298c94c18550ddc628c7ddb86d1368c86d17f561e9bdbc2e80f43313591764da8fadd3a0f8de436f4002a9d95ae71222084445190cb9a7df7be85ba9f5995269d728b31018115a8914f928dbd0321084261a0c494fa620820098f4070016484184702a9212db0d366da3cda982db40ba3dd908a6a8fd2501b10311b23811cd8ed4ae84366d75f634087b1d93fec4692b55891c7e848a9fc3afa1f2414ef65ee7960f63ff0dd11988eded5df043daaf66882ee50d2e0b6b079d45ce651d86b8b72c3270d0ac3adae01e414a73e118aec11ca209bbbe0bdf6a0e88a1261c63dc0bc5d49be80280ccb8426003cb24ab734699d0c3b79b7453218f29ab7c93e4bfeea4e495dbbe43bcfca1a1c9e3370af8e1b7fc5b8c84e4a7a75475936c289fb62b3389bc1134cd7d7d8d102ea93c01ae499dda4c442f125c2889f2577a340d129b843d8ab150f6404d4a4ef2e9e083589817e157b6e3a7d1845f2db207b247cb2bbfe9e0e38cbb3efda0851185221abe25c2b74800c675524934ac2d5e311ba9c33cc89ad57418fcdd17b7fb61d8eac3950e85bccd0d82a65e085ea4ee6ba2779af51f04950806c276812e416642b11d0ecdc46d3e6a805652b77b1c0e6fce84ed9a5dbc39796bd8ed93a3e03717458752a628007753e40808252221eb13a8153b7488ac9bcd9d79077185c367887a7024b43b264af0d0827eb5ae5397473afbba58eb7a499dd5886d75366652cb514fcd610766079f996cc435d87f98034d69c259dd6e7c40ba3291e912a8e4be39221e947ef7c845adf1b2563750c49addaa66a77f45fb7661090250f55", 2), "a frame without its checksum is incomplete");
+  check_output_limit();
   return 0;
 }

@@ -1907,10 +1907,7 @@ pub struct SharedStream {
   ticket : i64,
   inbox : Arc<Mutex<StreamBox>>,
   bell : Receiver<i32>,
-  // The sender of the bell, until the request goes to the task with it. Then only the task has
-  // it, so that the bell closes when the task drops the stream, as after a failure that did
-  // not reach the transfer: the transfer then stops waiting (#58).
-  ring : Option<Sender<i32>>,
+  ring : Sender<i32>,
   // The events taken from the box and not handled yet, the next one last.
   pending : Vec<StreamEvent>,
   // The vector that goes to the box for the next events (`take_events`).
@@ -1939,7 +1936,7 @@ pub fn shared_stream(hub : Sender<MuxCmd>, conn : i32, ticket : i64) -> SharedSt
       bytes : Vec<u8>::with_capacity(BOX_BYTES)
     })),
     bell : bell,
-    ring : Option<Sender<i32>>::Some(ring),
+    ring : ring,
     pending : Vec<StreamEvent>::with_capacity(0),
     spare : Vec<StreamEvent>::with_capacity(8),
     bytes : Vec<u8>::with_capacity(BOX_BYTES),
@@ -1977,17 +1974,12 @@ impl SharedStream {
   /// Send the request, its header `block` with `body`, to the task.
   fn open(self : &mut SharedStream, block : Vec<u8>, body : Vec<u8>)
   -> Result<i32, Failure> {
-    if self.ring.is_none() {
-      self.done = true;
-      return Result<i32, Failure>::Err(fail_lit(HTTP2_ERROR, "HTTP/2: the stream opened twice"));
-    }
-    let ring = self.ring.take().unwrap();
     let mut cmd = mux_cmd(CMD_OPEN, self.conn, self.ticket, 0i64);
     cmd.open = Option<MuxOpen>::Some(MuxOpen {
       block : block,
       body : body,
       inbox : self.inbox.clone(),
-      bell : ring
+      bell : self.ring.clone()
     });
     match self.hub.send(cmd) {
       Result<void, SendError<MuxCmd>>::Ok(_v) => {
@@ -2026,8 +2018,19 @@ impl SharedStream {
       take_events(&self.inbox, answered, &mut self.spare, &mut self.bytes);
       answered = false;
       if self.spare.len() == 0 {
-        let _w = c.wait_bell(&self.bell)?;
-        answered = true;
+        // The task of the connection may drop a stream that failed with no event, as after an
+        // error of a write: then only this transfer has the box, and it stops waiting (#58). It
+        // looks each second.
+        let rang = c.wait_bell(&self.bell, deadline_after(Duration::from_millis(1000u64)))?;
+        if rang == 0 && self.inbox.strong_count() == 1i64 {
+          take_events(&self.inbox, answered, &mut self.spare, &mut self.bytes);
+          if self.spare.len() == 0 {
+            self.done = true;
+            return Result<StreamEvent, Failure>::Err(fail_lit(HTTP2_ERROR,
+              "HTTP/2: the connection closed"));
+          }
+        }
+        answered = rang == 1;
       }
       loop {
         match self.spare.pop() {
@@ -2737,26 +2740,14 @@ impl MuxConn {
     if f.kind == FRAME_HEADERS {
       // The block is decoded in any case, which keeps the table of HPACK right.
       let head = read_header_packed(&mut self.h, &mut self.conn, &f)?;
-      if self.h.too_many_continuations {
-        // nghttp2 ends the connection: the table of HPACK missed what the rest of the block
-        // said, so no later block can be read right (#57). The stream gets its head first,
-        // which fails it with nghttp2's error; the others fail with it too.
-        if at >= 0 {
-          match take_at(&mut self.streams, at) {
-            Option<MuxStream>::Some(taken) => {
-              let mut s = taken;
-              stop_body(&mut s, &mut self.rings);
-              let mut ev = stream_event(EV_HEAD);
-              ev.end = (f.flags & FLAG_END_STREAM) != 0;
-              ev.too_many = true;
-              post_bytes(&s.open.inbox, &s.open.bell, ev, &head, 0, head.len(), &mut self.rings);
-            },
-            Option<MuxStream>::None() => {}
-          }
-        }
-        return Result<i32, Failure>::Err(too_many_continuations());
-      }
+      // After too many CONTINUATION frames nghttp2 ends the connection: the table of HPACK
+      // missed what the rest of the block said, so no later block can be read right (#57). The
+      // stream gets its head first, which fails it with nghttp2's error; the others fail too.
+      let too_many = self.h.too_many_continuations;
       if at < 0 {
+        if too_many {
+          return Result<i32, Failure>::Err(too_many_continuations());
+        }
         if f.stream > self.last_stream || f.stream % 2 == 0 {
           return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_PROTOCOL));
         }
@@ -2769,9 +2760,12 @@ impl MuxConn {
           stop_body(&mut s, &mut self.rings);
           let mut ev = stream_event(EV_HEAD);
           ev.end = (f.flags & FLAG_END_STREAM) != 0;
-          ev.too_many = self.h.too_many_continuations;
+          ev.too_many = too_many;
           s.ended = ev.end;
           post_bytes(&s.open.inbox, &s.open.bell, ev, &head, 0, head.len(), &mut self.rings);
+          if too_many {
+            return Result<i32, Failure>::Err(too_many_continuations());
+          }
           return self.settle(s);
         },
         Option<MuxStream>::None() => {}
@@ -2798,22 +2792,24 @@ impl MuxConn {
           // reads slowly (#72). The failure goes to the transfer before the reset, which may
           // fail too (#58).
           s.recv_left = s.recv_left - (f.payload.len() as i64);
+          let mut reset = 0i64;
           if s.recv_left < 0i64 {
-            post(&s.open.inbox, &s.open.bell, fail_event(fail_with(HTTP2_STREAM_ERROR,
-              stream_text(s.id, " was reset: the server sent more than its window")), false),
-              &mut self.rings);
+            reset = ERR_FLOW_CONTROL;
+          } else if (f.flags & FLAG_PADDED) != 0
+                    && (f.payload.len() < 1 || (f.payload.get(0) as i32) >= f.payload.len()) {
+            reset = ERR_PROTOCOL;
+          }
+          if reset != 0i64 {
+            let mut why = h2_fail("HTTP/2: bad padding");
+            if reset == ERR_FLOW_CONTROL {
+              why = h2_fail("HTTP/2: the server sent more than the window of the stream");
+            }
+            post(&s.open.inbox, &s.open.bell, fail_event(why, false), &mut self.rings);
             self.released = self.released + 1;
-            let _f = reset_frame(&mut self.conn, s.id, ERR_FLOW_CONTROL)?;
+            let _r = reset_frame(&mut self.conn, s.id, reset)?;
             return self.start_waiting();
           }
           if (f.flags & FLAG_PADDED) != 0 {
-            if f.payload.len() < 1 || (f.payload.get(0) as i32) >= f.payload.len() {
-              post(&s.open.inbox, &s.open.bell, fail_event(h2_fail("HTTP/2: bad padding"), false),
-                &mut self.rings);
-              self.released = self.released + 1;
-              let _r = reset_frame(&mut self.conn, s.id, ERR_PROTOCOL)?;
-              return self.start_waiting();
-            }
             pad_byte = f.payload.get(0) as i64;
             end = end - (pad_byte as i32);
             start = 1;

@@ -151,6 +151,18 @@ impl Decoder {
     }
   }
 
+  /// Whether the last `feed` stopped with more output to give, which a `feed` of no bytes
+  /// gives: each decoder gives at most about 1 MB at once (#62).
+  pub fn has_more(self : &Decoder) -> bool {
+    if self.coding == CODING_ZSTD {
+      return self.zstd.has_more();
+    }
+    if self.coding == CODING_BR {
+      return self.brotli.has_more();
+    }
+    return self.inflate.has_more();
+  }
+
   /// The body ended. A body that ended inside its compressed data fails, as in libcurl.
   pub fn finish(self : &Decoder) -> Result<i32, Failure> {
     if self.coding == CODING_BR {

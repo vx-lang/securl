@@ -1158,22 +1158,6 @@ impl Output {
     return Vec<u8>::with_capacity(0);
   }
 
-  /// `bytes` through the decoders of the body.
-  fn decoded(self : &mut Output, bytes : &Vec<u8>) -> Result<Vec<u8>, Failure> {
-    if self.unknown_encoding {
-      return Result<Vec<u8>, Failure>::Err(fail_lit(BAD_CONTENT_ENCODING,
-        "Unrecognized content encoding type"));
-    }
-    if self.decoders.len() == 1 {
-      return self.decoders.as_mut_slice().feed(bytes);
-    }
-    let mut data = clone_bytes(bytes);
-    for d in self.decoders.iter_mut() {
-      data = d.feed(&data)?;
-    }
-    return Result<Vec<u8>, Failure>::Ok(data);
-  }
-
   /// This output to standard output goes to a terminal: `binary_ok` with `-o -`, the text of
   /// the warning for binary bytes (empty with `-s`), and whether the header names of `-i`
   /// are bold and a Location a link.
@@ -1255,37 +1239,81 @@ impl Output {
     if bytes.len() == 0 {
       return Result<i32, Failure>::Ok(0);
     }
-    if self.decoders.len() > 0 || self.unknown_encoding {
-      let mut piece = 0;
-      if self.decoders.len() > 0 {
-        piece = self.decoders.get_ref(0).piece_size();
-      }
-      if piece > 0 && bytes.len() > piece {
-        // The first decoder takes the bytes in pieces of its size (`piece_size`), and each
-        // output goes out before the next piece.
-        let mut at = 0;
-        while at < bytes.len() {
-          let mut end = at + piece;
-          if end > bytes.len() {
-            end = bytes.len();
-          }
-          let decoded = self.decoded(&range_of(bytes, at, end))?;
-          let _w = self.put(console, &decoded)?;
-          if self.decoders.len() == 1 {
-            self.decoders.as_mut_slice().give_back(decoded);
-          }
-          at = end;
-        }
-        return Result<i32, Failure>::Ok(0);
-      }
-      let decoded = self.decoded(bytes)?;
-      let put = self.put(console, &decoded);
-      if self.decoders.len() == 1 {
-        self.decoders.as_mut_slice().give_back(decoded);
-      }
-      return put;
+    if self.unknown_encoding {
+      return Result<i32, Failure>::Err(fail_lit(BAD_CONTENT_ENCODING,
+        "Unrecognized content encoding type"));
     }
-    return self.put(console, bytes);
+    if self.decoders.len() == 0 {
+      return self.put(console, bytes);
+    }
+    // The decoders as a stack, the first on top, out of `self` while the bytes go through
+    // them, as `put` needs `self`: `pop` takes the last first. Popped again at the end, they
+    // come back in their order.
+    let mut stack = Vec<Decoder>::with_capacity(self.decoders.len());
+    while self.decoders.len() > 0 {
+      match self.decoders.pop() {
+        Option<Decoder>::Some(d) => {
+          stack.push(d);
+        },
+        Option<Decoder>::None() => {}
+      }
+    }
+    let result = self.through_decoders(console, &mut stack, bytes);
+    while stack.len() > 0 {
+      match stack.pop() {
+        Option<Decoder>::Some(d) => {
+          self.decoders.push(d);
+        },
+        Option<Decoder>::None() => {}
+      }
+    }
+    return result;
+  }
+
+  /// `bytes` through the decoder on top of `stack`, then those below it, and out. Each output
+  /// of a decoder, of at most about 1 MB, goes through the rest before the decoder gives
+  /// more, so that a small body of many layers takes little memory, and `--max-filesize`
+  /// stops it early (#62). The first decoder takes its input in pieces of its size.
+  fn through_decoders(self : &mut Output, console : &mut Console, stack : &mut Vec<Decoder>,
+  bytes : &Vec<u8>) -> Result<i32, Failure> {
+    let top = stack.pop();
+    if top.is_none() {
+      return self.put(console, bytes);
+    }
+    let mut d = top.unwrap();
+    let result = self.through_one(console, &mut d, stack, bytes);
+    stack.push(d);
+    return result;
+  }
+
+  /// `through_decoders` for the decoder `d`, taken from the top of `stack`.
+  fn through_one(self : &mut Output, console : &mut Console, d : &mut Decoder,
+  stack : &mut Vec<Decoder>, bytes : &Vec<u8>) -> Result<i32, Failure> {
+    let piece = d.piece_size();
+    let none = Vec<u8>::with_capacity(0);
+    let mut at = 0;
+    while at < bytes.len() {
+      let mut end = bytes.len();
+      if piece > 0 && end - at > piece {
+        end = at + piece;
+      }
+      let mut out = Vec<u8>::with_capacity(0);
+      if at == 0 && end == bytes.len() {
+        out = d.feed(bytes)?;
+      } else {
+        out = d.feed(&range_of(bytes, at, end))?;
+      }
+      loop {
+        let _w = self.through_decoders(console, stack, &out)?;
+        d.give_back(out);
+        if !d.has_more() {
+          break;
+        }
+        out = d.feed(&none)?;
+      }
+      at = end;
+    }
+    return Result<i32, Failure>::Ok(0);
   }
 
   /// Write all of `bytes` to the output as they are.

@@ -22,6 +22,11 @@
     transfer before (#55).
   - **DoH:** a chunk size of 8 hex digits could wrap past the limit of 3000 bytes, and the
     trailers and 1xx heads of an answer had no limit (#67).
+  - **Decoding:** each layer of `Content-Encoding` decoded all of a read before the next layer
+    and the check of `--max-filesize`, so a few hundred bytes could take gigabytes of memory, or
+    stop securl past 2 GiB. Each decoder now gives at most about 1 MB at a time, which goes on
+    before it decodes more: 1 GB in three layers of gzip takes 12 MB, and as fast as before
+    (#62).
   - **Files:** `--max-filesize` with a larger Content-Length emptied the `-o` file before it
     failed (#62). A `--retry` with `--no-clobber` or `-J` opened the file of the try before by
     its name, following a link that another user of the folder put there; it now makes the

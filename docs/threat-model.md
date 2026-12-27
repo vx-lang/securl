@@ -69,9 +69,8 @@ suffix such as `co.uk` or `github.io`, as with curl built with libpsl.
 ## Known gaps
 
 - **Decoded size.** With no `--max-filesize`, a small compressed body may decode to a very large
-  output, as in curl. The output of one read decodes in memory before it is written, and
-  checked against `--max-filesize`, so a read of a few KB may take far more memory than curl's
-  16 KB pieces (#62).
+  output, as in curl. It takes little memory: each layer of `Content-Encoding` gives at most
+  about 1 MB at a time, which goes out before it decodes more.
 - **A stop is a crash.** When a check of Vx stops securl, the process aborts, so a server that
   finds such a bug can end the transfer early. It cannot read or change memory.
 

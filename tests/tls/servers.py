@@ -83,6 +83,19 @@ def gzip_bytes(data):
     return c.compress(data) + c.flush()
 
 
+_BOMB = []
+
+
+def gzip_bomb():
+    """1 GB of zeros, gzip three times over."""
+    if not _BOMB:
+        c = zlib.compressobj(9, zlib.DEFLATED, 31)
+        zeros = bytes(1 << 20)
+        one = b"".join(c.compress(zeros) for _ in range(1000)) + c.flush()
+        _BOMB.append(gzip_bytes(gzip_bytes(one)))
+    return _BOMB[0]
+
+
 TEXT = b"".join(b"line %d of a body that compresses well\n" % i for i in range(5000))
 _GZ = gzip_bytes(TEXT)
 # path: (Content-Encoding, body, chunked)
@@ -242,6 +255,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 part = _GZ[i:i + 1000]
                 self.wfile.write(b"%x\r\n" % len(part) + part + b"\r\n")
             self.wfile.write(b"0\r\n\r\n")
+        elif self.path == "/gzip-bomb":
+            # 1 GB of zeros in three layers of gzip: 261 bytes, made at the first request.
+            body = gzip_bomb()
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip, gzip, gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path in ENCODED:
             encoding, body, chunked = ENCODED[self.path]
             self.send_response(200)

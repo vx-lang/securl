@@ -1728,10 +1728,15 @@ impl Conn {
   }
 
   /// Wait for a ring of `bell`, the doorbell of an HTTP/2 stream on a connection of another
-  /// task, until the deadline of this stand-in. The meters redraw each second, as in a read.
-  pub fn wait_bell(self : &mut Conn, bell : &Receiver<i32>) -> Result<i32, Failure> {
+  /// task, until the deadline of this stand-in, or until `until`: 1 when it rang, 0 when
+  /// `until` came first. The meters redraw each second, as in a read.
+  pub fn wait_bell(self : &mut Conn, bell : &Receiver<i32>, until : Instant)
+  -> Result<i32, Failure> {
     loop {
       let mut wake = self.deadline;
+      if until < wake {
+        wake = until;
+      }
       if self.clock.is_some() {
         let tick = deadline_after(Duration::from_millis(TICK_MS));
         if tick < wake {
@@ -1740,7 +1745,7 @@ impl Conn {
       }
       match bell.recv_until(wake) {
         Result<i32, RecvError>::Ok(_v) => {
-          return Result<i32, Failure>::Ok(0);
+          return Result<i32, Failure>::Ok(1);
         },
         Result<i32, RecvError>::Err(e) => {
           match e {
@@ -1748,6 +1753,9 @@ impl Conn {
               if past_deadline(self.deadline) {
                 return Result<i32, Failure>::Err(fail_lit(OPERATION_TIMEDOUT,
                   "Operation timed out"));
+              }
+              if past_deadline(until) {
+                return Result<i32, Failure>::Ok(0);
               }
               tick_of(&self.clock);
             },

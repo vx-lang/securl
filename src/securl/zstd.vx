@@ -32,6 +32,8 @@ const BLOCK_COMPRESSED : i32 = 2;
 // The most bytes that a block holds, and the biggest window that libzstd accepts by default:
 // 2^27 bytes and one.
 const BLOCK_MAX : i32 = 131072;
+// The most output of a call of `feed`, as for inflate (#62).
+const ZSTD_OUT_CAP : i32 = 1048576;
 const WINDOW_LIMIT : i64 = 134217729i64;
 // The entries of each table of `seq_entries`: 2 to the largest log, ML_MAX_LOG.
 const TABLE_SIZE : i32 = 512;
@@ -158,6 +160,8 @@ pub struct Zstd {
   hash : Xxh64,
   // Some input came, so the end of the body must also be the end of a frame.
   started : bool,
+  // The last `feed` stopped at ZSTD_OUT_CAP bytes of output, with more to give.
+  capped : bool,
   error : Vec<u8>,
   // The buffer of the last output, which the caller gives back (`give_back`) for the next one.
   spare : Vec<u8>,
@@ -243,6 +247,7 @@ pub fn idle_zstd() -> Zstd {
     seq_tab : Vec<u64>::with_capacity(0),
     hash : new_xxh(),
     started : false,
+    capped : false,
     error : Vec<u8>::with_capacity(0),
     spare : Vec<u8>::with_capacity(0)
   };
@@ -1732,7 +1737,9 @@ impl Zstd {
   /// Decode `piece`, the next part of the body. Gives the bytes that it could decode, or
   /// Err(-2) with the reason in `error`.
   pub fn feed(self : &mut Zstd, piece : &Vec<u8>) -> Result<Vec<u8>, i32> {
-    if piece.len() == 0 {
+    let resume = self.capped;
+    self.capped = false;
+    if piece.len() == 0 && !resume {
       return Result<Vec<u8>, i32>::Ok(Vec<u8>::with_capacity(0));
     }
     let mut out = replace(&mut self.spare, Vec<u8>::with_capacity(0));
@@ -1795,6 +1802,11 @@ impl Zstd {
         continue;
       }
       if self.state == Z_BLOCK_HEADER {
+        // Between two blocks, of at most 128 KB each, the frame can stop and go on (#62).
+        if out.len() >= ZSTD_OUT_CAP {
+          self.capped = true;
+          return Result<Vec<u8>, i32>::Ok(out);
+        }
         if avail < 3 {
           return Result<Vec<u8>, i32>::Ok(out);
         }
@@ -1891,6 +1903,11 @@ impl Zstd {
   }
 
   /// Whether the body may end here: before any input, or right after a frame.
+  pub fn has_more(self : &Zstd) -> bool {
+    return self.capped;
+  }
+
+  /// Whether the body may end here: before any input, or after the end of the stream.
   pub fn complete(self : &Zstd) -> bool {
     return !self.started || (self.state == Z_MAGIC && self.pos == self.input.len());
   }
