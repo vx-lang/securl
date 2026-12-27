@@ -760,6 +760,8 @@ pub struct Lookups {
   doh : Option<Box<DohSetup>>,
   doh_keys : Vec<Vec<u8>>,
   doh_found : Vec<Vec<Vec<u8>>>,
+  // The family that each lookup of DoH asked for: 4, 6, or 0 for both.
+  doh_versions : Vec<i32>,
 }
 
 /// A run that looked nothing up yet, with no `--doh-url`.
@@ -768,7 +770,8 @@ pub fn new_lookups() -> Lookups {
     keys : Vec<Vec<u8>>::with_capacity(0),
     doh : Option<Box<DohSetup>>::None(),
     doh_keys : Vec<Vec<u8>>::with_capacity(0),
-    doh_found : Vec<Vec<Vec<u8>>>::with_capacity(0)
+    doh_found : Vec<Vec<Vec<u8>>>::with_capacity(0),
+    doh_versions : Vec<i32>::with_capacity(0)
   };
 }
 
@@ -850,10 +853,27 @@ const DOH_MAX_RESPONSE : i32 = 3000;
 /// query fails with its error 27.
 fn doh_addresses(network : &Network, cfg : &Config, lookups : &mut Lookups, name : &Vec<u8>,
 key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Failure> {
+  // A lookup for one family has no addresses of the other, so it answers only a lookup for the
+  // same family; one for both answers any, with the addresses of the family asked for (#66).
   let mut i = 0;
   while i < lookups.doh_keys.len() {
-    if eq_nocase(lookups.doh_keys.get_ref(i), key) {
-      return Result<Vec<Vec<u8>>, Failure>::Ok(clone_addresses(lookups.doh_found.get_ref(i)));
+    let had = lookups.doh_versions.get(i);
+    if eq_nocase(lookups.doh_keys.get_ref(i), key) && (had == 0 || had == ip_version) {
+      let mut cached = clone_addresses(lookups.doh_found.get_ref(i));
+      if had == 0 && ip_version != 0 {
+        let mut want = 16;
+        if ip_version == 4 {
+          want = 4;
+        }
+        let mut kept = Vec<Vec<u8>>::with_capacity(cached.len());
+        for a in cached.iter() {
+          if a.len() == want {
+            kept.push(clone_bytes(a));
+          }
+        }
+        cached = kept;
+      }
+      return Result<Vec<Vec<u8>>, Failure>::Ok(cached);
     }
     i = i + 1;
   }
@@ -892,6 +912,7 @@ key : &Vec<u8>, ip_version : i32, deadline : Instant) -> Result<Vec<Vec<u8>>, Fa
   }
   lookups.doh_keys.push(clone_bytes(key));
   lookups.doh_found.push(clone_addresses(&found));
+  lookups.doh_versions.push(ip_version);
   return Result<Vec<Vec<u8>>, Failure>::Ok(found);
 }
 
@@ -1090,7 +1111,13 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
     let mut query_body = memory_body(clone_bytes(query));
     let _r = h2_send_request(h2, c, &request, &u.scheme, &mut query_body, true)?;
     let mut head = h2_read_head(h2, c)?;
+    // The 1xx heads before the answer count against the size of the headers (#67).
+    let mut heads_size = 0i64;
     while head.status < 200 {
+      heads_size = heads_size + (head.raw.len() as i64);
+      if heads_size > MAX_HEADERS_SIZE {
+        return Result<Vec<u8>, Failure>::Err(failed);
+      }
       head = h2_read_head(h2, c)?;
     }
     if head.status >= 300 {
@@ -1136,17 +1163,24 @@ fn doh_exchange(c : &mut Conn, h2 : &mut H2, setup : &DohSetup, query : &Vec<u8>
         d = d + 1;
       }
       if size == 0 {
-        // The trailers, up to the empty line.
+        // The trailers, up to the empty line, within the limits of trailers of a transfer (#67).
+        let mut trailer_size = 0i64;
         loop {
           let mut t = Vec<u8>::with_capacity(0);
-          let m = c.read_line(&mut t, MAX_HEADER_LINE, RECV_ERROR, "DoH answer")?;
+          let m = c.read_line(&mut t, MAX_TRAILER_LINE, RECV_ERROR, "DoH answer")?;
           if m == 0 || t.get(0) == 13u8 || t.get(0) == 10u8 {
             break;
+          }
+          trailer_size = trailer_size + (m as i64);
+          if trailer_size > MAX_HEADERS_SIZE {
+            return Result<Vec<u8>, Failure>::Err(failed);
           }
         }
         return Result<Vec<u8>, Failure>::Ok(body);
       }
-      if body.len() + size > DOH_MAX_RESPONSE {
+      // Eight hex digits may not fit in an i32, which wraps: a size below zero is one that did
+      // not fit (#67).
+      if size < 0 || size > DOH_MAX_RESPONSE - body.len() {
         return Result<Vec<u8>, Failure>::Err(failed);
       }
       let _r = doh_read_exactly(c, size, &mut body)?;
@@ -1253,6 +1287,22 @@ credential : &Credential, console : &mut Console, looked_up : &mut Lookups, dead
           }
         }
       }
+    }
+    // `-4` and `-6` keep only the addresses of their family, as in libcurl, for a name that
+    // SOCKS5 gets as an address (#71). SOCKS4 has only IPv4, which it takes in any case.
+    if !lookup_failed && kind != PROXY_SOCKS4 && (cfg.ip_version == 4 || cfg.ip_version == 6) {
+      let mut want = 16;
+      if cfg.ip_version == 4 {
+        want = 4;
+      }
+      let mut kept = Vec<Vec<u8>>::with_capacity(addresses.len());
+      for a in addresses.iter() {
+        if a.len() == want {
+          kept.push(clone_bytes(a));
+        }
+      }
+      addresses = kept;
+      lookup_failed = addresses.len() == 0;
     }
     if !lookup_failed {
       if cfg.verbose {
@@ -2382,6 +2432,13 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       }
     }
   }
+  // `--max-filesize`: a Content-Length that is too large fails before the body, as in libcurl,
+  // and before the output file opens, so that a file of that name stays as it was (#62).
+  let known_length = head.content_length >= 0i64 && !head.has_transfer_encoding;
+  if cfg.max_filesize > 0i64 && known_length && head.content_length > cfg.max_filesize
+     && !has_no_body(head.status, req_kind) && !skip_body && !discard_body {
+    return Result<Hop, Failure>::Err(fail_lit(FILESIZE_EXCEEDED, "Maximum file size exceeded"));
+  }
   // A 304, from the server or from `-z`, makes no output file, as curl's unmet condition.
   if !again && sinks.body.is_pending() && info.http_code != 304 {
     // The response that the output is for: the tool opens the file now, as curl does when the
@@ -2404,12 +2461,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       if cfg.compressed && !cfg.raw {
         encodings = content_encodings(&head);
       }
-      // `--max-filesize`: a Content-Length that is too large fails before the body, as in
-      // libcurl, and the body itself may not grow past the limit, before or after decoding.
-      let known_length = head.content_length >= 0i64 && !head.has_transfer_encoding;
-      if cfg.max_filesize > 0i64 && known_length && head.content_length > cfg.max_filesize {
-        return Result<Hop, Failure>::Err(fail_lit(FILESIZE_EXCEEDED, "Maximum file size exceeded"));
-      }
+      // `--max-filesize`: the body itself may not grow past the limit, before or after decoding.
       sinks.body.limit_body(cfg.max_filesize);
       let _stack = sinks.body.start_body(&head.transfer_codings, &encodings)?;
       let bl = link.get_mut();
@@ -2467,8 +2519,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
   // said, and the server does not close the connection after it. An HTTP/2 connection stays
   // when both sides ended the stream and the server sent no GOAWAY.
   // The TLS sessions of the connection, whose TLS 1.3 tickets came after the handshake, for a
-  // later connection to resume, as libcurl keeps each ticket that arrives.
-  if secure && !link.get().conn.is_quic() {
+  // later connection to resume, as libcurl keeps each ticket that arrives, unless
+  // `--no-sessionid` (#66).
+  if secure && !cfg.no_sessionid && !link.get().conn.is_quic() {
     match link.get_mut().conn.new_tls_session(false) {
       Option<TlsSession>::Some(s) => {
         session.tls_sessions.put(&server_peer(cfg, u, same_host), s);
@@ -2476,7 +2529,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
       Option<TlsSession>::None() => {}
     }
   }
-  if proxy.used && proxy.kind == PROXY_HTTPS {
+  if proxy.used && proxy.kind == PROXY_HTTPS && !cfg.no_sessionid {
     match link.get_mut().conn.new_tls_session(true) {
       Option<TlsSession>::Some(s) => {
         session.tls_sessions.put(&proxy_peer(cfg, &proxy), s);
@@ -2485,9 +2538,10 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<Hop, Failure> {
     }
   }
   let ended = has_no_body(head.status, req_kind) || !skip_body;
-  // libcurl closes the connection of a response that `-z` stopped.
+  // libcurl closes the connection of a response that `-z` stopped, and of a 101, after which
+  // the connection speaks another protocol (#72).
   let mut keep = !use_h2 && ended && !unmet && !stopped_sending && !closes_after(&head, via_proxy)
-    && link.get().conn.is_idle();
+    && head.status != 101 && link.get().conn.is_idle();
   if use_h2 {
     keep = h2_reusable(&link.get().h2) && link.get().conn.is_open();
   }
@@ -3123,7 +3177,8 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
     return quic_phase(network, tls, cfg, u, proxy, address, first_origin, deadline, info,
       console, looked_up);
   }
-  if (versions_of(cfg, proxy) & ALT_H3) != 0 && secure && !proxy.used && !cfg.has_unix_socket {
+  if (versions_of(cfg, proxy) & ALT_H3) != 0 && secure && !proxy.used && !cfg.has_unix_socket
+     && !tls_max_below_13(cfg) && !binds_locally(cfg) {
     return h3_or_tcp(network, tls, cfg, u, proxy, address, first_origin, deadline, info,
       console, looked_up, sessions);
   }
@@ -3881,7 +3936,29 @@ fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Fai
     return Result<bool, Failure>::Err(fail_lit(URL_MALFORMAT,
       "HTTP/3 is not supported over a SOCKS proxy"));
   }
+  if tls_max_below_13(cfg) {
+    return Result<bool, Failure>::Err(fail_lit(SSL_CONNECT_ERROR,
+      "QUIC needs at least TLS version 1.3"));
+  }
+  // Through a proxy, QUIC goes in the tunnel of a TCP connection, which binds.
+  if binds_locally(cfg) && !proxy.used {
+    return Result<bool, Failure>::Err(fail_lit(QUIC_CONNECT_ERROR,
+      "HTTP/3 cannot be used with --interface or --local-port yet"));
+  }
   return Result<bool, Failure>::Ok(true);
+}
+
+/// Whether `--interface` or `--local-port` binds the connections. securl's QUIC does not bind
+/// its UDP socket yet, so with them `--http3` goes over TCP, which does, and `--http3-only`
+/// fails: the packets never leave from another interface or port than the user said (#71).
+fn binds_locally(cfg : &Config) -> bool {
+  return cfg.has_bind_interface || cfg.local_port != 0;
+}
+
+/// Whether `--tls-max` is below TLS 1.3, which QUIC needs: curl's QUIC connect then fails, and
+/// `--http3` goes over TCP (#66).
+fn tls_max_below_13(cfg : &Config) -> bool {
+  return cfg.tls_max != 0 && cfg.tls_max < 4;
 }
 
 /// What a request needs to know of the server for its QUIC connects: the addresses of its name
@@ -4981,7 +5058,11 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks)
         };
         // An HTTP/2 connection that others may share goes to the task of securl::mux.
         if found.shares && (c.is_h2() || cfg.h2_prior_knowledge && !secure) {
-          let mut slot = session.pool.adopt(key, c);
+          // The task runs on another thread than the transfers, so the TLS messages of the
+          // connection no longer go to the log of this transfer (#55).
+          let mut shared = c;
+          shared.set_trace(TlsTrace::none());
+          let mut slot = session.pool.adopt(key, shared);
           match slot.take() {
             Option<SharedSlot>::Some(s) => {
               return Result<Box<Link>, Failure>::Ok(shared_link(s, false, cfg, u, proxy, deadline,
@@ -5017,6 +5098,9 @@ fn link_of(c : Conn) -> Box<Link> {
 fn reuse_pooled(boxed : &mut Box<Link>, cfg : &Config, u : &Url, proxy : &Proxy,
 info : &mut TransferInfo, console : &mut Console) -> bool {
   let link = boxed.get_mut();
+  // The connection was of another transfer, which may run on another thread: what it reads
+  // from now on goes to the trace of this one (#55).
+  link.conn.set_trace(console.tls_trace());
   let mut alive = false;
   if link.conn.is_quic() {
     alive = h3_alive(&mut link.h3, &mut link.conn);
@@ -6103,9 +6187,23 @@ info : &mut TransferInfo, console : &mut Console, sinks : &mut Sinks, udp : bool
         push_i64(&mut m, head.status as i64);
         verbose_info(console, &m);
       }
+      // TLS and HTTP wait for the client to speak first, so the server has nothing to say yet:
+      // bytes after a CONNECT reply came from the proxy (#56). Those after a CONNECT-UDP reply
+      // are the first capsules of the tunnel.
+      if !udp && c.buffered() > 0 {
+        return Result<bool, Failure>::Err(fail_lit(PROXY_ERROR,
+          "Proxy sent data after its reply"));
+      }
       return Result<bool, Failure>::Ok(true);
     }
-    if !auth_act(head.status, false, proxy_allowed, auth, false, false) {
+    let mut again = auth_act(head.status, false, proxy_allowed, auth, false, false);
+    if again {
+      // A proxy that asks for new credentials again and again, as with a stale Digest nonce
+      // each time, does not keep securl forever: the limit of a server's rounds (#65).
+      auth.proxy_rounds = auth.proxy_rounds + 1;
+      again = auth.proxy_rounds <= MAX_AUTH_ROUNDS;
+    }
+    if !again {
       console.trc(TRC_H1_PROXY, &lit("new tunnel state 'failed'"));
       let mut m = lit(kind);
       push_lit(&mut m, " tunnel failed, response ");
@@ -6199,6 +6297,7 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
   // A server that asks for new credentials again and again does not keep securl forever.
   let mut auth_rounds = 0;
   let first_port = first.port;
+  let first_zone = clone_bytes(&first.zone);
   let first_scheme = clone_bytes(&first.scheme);
   let first_host = clone_bytes(&first.host);
   let mut u = first;
@@ -6237,9 +6336,9 @@ opener : |&Vec<u8>, bool| -> Result<File, Failure>) -> Result<i32, Failure> {
     }
     // A custom Host header goes only to the first host, with the same port and scheme.
     let same_host = eq_nocase(&u.host, &first_host) && u.port == first_port
-      && eq_nocase(&u.scheme, &first_scheme);
+      && eq_nocase(&u.scheme, &first_scheme) && same_zone(&u.zone, &first_zone);
     let mut netrc_note = Vec<u8>::with_capacity(0);
-    if cfg.disallow_username && u.has_user && u.user.len() > 0 {
+    if cfg.disallow_username && u.has_user {
       return Result<i32, Failure>::Err(fail_lit(LOGIN_DENIED,
         "URL rejected: Credentials was passed in the URL when prohibited"));
     }

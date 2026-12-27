@@ -160,6 +160,9 @@ pub struct ConnKey {
   bind_interface : Vec<u8>,
   local_port : i32,
   local_port_range : i32,
+  // `-4` or `-6`, or 0: a request with one takes only a connection made with the same, as in
+  // libcurl (#66).
+  ip_version : i32,
 
   invariant true,
 }
@@ -301,7 +304,7 @@ pub struct SessionPeer {
 pub fn server_peer(cfg : &Config, u : &Url, first_origin : bool) -> SessionPeer {
   return SessionPeer {
     proxy : false,
-    host : to_lower(&u.host),
+    host : host_with_zone(&u.host, &u.zone),
     port : u.port,
     tls : server_tls_key(cfg, first_origin)
   };
@@ -311,10 +314,21 @@ pub fn server_peer(cfg : &Config, u : &Url, first_origin : bool) -> SessionPeer 
 pub fn proxy_peer(cfg : &Config, proxy : &Proxy) -> SessionPeer {
   return SessionPeer {
     proxy : true,
-    host : to_lower(&proxy.url.host),
+    host : host_with_zone(&proxy.url.host, &proxy.url.zone),
     port : proxy.url.port,
     tls : proxy_tls_key(cfg)
   };
+}
+
+/// `host` in lower case, and `%zone` after it when the zone of an IPv6 address is not empty:
+/// the same address on two interfaces is two peers (#65).
+fn host_with_zone(host : &Vec<u8>, zone : &Vec<u8>) -> Vec<u8> {
+  let mut out = to_lower(host);
+  if zone.len() > 0 {
+    push_lit(&mut out, "%");
+    append(&mut out, &zone_id_text(zone));
+  }
+  return out;
 }
 
 fn same_peer(a : &SessionPeer, b : &SessionPeer) -> bool {
@@ -526,6 +540,9 @@ first_origin : bool) -> Box<ConnKey> {
     push_u64(&mut pre, proxy.pre_url.port as u64);
     push_lit(&mut pre, " ");
     append(&mut pre, &proxy.pre_unix_path);
+    // The zone of its IPv6 address, as for the proxy (#66).
+    push_lit(&mut pre, " ");
+    append(&mut pre, &zone_key(&proxy.pre_url.zone));
     pre_credential = clone_credential(&proxy.pre_credential);
   }
   let quic_way = !proxy.used || is_http_proxy(proxy.kind);
@@ -562,20 +579,15 @@ first_origin : bool) -> Box<ConnKey> {
     has_bind_interface : cfg.has_bind_interface,
     bind_interface : clone_bytes(&cfg.bind_interface),
     local_port : cfg.local_port,
-    local_port_range : cfg.local_port_range
+    local_port_range : cfg.local_port_range,
+    ip_version : cfg.ip_version
   });
 }
 
 /// The zone `zone` of an IPv6 address for a key: `#` and its scope id, or the zone itself when
 /// it names no interface, as libcurl's `Curl_peer_same_destination` compares them.
 fn zone_key(zone : &Vec<u8>) -> Vec<u8> {
-  let scope = zone_scope(zone);
-  if scope == 0u32 {
-    return clone_bytes(zone);
-  }
-  let mut out = lit("#");
-  push_u64(&mut out, scope as u64);
-  return out;
+  return zone_id_text(zone);
 }
 
 fn same_tls(a : &TlsKey, b : &TlsKey) -> bool {
@@ -611,6 +623,7 @@ fn same_key(a : &ConnKey, b : &ConnKey) -> bool {
     && same_credential(&a.proxy_credential, &b.proxy_credential)
     && same_bytes(&a.pre, &b.pre) && same_credential(&a.pre_credential, &b.pre_credential)
     && a.tunnel == b.tunnel && a.h2_prior_knowledge == b.h2_prior_knowledge
+    && (b.ip_version == 0 || a.ip_version == b.ip_version)
     && same_tls(&a.server_tls, &b.server_tls) && same_tls(&a.proxy_tls, &b.proxy_tls);
 }
 
@@ -660,7 +673,8 @@ fn clone_key(k : &ConnKey) -> ConnKey {
     has_bind_interface : k.has_bind_interface,
     bind_interface : clone_bytes(&k.bind_interface),
     local_port : k.local_port,
-    local_port_range : k.local_port_range
+    local_port_range : k.local_port_range,
+    ip_version : k.ip_version
   };
 }
 

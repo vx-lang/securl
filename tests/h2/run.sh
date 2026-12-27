@@ -118,6 +118,24 @@ check "CONTINUATION frames with no end" 56 "" -sS $ca "$base/endless-continuatio
 has "  stop at nghttp2's limit" \
   "Ignoring received invalid HTTP header field: frame type: 1, stream: 1, name: [], value: []" \
   "$work/stderr"
+# The rules of nghttp2 for the fields of a response (RFC 9113, 8.2 and 8.3), as curl applies them.
+check "a field name in upper case" 16 "" -sS $ca "$base/upper-name"
+has "  fails the stream" \
+  "Invalid HTTP header field was received: frame type: 1, stream: 1, name: [X-Upper], value: [1]" \
+  "$work/stderr"
+check "a field value with LF is dropped" 0 "|fine" -sS $ca -o /dev/null \
+  -w '%header{x-bad}|%header{x-ok}' "$base/lf-value"
+check "a pseudo-header in the trailers" 16 "body" -sS $ca "$base/pseudo-trailer"
+check "trailers in 9 CONTINUATION frames" 16 "body" -sS $ca "$base/trailer-continuations"
+has "  stop at nghttp2's limit" "nghttp2 recv error -905" "$work/stderr"
+# An index of one byte names a field of 4000 bytes in the table: the partial block stops at the
+# limit of the list, 1 MiB, and not after 600 MB.
+(
+  ulimit -v 2000000
+  check "a header block that names a large field again and again" 56 "" -sS $ca \
+    "$base/hpack-bomb"
+  exit $fail
+) || fail=1
 check "WINDOW_UPDATE of 0 on the connection" 16 "" -sS $ca "$base/window-zero-conn"
 has "  is a connection error" "nghttp2 shuts down connection with error 1: PROTOCOL_ERROR" \
   "$work/stderr"

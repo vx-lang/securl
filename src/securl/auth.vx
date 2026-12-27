@@ -30,17 +30,20 @@ import std::vec;
 import sys::hash;
 import sys::text;
 import securl::bytes;
+import securl::conn;
 import securl::encode;
 import securl::failure;
 import securl::netrc;
 import securl::sigv4;
 import securl::url;
 
-/// The scheme, the host and the port of a URL, in lower case.
+/// The scheme, the host and the port of a URL, in lower case, and the zone of an IPv6 address:
+/// `fe80::1` on two interfaces are two servers, as curl 8.23 compares them (#65).
 pub struct Origin {
   scheme : Vec<u8>,
   host : Vec<u8>,
   port : i32,
+  zone : Vec<u8>,
 
   invariant true,
 }
@@ -50,34 +53,43 @@ pub fn origin_of(u : &Url) -> Origin {
   return Origin {
     scheme : to_lower(&u.scheme),
     host : to_lower(&u.host),
-    port : u.port
+    port : u.port,
+    zone : clone_bytes(&u.zone)
   };
 }
 
 fn same_origin(a : &Origin, b : &Origin) -> bool {
-  return same_bytes(&a.scheme, &b.scheme) && same_bytes(&a.host, &b.host) && a.port == b.port;
+  return same_bytes(&a.scheme, &b.scheme) && same_bytes(&a.host, &b.host) && a.port == b.port
+    && same_zone(&a.zone, &b.zone);
 }
 
 /// Whether `u` is at the origin `o`, as `same_origin(o, &origin_of(u))` with no copy: `o` is
 /// in lowercase.
 fn at_origin(o : &Origin, u : &Url) -> bool {
-  return eq_nocase(&o.scheme, &u.scheme) && eq_nocase(&o.host, &u.host) && o.port == u.port;
+  return eq_nocase(&o.scheme, &u.scheme) && eq_nocase(&o.host, &u.host) && o.port == u.port
+    && same_zone(&o.zone, &u.zone);
 }
 
 fn clone_origin(o : &Origin) -> Origin {
   return Origin {
     scheme : clone_bytes(&o.scheme),
     host : clone_bytes(&o.host),
-    port : o.port
+    port : o.port,
+    zone : clone_bytes(&o.zone)
   };
 }
 
-/// `scheme://host:port`: the server that a Digest state belongs to.
+/// `scheme://host:port`, and `%zone` after the host when it has one: the server that a Digest
+/// state belongs to.
 fn origin_text(u : &Url) -> Vec<u8> {
   let o = origin_of(u);
   let mut out = clone_bytes(&o.scheme);
   push_lit(&mut out, "://");
   append(&mut out, &o.host);
+  if o.zone.len() > 0 {
+    push_lit(&mut out, "%");
+    append(&mut out, &zone_id_text(&o.zone));
+  }
   push_lit(&mut out, ":");
   push_u64(&mut out, o.port as u64);
   return out;
@@ -119,7 +131,8 @@ fn no_origin() -> Origin {
   return Origin {
     scheme : Vec<u8>::with_capacity(0),
     host : Vec<u8>::with_capacity(0),
-    port : 0
+    port : 0,
+    zone : Vec<u8>::with_capacity(0)
   };
 }
 
@@ -399,6 +412,12 @@ pub fn socks4_user_id(c : &Credential, proxy : &Url) -> Result<Vec<u8>, Failure>
   // The protocol has no limit, but libcurl has the limit of SOCKS5.
   if c.user.len() > 255 {
     return Result<Vec<u8>, Failure>::Err(fail_lit(PROXY_ERROR, "Too long SOCKS proxy username"));
+  }
+  // A NUL ends the user ID in the request, and the bytes after it would be read as the host of
+  // SOCKS4a: curl refuses a `%00` in the user of a proxy URL (#65).
+  if find_byte(&c.user, 0u8, 0) >= 0 {
+    return Result<Vec<u8>, Failure>::Err(fail_lit(URL_MALFORMAT,
+      "Bad SOCKS proxy username"));
   }
   return Result<Vec<u8>, Failure>::Ok(clone_bytes(&c.user));
 }
@@ -1137,6 +1156,8 @@ pub struct AuthContext {
   // The server or the proxy refused the credentials, or offered no method that fits: stop
   // trying.
   pkg problem : bool,
+  // The replies of 407 to CONNECT that made it go again, which have a limit (#65).
+  pkg proxy_rounds : i32,
 }
 
 /// An `AuthContext` before the first request. `want` and `proxy_want` are the methods that the
@@ -1155,7 +1176,8 @@ pub fn new_auth_context(want : i32, proxy_want : i32) -> AuthContext {
     digest : new_digest_state(),
     proxy : new_auth_state(proxy),
     proxy_digest : new_digest_state(),
-    problem : false
+    problem : false,
+    proxy_rounds : 0
   };
 }
 

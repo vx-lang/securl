@@ -144,11 +144,38 @@ fn main() -> i32 {
     ":status: 200\ncache-control: private\ndate: Mon, 21 Oct 2013 20:13:22 GMT\nlocation: https://www.example.com\ncontent-encoding: gzip\nset-cookie: foo=ASDJKHQKBZXOQWEOPIUAXQWEOIU; max-age=3600; version=1\n", 215);
   check_huffman();
   check_eviction();
+  check_partial_limit();
   return 0;
 }
 
 /// A server adds entries to the table for as long as the connection lives. The table keeps only
 /// its live entries and some evicted ones, and the newest entry stays the right one.
+/// A block that will not end, whose fields come from one large entry of the table, each named
+/// by an index of one byte: its partial decode stops at the limit of the list (#57).
+fn check_partial_limit() -> void {
+  let mut block = Vec<u8>::new();
+  // A literal with incremental indexing and a new name: `x`, and 4000 bytes of `a`.
+  encode_int(&mut block, 0i64, 6, 64);
+  encode_int(&mut block, 1i64, 7, 0);
+  block.push(120u8);
+  encode_int(&mut block, 4000i64, 7, 0);
+  let mut k = 0;
+  while k < 4000 {
+    block.push(97u8);
+    k = k + 1;
+  }
+  // 300 times the index 62, the entry: 1.2 MB of fields from 300 bytes.
+  k = 0;
+  while k < 300 {
+    block.push(190u8);
+    k = k + 1;
+  }
+  let mut h = new_hpack();
+  h.max_size = 4096;
+  let fields = decode_partial(&mut h, &block);
+  assert(fields.len() > 200 && fields.len() < 300, "a partial decode stops at 1 MiB of fields");
+}
+
 fn check_eviction() -> void {
   let mut h = new_hpack();
   h.max_size = 256;

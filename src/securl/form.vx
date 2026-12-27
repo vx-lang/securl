@@ -549,6 +549,23 @@ fn part_type(part : &FormPart) -> Option<Vec<u8>> {
   }
 }
 
+/// Whether a name or file name of `parts`, or of the parts in them, has a CR or LF, which a `\`
+/// cannot escape: with `--form-escape`, curl then fails with its error 43, as a line break would
+/// end the header of the part (#70).
+pub fn escape_refused(parts : &Vec<FormPart>) -> bool {
+  for part in parts.iter() {
+    if (part.has_name && has_line_break(&part.name))
+       || (part.has_filename && has_line_break(&part.filename)) || escape_refused(&part.parts) {
+      return true;
+    }
+  }
+  return false;
+}
+
+fn has_line_break(s : &Vec<u8>) -> bool {
+  return find_byte(s, 13u8, 0) >= 0 || find_byte(s, 10u8, 0) >= 0;
+}
+
 /// A name or file name in Content-Disposition: `"`, CR and LF become `%22`, `%0D` and `%0A`. With
 /// `backslash` (`--form-escape`), `\` and `"` get a `\` instead.
 fn form_escape(s : &Vec<u8>, backslash : bool) -> Vec<u8> {

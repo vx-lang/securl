@@ -745,8 +745,8 @@ fn push_string(h : &Hpack, s : &Vec<u8>, pos : i32, out : &mut Vec<u8>) -> i32 {
 }
 
 /// The whole fields at the start of `s`, the first part of a header block that will not
-/// end, as nghttp2 decoded them field by field before it gave up on the block. The limit of
-/// the list does not count here: the frames of the block have a limit of their own.
+/// end, as nghttp2 decoded them field by field before it gave up on the block. They stop at the
+/// limit of the list.
 pub fn decode_partial(h : &mut Hpack, s : &Vec<u8>) -> Vec<HeaderField> {
   match decode_fields(h, s, true) {
     Result<Vec<HeaderField>, Failure>::Ok(fields) => {
@@ -861,7 +861,12 @@ fn decode_fields(h : &mut Hpack, s : &Vec<u8>, partial : bool)
         fields_seen = true;
       }
     }
-    if total > HPACK_MAX_LIST && !partial {
+    if total > HPACK_MAX_LIST {
+      // A block that will not end stops here too: its frames cap the bytes that came, but an
+      // index of one byte can name a large field of the table, many times (#57).
+      if partial {
+        return Result<Vec<HeaderField>, Failure>::Ok(fields);
+      }
       return Result<Vec<HeaderField>, Failure>::Err(hpack_error("header list too large"));
     }
   }

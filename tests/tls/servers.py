@@ -586,6 +586,10 @@ class ProxyHandler(socketserver.BaseRequestHandler):
         if port == b"1":
             self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 4\r\n\r\nno\r\n")
             return
+        if port == b"2":
+            # A byte after the reply, in the same write, which is not the server's.
+            self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\nX")
+            return
         upstream = socket.create_connection((host.decode(), int(port)))
         self.request.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
         if isinstance(self.request, ssl.SSLSocket):
@@ -671,6 +675,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
             host = socket.inet_ntoa(ip)
             self.log(f"SOCKS4 {host}:{port} user={user}")
         reply = struct.pack("!BBH", 0, 91 if port == 1 else 90, port) + ip
+        if port == 2:
+            # A byte after the reply, in the same write, which is not the server's.
+            self.request.sendall(reply + b"X")
+            return
         if port == 1:
             self.request.sendall(reply)
             return
@@ -709,6 +717,10 @@ class SocksHandler(socketserver.BaseRequestHandler):
         port = struct.unpack("!H", recv_exact(self.request, 2))[0]
         self.log(f"SOCKS5 atyp={atyp} {host}:{port} user={user}")
         bound = b"\x01\x7f\x00\x00\x01\x00\x00"
+        if port == 2:
+            # A byte after the reply, in the same write, which is not the server's.
+            self.request.sendall(b"\x05\x00\x00" + bound + b"X")
+            return
         if port == 1:
             # 2: connection not allowed by ruleset.
             self.request.sendall(b"\x05\x02\x00" + bound)

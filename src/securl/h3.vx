@@ -46,6 +46,8 @@ const H3_CLOSED_CRITICAL_STREAM : i64 = 260i64;
 const H3_FRAME_UNEXPECTED : i64 = 261i64;
 const H3_FRAME_ERROR : i64 = 262i64;
 const H3_EXCESSIVE_LOAD : i64 = 263i64;
+// The most entries that securl takes in a SETTINGS frame.
+const MAX_H3_SETTINGS : i32 = 64;
 const H3_ID_ERROR : i64 = 264i64;
 const H3_SETTINGS_ERROR : i64 = 265i64;
 const H3_MISSING_SETTINGS : i64 = 266i64;
@@ -207,6 +209,11 @@ pub fn read_h3_settings(payload : &Vec<u8>) -> Result<Vec<i64>, i64> {
   let mut out = Vec<i64>::with_capacity(0);
   let mut pos = 0;
   while pos < payload.len() {
+    // At most MAX_H3_SETTINGS entries, as nghttp2 takes 32: the check of each against those
+    // before it costs the square of their number (#60).
+    if out.len() >= 2 * MAX_H3_SETTINGS {
+      return Result<Vec<i64>, i64>::Err(H3_EXCESSIVE_LOAD);
+    }
     let id = read_varint(payload, pos);
     let value = read_varint(payload, id.next);
     if id.next < 0 || value.next < 0 {
@@ -351,6 +358,8 @@ pub struct H3 {
   sent_end : bool,
   // The head of the final response came, and the bytes of the body since.
   head_done : bool,
+  // The trailers came: no DATA or HEADERS may follow on the stream (RFC 9114, 4.1).
+  trailers_seen : bool,
   body_bytes : i64,
   // The header lines of the trailers, as `name: value\r\n`.
   pkg get trailers : Vec<u8>,
@@ -394,6 +403,7 @@ fn h3_with(qpack : Qpack) -> H3 {
     reset_code : 0i64,
     sent_end : false,
     head_done : false,
+    trailers_seen : false,
     body_bytes : 0i64,
     trailers : Vec<u8>::with_capacity(0),
     body_sent : 0i64
@@ -522,15 +532,18 @@ fn read_control(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
     came = true;
     append(&mut h.control_in, &r.data);
   }
+  // The frames are read in place, and what they took goes once at the end: a copy of the rest
+  // after each frame costs the square of the bytes that came at once (#60).
+  let mut at = 0;
   loop {
-    let f = read_h3_frame(&h.control_in, 0);
+    let f = read_h3_frame(&h.control_in, at);
     if f.next == -2 {
       return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_EXCESSIVE_LOAD));
     }
     if f.next < 0 {
       break;
     }
-    h.control_in = rest_from(&h.control_in, f.next);
+    at = f.next;
     if !h.settings_seen {
       if f.kind != H3_SETTINGS {
         return Result<bool, Failure>::Err(h3_conn_error(h, c, H3_MISSING_SETTINGS));
@@ -556,7 +569,58 @@ fn read_control(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
       h.goaway = true;
     }
   }
+  if at > 0 {
+    h.control_in = rest_from(&h.control_in, at);
+  }
   return Result<bool, Failure>::Ok(came);
+}
+
+/// Take the streams that left (-1) out of `new_streams` and `dropped`, with their places in the
+/// lists beside them, so that a server that opens stream after stream does not grow them (#60).
+fn compact_streams(h : &mut H3) -> void {
+  if find_i32(&h.new_streams, -1) >= 0 {
+    let mut ids = Vec<i32>::with_capacity(h.new_streams.len());
+    let mut types = Vec<i64>::with_capacity(h.new_streams.len());
+    let mut left = Vec<i32>::with_capacity(h.new_streams.len());
+    let mut i = 0;
+    while i < h.new_streams.len() {
+      if h.new_streams.get(i) >= 0 {
+        ids.push(h.new_streams.get(i));
+        types.push(h.new_types.get(i));
+        left.push(h.new_left.get(i));
+      }
+      i = i + 1;
+    }
+    h.new_streams = ids;
+    h.new_types = types;
+    h.new_left = left;
+  }
+  if find_i32(&h.dropped, -1) >= 0 {
+    let mut ids = Vec<i32>::with_capacity(h.dropped.len());
+    let mut critical = Vec<bool>::with_capacity(h.dropped.len());
+    let mut i = 0;
+    while i < h.dropped.len() {
+      if h.dropped.get(i) >= 0 {
+        ids.push(h.dropped.get(i));
+        critical.push(h.critical.get(i));
+      }
+      i = i + 1;
+    }
+    h.dropped = ids;
+    h.critical = critical;
+  }
+}
+
+/// The first place of `x` in `v`, or -1.
+fn find_i32(v : &Vec<i32>, x : i32) -> i32 {
+  let mut i = 0;
+  while i < v.len() {
+    if v.get(i) == x {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
 }
 
 /// Read and drop what came on the streams of QPACK and of unknown types.
@@ -617,6 +681,7 @@ fn pump(h : &mut H3, c : &mut Conn) -> Result<bool, Failure> {
   if drain_dropped(h, c)? {
     came = true;
   }
+  compact_streams(h);
   if h.request >= 0 && !h.end_stream && !h.reset {
     while h.request_in.len() - h.request_at < H3_REQUEST_BUFFER {
       let r = c.stream.quic_read_into(h.request, &mut h.request_in, 65536);
@@ -822,6 +887,7 @@ body : &mut ReqBody, has_body : bool) -> Result<i32, Failure> {
   h.reset_code = 0i64;
   h.sent_end = false;
   h.head_done = false;
+  h.trailers_seen = false;
   h.body_bytes = 0i64;
   h.trailers = Vec<u8>::with_capacity(0);
   h.body_sent = 0i64;
@@ -934,7 +1000,9 @@ fn h3_head_of(fields : &Vec<HeaderField>) -> Option<ResponseHead> {
   push_lit(&mut head.raw, " \r\n");
   let mut index = 1;
   for f in fields.iter() {
-    if f.name.get(0) != 58u8 {
+    // A value with NUL, CR or LF is dropped, as nghttp3 drops it: it would add a line of its own
+    // to the head (#59).
+    if f.name.get(0) != 58u8 && value_is_clean(&f.value, 0, f.value.len()) {
       let mut line = Vec<u8>::with_capacity(f.name.len() + f.value.len() + 4);
       append(&mut line, &f.name);
       push_lit(&mut line, ": ");
@@ -1013,15 +1081,28 @@ pub fn h3_read_head(h : &mut H3, c : &mut Conn) -> Result<ResponseHead, Failure>
 pub fn h3_next_data(h : &mut H3, c : &mut Conn) -> Result<Vec<u8>, Failure> {
   loop {
     let ev = request_event(h, c)?;
+    // After the trailers, the stream may only end: DATA or more HEADERS are unexpected, as for
+    // nghttp3 (RFC 9114, 4.1). Many blocks of trailers would each be kept (#60).
+    if h.trailers_seen && (ev.kind == H3_EV_DATA || ev.kind == H3_EV_HEADERS) {
+      return Result<Vec<u8>, Failure>::Err(h3_conn_error(h, c, H3_FRAME_UNEXPECTED));
+    }
     if ev.kind == H3_EV_DATA {
       h.body_bytes = h.body_bytes + (ev.bytes.len() as i64);
       let _r = c.quic_received(ev.bytes.len() as i64)?;
       return Result<Vec<u8>, Failure>::Ok(ev.bytes);
     }
     if ev.kind == H3_EV_HEADERS {
-      // Trailers.
+      // Trailers, with the rules of the head: a pseudo-header or a bad name ends the stream, and
+      // a value with NUL, CR or LF is dropped (#59).
+      h.trailers_seen = true;
       let fields = decode_block(h, c, &ev.bytes)?;
       for t in fields.iter() {
+        if (t.name.len() > 0 && t.name.get(0) == 58u8) || !good_name(&t.name) {
+          return Result<Vec<u8>, Failure>::Err(h3_conn_error(h, c, H3_MESSAGE_ERROR));
+        }
+        if !value_is_clean(&t.value, 0, t.value.len()) {
+          continue;
+        }
         append(&mut h.trailers, &t.name);
         push_lit(&mut h.trailers, ": ");
         append(&mut h.trailers, &t.value);

@@ -707,7 +707,9 @@ pub fn resolve_location(base : &Url, location : &Vec<u8>) -> Result<Url, Failure
         host_end = raw_scheme + 1;
       }
     }
-    while host_end < raw.len() && raw.get(host_end) != 47u8 && raw.get(host_end) != 63u8 {
+    // The authority ends at `/`, `?` or `#` (#63).
+    while host_end < raw.len() && raw.get(host_end) != 47u8 && raw.get(host_end) != 63u8
+          && raw.get(host_end) != 35u8 {
       host_end = host_end + 1;
     }
   }

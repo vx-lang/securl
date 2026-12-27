@@ -121,6 +121,9 @@ fn main() -> i32 {
   assert(eq_lit(&resolved("http://h/a", "/p?q=a b"), "http://h/p?q=a+b"), "space in query");
   assert(eq_lit(&resolved("http://h/a", "//other:82/p"), "http://other:82/p"), "no scheme");
   assert(eq_lit(&resolved("http://h/a", "https://s/"), "https://s/"), "whole URL");
+  // The authority ends at `#` too, so the space after it is in the fragment (#63).
+  assert(starts_lit(&resolved("http://h/a", "http://g:81#a b"), "http://g:81/"),
+    "a fragment right after the authority");
   assert(eq_lit(&resolved("http://h/a", "http:///s/x"), "http://s/x"), "three slashes");
   // As libcurl's `urlencode_str`: control bytes and bytes from 127 up, in upper case.
   let mut high = lit("/p?n=");

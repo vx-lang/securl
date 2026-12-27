@@ -3475,7 +3475,9 @@ impl ArgParser {
     if flag.len() == 1 {
       return Result<Step, Failure>::Err(option_error(shown, "is unknown"));
     }
-    while j < flag.len() && !step.stop {
+    // `-:` (`--next`) ends the word, as in curl: the letters after it would apply to the group
+    // before it (#68).
+    while j < flag.len() && !step.stop && !step.next_group {
       let letter = flag.get(j);
       let id = short_option(letter);
       let mut letter_shown = lit("-");

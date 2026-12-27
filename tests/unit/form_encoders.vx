@@ -101,5 +101,10 @@ fn main() -> i32 {
     "quoted-printable has no size before it is encoded");
   assert(!has_unknown_size(&one(field("q=x;encoder=quoted-printable", &Vec<u8>::new()))),
     "an empty field has the size 0");
+  // --form-escape quotes with `\`, which cannot carry a line break: curl refuses a name or a
+  // file name with CR or LF then (#70). Percent-encoding, the default, can.
+  assert(escape_refused(&one(field("a\nb=x", &lit("v")))), "a name with LF");
+  assert(escape_refused(&one(field("f=@x;filename=a\rb", &lit("v")))), "a file name with CR");
+  assert(!escape_refused(&one(field("ab=x", &lit("v")))), "a plain name");
   return 0;
 }

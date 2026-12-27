@@ -590,6 +590,7 @@ const ERR_FLOW_CONTROL : i64 = 3i64;
 const ERR_REFUSED_STREAM : i64 = 7i64;
 const ERR_STREAM_CLOSED : i64 = 5i64;
 const ERR_ENHANCE_YOUR_CALM : i64 = 11i64;
+const ERR_FRAME_SIZE : i64 = 6i64;
 // The entries of a SETTINGS frame that nghttp2 takes, its `max_settings`.
 const MAX_SETTINGS : i32 = 32;
 
@@ -745,6 +746,20 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     return answer(c, FRAME_SETTINGS, &Vec<u8>::with_capacity(0));
   }
   if f.kind == FRAME_PING {
+    // RFC 9113, 6.7: a PING is of the connection, and has 8 bytes. nghttp2 refuses one on a
+    // stream, and ends the connection for another size (#72).
+    if f.stream != 0 {
+      let mut text = lit("FRAME[PING, len=");
+      push_i64(&mut text, f.payload.len() as i64);
+      push_lit(&mut text, ", ack=");
+      push_i64(&mut text, (f.flags & FLAG_ACK) as i64);
+      push_lit(&mut text, "]");
+      return Result<i32, Failure>::Err(invalid_frame(c, f.stream, &text, -505i64,
+        "Protocol error", ERR_PROTOCOL));
+    }
+    if f.payload.len() != 8 {
+      return Result<i32, Failure>::Err(connection_error(c, ERR_FRAME_SIZE));
+    }
     if (f.flags & FLAG_ACK) == 0 {
       return answer(c, FRAME_PING, &f.payload);
     }
@@ -827,6 +842,10 @@ fn handle_control(h : &mut H2, c : &mut Conn, f : &Frame) -> Result<i32, Failure
     return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL));
   }
   if f.kind == FRAME_DATA {
+    // RFC 9113, 6.1: DATA on stream 0 is an error of the connection (#72).
+    if f.stream == 0 {
+      return Result<i32, Failure>::Err(connection_error(c, ERR_PROTOCOL));
+    }
     if empty_data(f) {
       let _g = glitch(h, c)?;
     }
@@ -981,7 +1000,8 @@ pub fn request_fields(request : &Vec<u8>, scheme : &Vec<u8>) -> Vec<HeaderField>
   while i < starts.len() {
     let a = starts.get(i);
     let colon = find_byte_in(request, 58u8, a, ends.get(i));
-    if colon > a && is_host_name(request, a, colon) {
+    // The first Host line names the authority, as in curl (#59).
+    if colon > a && is_host_name(request, a, colon) && authority.len() == 0 {
       authority = trimmed_range(request, colon + 1, ends.get(i));
     }
     i = i + 1;
@@ -1215,11 +1235,15 @@ fn head_from(h : &mut H2, c : &Conn, packed : &Vec<u8>) -> Result<ResponseHead, 
       // The head did not end: no empty line.
       head.raw = range_of(&head.raw, 0, head.raw.len() - 2);
     }
+    // libcurl gives nghttp2's error, exit code 16, unless a field that nghttp2 ignored gave its
+    // message first: then the receive fails, with 56.
     let mut message = clone_bytes(&reason);
+    let mut code = HTTP2_ERROR;
     if head.field_notes.len() > 0 {
       message = clone_bytes(head.field_notes.get_ref(0));
+      code = RECV_ERROR;
     }
-    set_error(&mut head, RECV_ERROR, message);
+    set_error(&mut head, code, message);
     head.error_notes.push(reason);
   }
   return Result<ResponseHead, Failure>::Ok(head);
@@ -1248,6 +1272,89 @@ fn ignored_name(a : &Vec<u8>, start : i32, end : i32) -> bool {
   return false;
 }
 
+/// Whether `a[start..end)` has an upper case letter, which a field name of HTTP/2 may not have.
+fn has_upper(a : &Vec<u8>, start : i32, end : i32) -> bool {
+  let mut i = start;
+  while i < end {
+    let c = a.get(i);
+    if c >= 65u8 && c <= 90u8 {
+      return true;
+    }
+    i = i + 1;
+  }
+  return false;
+}
+
+/// Whether `a[start..end)` has no NUL, CR or LF, as a field value of HTTP/2 and HTTP/3 must.
+pub fn value_is_clean(a : &Vec<u8>, start : i32, end : i32) -> bool {
+  let mut i = start;
+  while i < end {
+    let c = a.get(i);
+    if c == 0u8 || c == 10u8 || c == 13u8 {
+      return false;
+    }
+    i = i + 1;
+  }
+  return true;
+}
+
+/// Whether the field `f` of `packed` is one of HTTP/1.1's connection, which HTTP/2 forbids
+/// (RFC 9113, section 8.2.2): Connection, Keep-Alive, Proxy-Connection, Transfer-Encoding,
+/// Upgrade, and a TE other than `trailers`.
+fn connection_field(packed : &Vec<u8>, f : &PackedField) -> bool {
+  return is_connection_field(packed, f.name_at, f.name_end, packed, f.value_at, f.value_end);
+}
+
+/// `connection_field` for the name `n[ns..ne)` and the value `v[vs..ve)`.
+pub fn is_connection_field(n : &Vec<u8>, ns : i32, ne : i32, v : &Vec<u8>, vs : i32, ve : i32)
+-> bool {
+  if eq_lit_in(n, ns, ne, "te") {
+    return !eq_lit_in(v, vs, ve, "trailers");
+  }
+  return eq_lit_in(n, ns, ne, "connection") || eq_lit_in(n, ns, ne, "keep-alive")
+    || eq_lit_in(n, ns, ne, "proxy-connection") || eq_lit_in(n, ns, ne, "transfer-encoding")
+    || eq_lit_in(n, ns, ne, "upgrade");
+}
+
+/// The line of `-v` for a field that nghttp2 drops. The name and the value end at a NUL, as
+/// curl prints them as C strings.
+fn ignored_field(stream : i32, n : &Vec<u8>, ns : i32, ne : i32, v : &Vec<u8>, vs : i32,
+ve : i32) -> Vec<u8> {
+  let mut m = lit("Ignoring received invalid HTTP header field: frame type: 1, stream: ");
+  push_i64(&mut m, stream as i64);
+  push_lit(&mut m, ", name: [");
+  append_range(&mut m, n, ns, before_nul(n, ns, ne));
+  push_lit(&mut m, "], value: [");
+  append_range(&mut m, v, vs, before_nul(v, vs, ve));
+  push_lit(&mut m, "]");
+  return m;
+}
+
+/// `end`, or the place of the first NUL of `a[start..end)`.
+fn before_nul(a : &Vec<u8>, start : i32, end : i32) -> i32 {
+  let mut i = start;
+  while i < end {
+    if a.get(i) == 0u8 {
+      return i;
+    }
+    i = i + 1;
+  }
+  return end;
+}
+
+/// curl's message for a field that nghttp2 refuses, which fails the stream.
+fn invalid_field(stream : i32, n : &Vec<u8>, ns : i32, ne : i32, v : &Vec<u8>, vs : i32,
+ve : i32) -> Vec<u8> {
+  let mut m = lit("Invalid HTTP header field was received: frame type: 1, stream: ");
+  push_i64(&mut m, stream as i64);
+  push_lit(&mut m, ", name: [");
+  append_range(&mut m, n, ns, ne);
+  push_lit(&mut m, "], value: [");
+  append_range(&mut m, v, vs, ve);
+  push_lit(&mut m, "]");
+  return m;
+}
+
 /// Whether `c` is one of the symbols of a token (RFC 9110, section 5.6.2): !#$%&'*+-.^_`|~
 fn is_token_symbol(c : u8) -> bool {
   return c == 33u8 || (c >= 35u8 && c <= 39u8) || c == 42u8 || c == 43u8 || c == 45u8
@@ -1265,6 +1372,11 @@ fn head_of(packed : &Vec<u8>, stream : i32) -> Result<ResponseHead, Failure> {
   let mut room = 15;
   let mut lines = 0;
   let mut at = 0;
+  // The rules of nghttp2 for the fields of a response (RFC 9113, section 8.3): one `:status`, of
+  // three digits and not 101, before any other field; no other pseudo-header; names in lower
+  // case; and no field of HTTP/1.1's connection. A field that breaks one fails the stream, as
+  // curl reports it (#72).
+  let mut regular_seen = false;
   loop {
     let f = packed_field(packed, at);
     if f.next < 0 {
@@ -1273,16 +1385,40 @@ fn head_of(packed : &Vec<u8>, stream : i32) -> Result<ResponseHead, Failure> {
     room = room + f.name_end - f.name_at + f.value_end - f.value_at + 4;
     lines = lines + 1;
     let v = f.value_at;
-    if eq_lit_in(packed, f.name_at, f.name_end, ":status") && f.value_end - v == 3
-       && is_digit(packed.get(v)) && is_digit(packed.get(v + 1)) && is_digit(packed.get(v + 2)) {
-      status = ((packed.get(v) - 48u8) as i32) * 100 + ((packed.get(v + 1) - 48u8) as i32) * 10
-        + ((packed.get(v + 2) - 48u8) as i32);
+    let mut bad = false;
+    if f.name_end > f.name_at && packed.get(f.name_at) == 58u8 {
+      if status >= 0 || regular_seen || !eq_lit_in(packed, f.name_at, f.name_end, ":status")
+         || f.value_end - v != 3 || !is_digit(packed.get(v)) || !is_digit(packed.get(v + 1))
+         || !is_digit(packed.get(v + 2)) {
+        bad = true;
+      } else {
+        status = ((packed.get(v) - 48u8) as i32) * 100 + ((packed.get(v + 1) - 48u8) as i32) * 10
+          + ((packed.get(v + 2) - 48u8) as i32);
+        bad = status == 101;
+      }
+    } else {
+      bad = has_upper(packed, f.name_at, f.name_end) || connection_field(packed, &f);
+    }
+    if bad {
+      let mut code = HTTP2_ERROR;
+      if regular_seen && status < 0 {
+        code = WEIRD_SERVER_REPLY;
+      }
+      return Result<ResponseHead, Failure>::Err(fail_with(code, invalid_field(stream, packed,
+        f.name_at, f.name_end, packed, f.value_at, f.value_end)));
+    }
+    if f.name_end <= f.name_at || packed.get(f.name_at) != 58u8 {
+      regular_seen = true;
     }
     at = f.next;
   }
   if status < 0 {
     return Result<ResponseHead, Failure>::Err(fail_with(HTTP2_STREAM_ERROR,
       stream_text(stream, " was reset: no :status in the response")));
+  }
+  if status < 100 {
+    return Result<ResponseHead, Failure>::Err(fail_lit(UNSUPPORTED_PROTOCOL,
+      "Unsupported response code in HTTP response"));
   }
   head.status = status;
   head.raw = Vec<u8>::with_capacity(room);
@@ -1298,16 +1434,13 @@ fn head_of(packed : &Vec<u8>, stream : i32) -> Result<ResponseHead, Failure> {
       break;
     }
     at = f.next;
-    if ignored_name(packed, f.name_at, f.name_end) {
-      let mut m = lit("Ignoring received invalid HTTP header field: frame type: 1, stream: ");
-      push_i64(&mut m, stream as i64);
-      push_lit(&mut m, ", name: [");
-      append_range(&mut m, packed, f.name_at, f.name_end);
-      push_lit(&mut m, "], value: [");
-      append_range(&mut m, packed, f.value_at, f.value_end);
-      push_lit(&mut m, "]");
+    // A value with NUL, CR or LF is dropped too, as nghttp2 drops it: it would add a line of its
+    // own to the head (#59).
+    if ignored_name(packed, f.name_at, f.name_end)
+       || !value_is_clean(packed, f.value_at, f.value_end) {
       head.field_note_at.push(index);
-      head.field_notes.push(m);
+      head.field_notes.push(ignored_field(stream, packed, f.name_at, f.name_end, packed,
+        f.value_at, f.value_end));
       continue;
     }
     if packed.get(f.name_at) != 58u8 {
@@ -1396,7 +1529,10 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     if f.kind == FRAME_HEADERS && f.stream == h.stream {
       // Trailers.
       let fields = read_header_block(h, c, &f)?;
-      take_trailers(h, &fields);
+      if h.too_many_continuations {
+        return Result<Vec<u8>, Failure>::Err(too_many_continuations());
+      }
+      let _t = take_trailers(h, &fields)?;
       if (f.flags & FLAG_END_STREAM) == 0 {
         return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: trailers without END_STREAM"));
       }
@@ -1408,14 +1544,35 @@ pub fn h2_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
   return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
 }
 
-/// Add the trailers `fields` to those of the stream, as `name: value` lines.
-fn take_trailers(h : &mut H2, fields : &Vec<HeaderField>) -> void {
+/// Add the trailers `fields` to those of the stream, as `name: value` lines, with the rules of
+/// nghttp2 for trailers: a pseudo-header, a name in upper case or a field of HTTP/1.1's
+/// connection fails the stream, and a bad name or a value with NUL, CR or LF is dropped (#59).
+fn take_trailers(h : &mut H2, fields : &Vec<HeaderField>) -> Result<i32, Failure> {
   for t in fields.iter() {
+    let nl = t.name.len();
+    let vl = t.value.len();
+    if (nl > 0 && t.name.get(0) == 58u8) || has_upper(&t.name, 0, nl)
+       || is_connection_field(&t.name, 0, nl, &t.value, 0, vl) {
+      return Result<i32, Failure>::Err(fail_with(HTTP2_ERROR,
+        invalid_field(h.stream, &t.name, 0, nl, &t.value, 0, vl)));
+    }
+    if ignored_name(&t.name, 0, nl) || !value_is_clean(&t.value, 0, vl) {
+      h.notes.push(ignored_field(h.stream, &t.name, 0, nl, &t.value, 0, vl));
+      continue;
+    }
     append(&mut h.trailers, &t.name);
     push_lit(&mut h.trailers, ": ");
     append(&mut h.trailers, &t.value);
     push_lit(&mut h.trailers, "\r\n");
   }
+  return Result<i32, Failure>::Ok(0);
+}
+
+/// The failure of a header block that came in more than MAX_CONTINUATIONS CONTINUATION frames,
+/// which nghttp2 ends the connection for (#57).
+fn too_many_continuations() -> Failure {
+  return fail_lit(HTTP2_ERROR,
+    "nghttp2 recv error -905: Too many CONTINUATION frames following a HEADER frame");
 }
 
 /// After the head of a response that has no body, such as one to HEAD, read to the end of its
@@ -1750,7 +1907,10 @@ pub struct SharedStream {
   ticket : i64,
   inbox : Arc<Mutex<StreamBox>>,
   bell : Receiver<i32>,
-  ring : Sender<i32>,
+  // The sender of the bell, until the request goes to the task with it. Then only the task has
+  // it, so that the bell closes when the task drops the stream, as after a failure that did
+  // not reach the transfer: the transfer then stops waiting (#58).
+  ring : Option<Sender<i32>>,
   // The events taken from the box and not handled yet, the next one last.
   pending : Vec<StreamEvent>,
   // The vector that goes to the box for the next events (`take_events`).
@@ -1779,7 +1939,7 @@ pub fn shared_stream(hub : Sender<MuxCmd>, conn : i32, ticket : i64) -> SharedSt
       bytes : Vec<u8>::with_capacity(BOX_BYTES)
     })),
     bell : bell,
-    ring : ring,
+    ring : Option<Sender<i32>>::Some(ring),
     pending : Vec<StreamEvent>::with_capacity(0),
     spare : Vec<StreamEvent>::with_capacity(8),
     bytes : Vec<u8>::with_capacity(BOX_BYTES),
@@ -1817,12 +1977,17 @@ impl SharedStream {
   /// Send the request, its header `block` with `body`, to the task.
   fn open(self : &mut SharedStream, block : Vec<u8>, body : Vec<u8>)
   -> Result<i32, Failure> {
+    if self.ring.is_none() {
+      self.done = true;
+      return Result<i32, Failure>::Err(fail_lit(HTTP2_ERROR, "HTTP/2: the stream opened twice"));
+    }
+    let ring = self.ring.take().unwrap();
     let mut cmd = mux_cmd(CMD_OPEN, self.conn, self.ticket, 0i64);
     cmd.open = Option<MuxOpen>::Some(MuxOpen {
       block : block,
       body : body,
       inbox : self.inbox.clone(),
-      bell : self.ring.clone()
+      bell : ring
     });
     match self.hub.send(cmd) {
       Result<void, SendError<MuxCmd>>::Ok(_v) => {
@@ -2004,7 +2169,10 @@ fn shared_next_data(h : &mut H2, c : &mut Conn) -> Result<Vec<u8>, Failure> {
     }
     if ev.kind == EV_HEAD {
       // Trailers.
-      take_trailers(h, &unpack_fields(&ev.head));
+      if ev.too_many {
+        return Result<Vec<u8>, Failure>::Err(too_many_continuations());
+      }
+      let _t = take_trailers(h, &unpack_fields(&ev.head))?;
       if !ev.end {
         return Result<Vec<u8>, Failure>::Err(h2_fail("HTTP/2: trailers without END_STREAM"));
       }
@@ -2051,6 +2219,9 @@ struct MuxStream {
   sent_end : bool,
   // The server ended the stream.
   ended : bool,
+  // What the server may still send on the stream: the window that securl gave, less the DATA
+  // that came, plus what the transfer took since (#72).
+  recv_left : i64,
 }
 
 /// A request that waits for room on the connection.
@@ -2362,7 +2533,8 @@ impl MuxConn {
       at : 0,
       sending : has_body,
       sent_end : !has_body,
-      ended : false
+      ended : false,
+      recv_left : RECV_WINDOW
     };
     let _p = pump(&mut self.conn, &mut self.h, &mut s, &mut self.rings)?;
     self.streams.push(s);
@@ -2443,9 +2615,10 @@ impl MuxConn {
     }
     let mut id = -1;
     let mut i = 0;
-    for s in self.streams.iter() {
+    for s in self.streams.iter_mut() {
       if i == at && !s.ended {
         id = s.id;
+        s.recv_left = s.recv_left + n;
       }
       i = i + 1;
     }
@@ -2537,15 +2710,22 @@ impl MuxConn {
   pub fn read(self : &mut MuxConn) -> Result<i32, Failure> {
     self.arm();
     let mut f = read_frame(&mut self.conn, 0)?;
-    if f.stream == 0 {
+    // A PING on a stream goes to `handle_control` too, which refuses it.
+    if f.stream == 0 || f.kind == FRAME_PING {
       let before = self.h.peer_initial_window;
       self.h.stream = 0;
       let _c = handle_control(&mut self.h, &mut self.conn, &f)?;
       self.h.notes = Vec<Vec<u8>>::with_capacity(0);
       if self.h.peer_initial_window != before {
         let delta = self.h.peer_initial_window - before;
+        let mut too_large = false;
         for s in self.streams.iter_mut() {
           s.window = s.window + delta;
+          too_large = too_large || s.window > MAX_WINDOW;
+        }
+        // RFC 9113, 6.9.2: a window above 2^31 - 1 is an error of the connection (#72).
+        if too_large {
+          return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_FLOW_CONTROL));
         }
       }
       if f.kind == FRAME_GOAWAY {
@@ -2557,6 +2737,25 @@ impl MuxConn {
     if f.kind == FRAME_HEADERS {
       // The block is decoded in any case, which keeps the table of HPACK right.
       let head = read_header_packed(&mut self.h, &mut self.conn, &f)?;
+      if self.h.too_many_continuations {
+        // nghttp2 ends the connection: the table of HPACK missed what the rest of the block
+        // said, so no later block can be read right (#57). The stream gets its head first,
+        // which fails it with nghttp2's error; the others fail with it too.
+        if at >= 0 {
+          match take_at(&mut self.streams, at) {
+            Option<MuxStream>::Some(taken) => {
+              let mut s = taken;
+              stop_body(&mut s, &mut self.rings);
+              let mut ev = stream_event(EV_HEAD);
+              ev.end = (f.flags & FLAG_END_STREAM) != 0;
+              ev.too_many = true;
+              post_bytes(&s.open.inbox, &s.open.bell, ev, &head, 0, head.len(), &mut self.rings);
+            },
+            Option<MuxStream>::None() => {}
+          }
+        }
+        return Result<i32, Failure>::Err(too_many_continuations());
+      }
       if at < 0 {
         if f.stream > self.last_stream || f.stream % 2 == 0 {
           return Result<i32, Failure>::Err(connection_error(&mut self.conn, ERR_PROTOCOL));
@@ -2595,12 +2794,24 @@ impl MuxConn {
           let mut start = 0;
           let mut end = f.payload.len();
           let mut pad_byte = 0i64;
+          // The window of the stream: DATA past it would wait in memory for a transfer that
+          // reads slowly (#72). The failure goes to the transfer before the reset, which may
+          // fail too (#58).
+          s.recv_left = s.recv_left - (f.payload.len() as i64);
+          if s.recv_left < 0i64 {
+            post(&s.open.inbox, &s.open.bell, fail_event(fail_with(HTTP2_STREAM_ERROR,
+              stream_text(s.id, " was reset: the server sent more than its window")), false),
+              &mut self.rings);
+            self.released = self.released + 1;
+            let _f = reset_frame(&mut self.conn, s.id, ERR_FLOW_CONTROL)?;
+            return self.start_waiting();
+          }
           if (f.flags & FLAG_PADDED) != 0 {
             if f.payload.len() < 1 || (f.payload.get(0) as i32) >= f.payload.len() {
-              let _r = reset_frame(&mut self.conn, s.id, ERR_PROTOCOL)?;
               post(&s.open.inbox, &s.open.bell, fail_event(h2_fail("HTTP/2: bad padding"), false),
                 &mut self.rings);
               self.released = self.released + 1;
+              let _r = reset_frame(&mut self.conn, s.id, ERR_PROTOCOL)?;
               return self.start_waiting();
             }
             pad_byte = f.payload.get(0) as i64;

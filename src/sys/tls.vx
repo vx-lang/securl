@@ -201,7 +201,8 @@ extern "C" {
   fn SSL_set_default_stream_mode(ssl : *mut i8, mode : u32) -> i32;
   fn SSL_set_incoming_stream_policy(ssl : *mut i8, policy : i32, code : u64) -> i32;
   fn SSL_set_value_uint(ssl : *mut i8, class : u32, id : u32, v : u64) -> i32;
-  // `tv` points at a `struct timeval`: two `i64`, the seconds and the microseconds.
+  // `tv` points at a `struct timeval`: the seconds as an `i64`, and the microseconds, an `i64` on
+  // Linux and an `int` and padding on macOS.
   fn SSL_get_event_timeout(ssl : *mut i8, tv : *mut i64, is_infinite : *mut i32) -> i32;
   fn SSL_handle_events(ssl : *mut i8) -> i32;
   // The streams come as addresses, which `quic_ready` gives to SSL_poll.
@@ -1904,9 +1905,17 @@ impl NetStream {
     }
   }
 
-  /// The lines of curl's trace parts of the stream go to `trace` from now on.
+  /// The lines of curl's trace parts of the stream go to `trace` from now on, and so do the TLS
+  /// messages of its connections, which no longer go to the log before: that one is of another
+  /// transfer, which may run on another thread (#55).
   pub fn set_trace(self : &mut NetStream, trace : TlsTrace) -> void {
     self.trace = trace;
+    if self.is_tls() {
+      self.trace.reattach(self.ssl);
+    }
+    if !is_null(self.inner as *const i8) {
+      self.trace.reattach(self.inner);
+    }
   }
 
   /// A line of the part `part` of curl's trace, as `TlsTrace::note`.
@@ -3100,6 +3109,17 @@ impl TlsTrace {
     }
   }
 
+  /// The messages of `ssl`, which went to another log, go to this one, or nowhere when this
+  /// trace does not record. Only the log changes: a connection that `attach` did not give a
+  /// callback, such as one of QUIC, still reports nothing.
+  fn reattach(self : &TlsTrace, ssl : *mut i8) -> void {
+    let mut log = 0u64;
+    if self.recording {
+      log = self.log;
+    }
+    let _arg = unsafe { SSL_ctrl(ssl, SSL_CTRL_SET_MSG_CALLBACK_ARG, 0i64, log as *const i8) };
+  }
+
   /// The messages since the last `take`, oldest first.
   pub fn take(self : &mut TlsTrace) -> Vec<TlsMessage> {
     let mut out = Vec<TlsMessage>::new();
@@ -3115,6 +3135,10 @@ impl TlsTrace {
         + ((byte_at(at, 7) * 256 + byte_at(at, 8)) as i64);
       let mut bytes = Vec<u8>::new();
       if byte_at(at, 0) >= 2 {
+        // The bytes of the record are in the log: `add_record` wrote them whole (#55).
+        if i + TLS_RECORD + (length as u64) > used {
+          break;
+        }
         let mut k = 0i64;
         while k < length {
           bytes.push(byte_at(at, (TLS_RECORD as i32) + (k as i32)) as u8);
@@ -3682,7 +3706,15 @@ impl NetStream {
     }
     let mut chunk = Vec<u8>::new();
     swap(&mut chunk, &mut self.chunk);
+    // The read of a TLS record that is not whole waits only until `wake`, as the wait before
+    // it: the timers of QUIC run meanwhile (#61). A timeout before the deadline of the
+    // connection keeps the tunnel.
+    let saved = self.deadline;
+    if wake < saved {
+      self.deadline = wake;
+    }
     let read = self.outer_read(&mut chunk);
+    self.deadline = saved;
     match read {
       Result<u64, TlsError>::Ok(n) => {
         if n == 0u64 {
@@ -3823,7 +3855,9 @@ impl NetStream {
     };
     clear_errors();
     if got == 1 && infinite.get(0) == 0 {
-      let us = tv.get(0) * 1000000i64 + tv.get(1);
+      // The microseconds are below 10^6, in the low 32 bits of the second word: macOS's
+      // `tv_usec` is an `int`, after which 4 bytes of padding that OpenSSL may leave (#61).
+      let us = tv.get(0) * 1000000i64 + ((tv.get(1) as i32) as i64);
       return deadline_after(Duration::from_micros(us as u64));
     }
     return Instant::never();

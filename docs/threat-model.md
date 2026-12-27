@@ -31,10 +31,10 @@ Most of these are curl's own values.
 | One header line | 100 KiB |
 | All header lines of a response, 1xx responses counted | 300 KiB, and 20 times that for a transfer |
 | Headers in a response | 5000 |
-| Trailers | 4095 bytes a line, 300 KiB in all |
+| Trailers | 4095 bytes a line, 300 KiB in all; on HTTP/2 and HTTP/3, one header block |
 | The size of a chunk | 16 hex digits, below 2<sup>63</sup> |
 | HTTP/2 | frames of 16 KiB; a header block of 1 MiB in at most 8 CONTINUATION frames; an HPACK table of 4096 bytes; no server push; 100 streams; 32 entries in a SETTINGS frame; 1000 answers to PING and SETTINGS that wait to go; 10000 frames that do no work (PRIORITY, unknown types, empty DATA), then 330 a second |
-| HTTP/3 | frames of 16 MiB; a header block of 1 MiB; no QPACK table |
+| HTTP/3 | frames of 16 MiB; a header block of 1 MiB; no QPACK table; 64 entries in a SETTINGS frame |
 | Redirects | 50 (`--max-redirs`) |
 | Layers of `Content-Encoding` | 5 |
 | Decoder windows | gzip 32 KiB, brotli 16 MiB, zstd 128 MiB |
@@ -69,7 +69,9 @@ suffix such as `co.uk` or `github.io`, as with curl built with libpsl.
 ## Known gaps
 
 - **Decoded size.** With no `--max-filesize`, a small compressed body may decode to a very large
-  output, as in curl.
+  output, as in curl. The output of one read decodes in memory before it is written, and
+  checked against `--max-filesize`, so a read of a few KB may take far more memory than curl's
+  16 KB pieces (#62).
 - **A stop is a crash.** When a check of Vx stops securl, the process aborts, so a server that
   finds such a bug can end the transfer early. It cannot read or change memory.
 

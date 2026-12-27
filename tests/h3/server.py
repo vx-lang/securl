@@ -24,6 +24,8 @@ The paths of HTTP/3:
   /echo           the length and a checksum of the request body
   /early          a 413 before the request body ends
   /trailers       a body and then trailers
+  /trailers-data  DATA after the trailers; /two-trailers, two blocks of trailers;
+                  /trailer-status, a pseudo-header in the trailers
   /reset          the stream reset with H3_INTERNAL_ERROR
   /close          the connection closed with H3_EXCESSIVE_LOAD and the reason "busy"
   /redirect       a 302 to /
@@ -138,6 +140,19 @@ class H3Server(QuicConnectionProtocol):
         elif path == "/trailers":
             self.respond(stream, 200, [(b"trailer", b"x-checksum")], b"body\n", end=False)
             self.http.send_headers(stream, [(b"x-checksum", b"abc")], end_stream=True)
+        elif path == "/trailers-data":
+            # DATA after the trailers, which nghttp3 refuses (RFC 9114, 4.1).
+            self.respond(stream, 200, [], b"body\n", end=False)
+            self.http.send_headers(stream, [(b"x-checksum", b"abc")])
+            self.raw(stream, encode_frame(0, b"after\n"), True)
+        elif path == "/two-trailers":
+            # The second block goes raw: aioquic sends no HEADERS after the trailers.
+            self.respond(stream, 200, [], b"body\n", end=False)
+            self.http.send_headers(stream, [(b"x-a", b"1")])
+            self.raw(stream, encode_frame(1, literal_block([(b"x-b", b"2")])), True)
+        elif path == "/trailer-status":
+            self.respond(stream, 200, [], b"body\n", end=False)
+            self.http.send_headers(stream, [(b":status", b"500")], end_stream=True)
         elif path == "/reset":
             self._quic.reset_stream(stream, ErrorCode.H3_INTERNAL_ERROR)
         elif path == "/close":
@@ -195,6 +210,27 @@ class H1Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def qpack_int(prefix_bits, first, v):
+    """An integer of QPACK with an N-bit prefix, under the high bits `first`."""
+    limit = (1 << prefix_bits) - 1
+    if v < limit:
+        return bytes([first | v])
+    out = [first | limit]
+    v -= limit
+    while v >= 128:
+        out.append((v & 127) | 128)
+        v >>= 7
+    return bytes(out + [v])
+
+
+def literal_block(fields):
+    """A field section of QPACK with literal names and values, and no dynamic table."""
+    out = b"\x00\x00"
+    for name, value in fields:
+        out += qpack_int(3, 0x20, len(name)) + name + qpack_int(7, 0x00, len(value)) + value
+    return out
 
 
 def varint(v):

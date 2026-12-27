@@ -59,6 +59,12 @@ fn read_range(f : &mut File, seek : bool, start : i64, want : i64) -> Result<Vec
   if want <= 0i64 {
     return Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
   }
+  // A Vec holds less than 2 GiB, so a larger piece fails here and not in the allocation. Only
+  // `whole` asks for one, for the chunked upload of a large file (#70).
+  if want > 2147483647i64 {
+    return Result<Vec<u8>, Failure>::Err(fail_lit(OUT_OF_MEMORY,
+      "The file is too large to send in chunks"));
+  }
   // Most reads give all the bytes at once: then they are the piece, with no copy.
   let mut out = zeroed_bytes(want as i32);
   match f.read(&mut out) {

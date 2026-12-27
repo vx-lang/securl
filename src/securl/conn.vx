@@ -523,6 +523,29 @@ pub fn is_link_local(ip : &Vec<u8>) -> bool {
   }
 }
 
+/// Whether the zones `a` and `b` of two IPv6 addresses name the same interface, as curl 8.23
+/// compares peers: the same scope id, or the same text when neither names an interface.
+pub fn same_zone(a : &Vec<u8>, b : &Vec<u8>) -> bool {
+  let sa = zone_scope(a);
+  let sb = zone_scope(b);
+  if sa != 0u32 || sb != 0u32 {
+    return sa == sb;
+  }
+  return same_bytes(a, b);
+}
+
+/// The zone of an IPv6 address as a key: `#` and its scope id, or the zone itself when no
+/// interface has its name.
+pub fn zone_id_text(zone : &Vec<u8>) -> Vec<u8> {
+  let scope = zone_scope(zone);
+  if scope == 0u32 {
+    return clone_bytes(zone);
+  }
+  let mut out = lit("#");
+  push_u64(&mut out, scope as u64);
+  return out;
+}
+
 /// The scope id of the zone of an IPv6 address in a URL, as libcurl's `peer_create`: a number
 /// is the id itself, and else the zone names an interface, and the id is its number. 0 with
 /// no zone, and for a name that no interface has.
@@ -1772,6 +1795,11 @@ impl Conn {
     return true;
   }
 
+  /// The bytes in the read buffer that nothing took yet.
+  pub fn buffered(self : &Conn) -> i32 {
+    return self.end - self.start;
+  }
+
   /// Whether bytes from the peer, or its end, wait to be read.
   pub fn has_input(self : &Conn) -> bool {
     return self.start < self.end || self.stream.input_pending();
@@ -2025,7 +2053,12 @@ impl Conn {
   pub fn start_tls(self : &mut Conn, config : &TlsConfig, host : &Vec<u8>, host_is_ip : bool,
   offer : i32, trace : &TlsTrace, session : &Vec<u8>, of_proxy : bool)
   -> Result<i32, Failure> {
-    assert(self.start == self.end, "start_tls with bytes in the read buffer");
+    // A TLS server speaks only after the client's hello, so bytes that came before it are not
+    // from the server: a proxy or a tunnel sent them (#56).
+    if self.start != self.end {
+      return Result<i32, Failure>::Err(fail_lit(SSL_CONNECT_ERROR,
+        "Data came before the TLS handshake"));
+    }
     match self.stream.start_tls(config, host, host_is_ip, offer, trace, session, of_proxy) {
       Result<i32, TlsError>::Ok(_v) => {
         return Result<i32, Failure>::Ok(0);

@@ -63,6 +63,23 @@ check() {
   fi
 }
 
+# check_fails NAME CURL_ARGUMENTS...: curl fails with an error of its own: no crash and no
+# timeout. For a failure where securl's code differs from curl's.
+check_fails() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  env $curl_env timeout 20 "$curl" "$@" > /dev/null 2> "$work/stderr"
+  got=$?
+  if [ "$got" -eq 0 ] || [ "$got" -ge 124 ]; then
+    echo "FAIL $name: exit $got (want a failure of curl's own)"
+    sed 's/^/     stderr: /' "$work/stderr"
+    fail=1
+  else
+    echo "ok   $name"
+  fi
+}
+
 # stderr_has NAME TEXT: the standard error of the last check holds TEXT.
 # stderr_lacks NAME TEXT: the standard error of the last check does not hold TEXT.
 stderr_lacks() {
@@ -382,6 +399,11 @@ check "a tunnel that the proxy refuses" 7 "" -sS -x "127.0.0.1:$proxy" "https://
 stderr_has "  with curl's message" "CONNECT tunnel failed, response 403"
 first_line "  and -i shows the refusal" "HTTP/1.1 403 Forbidden" -si -x "127.0.0.1:$proxy" \
   "https://localhost:1/"
+# A byte after the reply to CONNECT, in the same write, is the proxy's: TLS and HTTP wait for the
+# client to speak first (#56). securl fails with 97, curl with 35 or 1.
+check_fails "a byte after the reply to CONNECT, then TLS" -sS -x "127.0.0.1:$proxy" \
+  "https://localhost:2/"
+check_fails "  and then HTTP, with -p" -sS -p -x "127.0.0.1:$proxy" "http://localhost:2/"
 
 # An HTTPS proxy: TLS to the proxy, and for an https:// URL, TLS to the server inside it.
 # --cacert is for the server only. The proxy has --proxy-cacert, or the CAs of the system.
@@ -545,6 +567,8 @@ stderr_has "  with curl's message" \
 check "a SOCKS5 proxy that refuses" 97 "" -sS --socks5 "$s" "http://127.0.0.1:1/"
 stderr_has "  with curl's message" "cannot complete SOCKS5 connection to 127.0.0.1. (2)"
 check "a SOCKS proxy that does not listen" 7 "" -sS --socks5 127.0.0.1:1 "http://127.0.0.1:$http/"
+check_fails "a byte after the reply of SOCKS5" -sS --socks5-hostname "$s" "http://localhost:2/"
+check_fails "  and of SOCKS4, then TLS" -sS --socks4 "$s" "https://127.0.0.1:2/"
 check "a blank --socks5" 2 "" -sS --socks5 '' "http://127.0.0.1:$http/"
 curl_env="all_proxy=socks5h://$s"
 check "all_proxy with a SOCKS URL" 0 "hello over tls" -sS "http://localhost:$http/"
@@ -696,6 +720,16 @@ if [ "$(wc -c < "$work/limited")" -eq 1000 ]; then
   echo "ok     and keeps 1000 bytes"
 else
   echo "FAIL   the file has $(wc -c < "$work/limited") bytes"
+  fail=1
+fi
+# A Content-Length over the limit fails before the -o file opens, which keeps what it held (#62).
+echo precious > "$work/kept"
+check "--max-filesize below the Content-Length" 63 "" -sS --max-filesize 5 -o "$work/kept" \
+  --cacert "$certs/ca.pem" "https://localhost:$https/"
+if [ "$(cat "$work/kept")" = precious ]; then
+  echo "ok     and leaves the -o file as it was"
+else
+  echo "FAIL   the -o file holds '$(cat "$work/kept")'"
   fail=1
 fi
 
@@ -1605,6 +1639,14 @@ other_port="https://127.0.0.1:$https/secrets"
 sent="auth=Basic YTpi cookie=c=1"
 none="auth= cookie="
 check "credentials: go to the server" 0 "$sent" -s -u a:b -b c=1 "$here_s"
+# --disallow-username-in-url refuses any user part, even one with only a password (#65).
+check "credentials: --disallow-username-in-url and only a password" 67 "" -s \
+  --disallow-username-in-url "http://:secret@127.0.0.1:$http/secrets"
+check "  and an empty user part" 67 "" -s --disallow-username-in-url \
+  "http://@127.0.0.1:$http/secrets"
+# -: (--next) ends a word of short options, as in curl: the letters after it, here u, would
+# give the credentials to the URL before it (#68). The word after it is then a URL.
+check "credentials: -: in a word of short options" 3 "$none" -s "$here_s" -:u a:b
 # -u or -U with no password asks for it, as curl's getpass_r: on the terminal with the echo off,
 # or on standard input when there is no terminal. setsid runs securl with no terminal.
 # asks NAME EXPECTED_STDOUT INPUT CURL_ARGUMENTS...: as check, with INPUT on standard input.

@@ -178,6 +178,11 @@ for path in bad-frame data-first no-status status-101; do
   has "  with curl's message" "ngtcp2_conn_writev_stream returned error: ERR_CALLBACK_FAILURE" \
     "$work/stderr"
 done
+# After the trailers only the end of the stream may come, and the trailers follow the rules of
+# the head (#60).
+for path in trailers-data two-trailers trailer-status; do
+  check "/$path" 56 "" -sS $ca $h3 -o /dev/null "$ip/$path"
+done
 
 # Connection reuse: each request opens the next stream of the connection.
 n='%{num_connects}\n'

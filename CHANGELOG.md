@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+- **A review of what a hostile peer can do (#55 to #72).** 18 reports, of which 9 claims were
+  curl's own behaviour and not bugs. Fixed:
+  - **Proxies:** a CONNECT or SOCKS reply with bytes after it in the same read stopped securl on
+    an assertion; it now fails with exit 97 (#56). A proxy that answers 407 again and again
+    stops after 50 rounds (#65). `-4` and `-6` apply to the address that a SOCKS5 proxy gets
+    (#71), and a NUL in the user of a SOCKS4 proxy is refused (#65).
+  - **HTTP/2:** a header block that named one large field of the HPACK table again and again
+    could take gigabytes; it stops at 1 MiB (#57). Under `-Z`, a stream that the connection
+    dropped left its transfer waiting forever (#58), and a server could send past the window
+    of a stream into memory (#72). PING frames, DATA on stream 0, the fields of a response and
+    its trailers follow nghttp2's rules, with curl's errors (#59, #72). Too many CONTINUATION
+    frames end the connection, also in trailers (#57).
+  - **HTTP/3:** a SETTINGS frame of many entries took minutes of CPU; more than 64 end the
+    connection (#60). DATA or HEADERS after the trailers end it, as a second block of trailers
+    does (#60).
+  - **`-Z -v`:** the task of a shared HTTP/2 connection wrote TLS messages into the log of a
+    transfer that another thread read, and a connection from the pool kept the log of the
+    transfer before (#55).
+  - **DoH:** a chunk size of 8 hex digits could wrap past the limit of 3000 bytes, and the
+    trailers and 1xx heads of an answer had no limit (#67).
+  - **Files:** `--max-filesize` with a larger Content-Length emptied the `-o` file before it
+    failed (#62). A `--retry` with `--no-clobber` or `-J` opened the file of the try before by
+    its name, following a link that another user of the folder put there; it now makes the
+    file again with `O_EXCL` (#70). A failure no longer removes a link of the user's, and the
+    files of `-c`, `--hsts` and others get all their bytes (#70).
+  - **Smaller ones:** `-:` ends a word of short options, as in curl (#68).
+    `--disallow-username-in-url` refuses `http://:pw@host` (#65). The zone of an IPv6
+    address is part of an origin (#65). A Location with `#` right after the host resolves
+    (#63). `--no-sessionid` keeps no TLS 1.3 ticket (#66). `-4` and `-6` are part of the key
+    of a connection and of a DoH lookup (#66). `--tls-max` below 1.3 turns HTTP/3 off, as in
+    curl (#66). A 101, and a Content-Length too large for 63 bits, close the connection
+    (#72). `--form-escape` refuses a name with CR or LF, as curl 8.23 (#70). HTTP/3 does not
+    bind to `--interface` or `--local-port` yet, so with them `--http3` goes over TCP and
+    `--http3-only` fails (#71).
 - **Vx cdb3b83:** securl builds with a newer Vx main, which fixes the crash of HTTP/3 through a
   proxy on RISC-V (Vx #5508) and builds Vx's solver for any x86-64 CPU with AVX2 (Vx #5587).
   Vx now asks for a level on each struct, const and field (Vx #5349, #5388), so each one has

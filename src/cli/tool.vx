@@ -1271,10 +1271,29 @@ name : &Vec<u8>, from_server : bool) -> Result<File, Failure> {
     if state.made.len() == 0 {
       return create_exclusive(files, cfg, state, &path, server_name);
     }
+    // A retry. curl keeps the file of the first try open; securl closed it, and another user of
+    // the folder may have put a link in its place since. The file holds no more than what this
+    // run wrote, so it goes and comes again with `O_EXCL`, which follows no link (#70).
+    if state.resume == 0i64 {
+      let made = clone_bytes(&state.made);
+      let _gone = delete_file(files, &made);
+      state.made = Vec<u8>::with_capacity(0);
+      return create_exclusive(files, cfg, state, &made, server_name);
+    }
     path = clone_bytes(&state.made);
   }
-  state.created = !file_exists(files, &path);
   state.path = clone_bytes(&path);
+  // `O_EXCL` first, which makes the file only where nothing has the name, not even a link to
+  // nowhere: `created` then says that this try made it, so that a failure removes only such a
+  // file, and never a link of the user's (#70).
+  match create_new_file(files, &path) {
+    Result<File, FileError>::Ok(f) => {
+      state.created = true;
+      return Result<File, Failure>::Ok(f);
+    },
+    Result<File, FileError>::Err(_e) => {}
+  }
+  state.created = false;
   if state.keep || state.resume > 0i64 {
     return open_to_append(files, &path);
   }
@@ -1767,6 +1786,11 @@ cfg : &Config, session : &mut Session, gate : &Mutex<i32>) -> i32 {
       if !h.ignored && !h.remove && eq_lit_nocase(&h.name, "Content-Type") {
         form_type = trim_blanks(&h.value);
       }
+    }
+    if cfg.form_escape && escape_refused(&parts) {
+      let f = fail_lit(BAD_FUNCTION_ARGUMENT, "A libcurl function was given a bad argument");
+      report(console, cfg, &f);
+      return f.code;
     }
     request_body = multipart_body(&parts, &form_boundary, type_is(&form_type, "multipart/form-data"),
       cfg.form_escape);
@@ -2323,6 +2347,13 @@ fn count_jobs(console : &mut Console, cfg : &Config) -> Result<i32, i32> {
           return Result<i32, i32>::Err(f.code);
         }
       }
+    }
+    // Each is below 2^31 then, so the product fits in an i64 (#70).
+    if uploads > MAX_JOBS {
+      uploads = MAX_JOBS;
+    }
+    if urls > MAX_JOBS {
+      urls = MAX_JOBS;
     }
     count = count + uploads * urls;
     if count > MAX_JOBS {

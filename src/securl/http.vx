@@ -930,8 +930,10 @@ fn take_field(line : &Vec<u8>, tl : i32, index : i32, raw : bool, head : &mut Re
       }
       let part = range_of(&value, start, end);
       if too_large_number(&part) {
-        // As libcurl: the rest of the list does not count.
+        // As libcurl: the rest of the list does not count, and the connection closes after the
+        // response, whose end is not known (#72).
         head.length_overflow = true;
+        head.close = true;
         return;
       }
       // A negative length, rubbish, or two lengths that disagree: libcurl stops at this header,

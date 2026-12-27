@@ -80,6 +80,57 @@ GLITCHES = {
 }
 
 
+def literal(name, value):
+    """An HPACK field without indexing and with a new name, past the checks of h2."""
+    return b"\x00" + hpack_int(len(name), 7) + name + hpack_int(len(value), 7) + value
+
+
+def hpack_int(n, prefix, flags=0):
+    """The integer `n` of HPACK with an N-bit prefix, under the high bits `flags`."""
+    top = (1 << prefix) - 1
+    if n < top:
+        return bytes([flags | n])
+    out = [flags | top]
+    n -= top
+    while n >= 128:
+        out.append(n % 128 + 128)
+        n //= 128
+    return bytes(out + [n])
+
+
+def raw_response(path, stream):
+    """The frames of the raw responses of RAW, which h2 would refuse to send."""
+    head = raw_frame(1, 4, stream, b"\x88")
+    body = raw_frame(0, 0, stream, b"body\n")
+    if path == "/upper-name":
+        return raw_frame(1, 5, stream, b"\x88" + literal(b"X-Upper", b"1"))
+    if path == "/lf-value":
+        fields = literal(b"x-bad", b"a\nInjected: yes") + literal(b"x-ok", b"fine")
+        return raw_frame(1, 4, stream, b"\x88" + fields) + raw_frame(0, 1, stream, b"body\n")
+    if path == "/pseudo-trailer":
+        return head + body + raw_frame(1, 5, stream, literal(b":status", b"500"))
+    if path == "/trailer-continuations":
+        # Trailers in a HEADERS frame and 9 CONTINUATION frames: nghttp2 takes 8.
+        frames = head + body + raw_frame(1, 1, stream, literal(b"t", b"0"))
+        for i in range(9):
+            flags = 4 if i == 8 else 0
+            frames += raw_frame(9, flags, stream, literal(b"t%d" % i, b"1"))
+        return frames
+    if path == "/hpack-bomb":
+        # A field of 4000 bytes into the table, then index 62 again and again in 9
+        # CONTINUATION frames: 150 KB that would decode to 600 MB of fields.
+        entry = b"\x88\x40" + hpack_int(1, 7) + b"x" + hpack_int(4000, 7) + b"a" * 4000
+        frames = raw_frame(1, 0, stream, entry)
+        for i in range(9):
+            frames += raw_frame(9, 4 if i == 8 else 0, stream, b"\xbe" * 16384)
+        return frames
+    raise KeyError(path)
+
+
+# The responses that break the rules of HTTP/2 for fields, which securl must refuse or drop.
+RAW = ("/upper-name", "/lf-value", "/pseudo-trailer", "/trailer-continuations", "/hpack-bomb")
+
+
 def respond(conn, sock, stream, status, headers, body, end=True):
     conn.send_headers(stream, [(":status", str(status))] + headers)
     send_body(conn, sock, stream, body, end)
@@ -106,14 +157,15 @@ def wait_for_window(conn, sock):
     data = sock.recv(65536)
     if not data:
         raise ConnectionError("closed")
-    for event in conn.receive_data(data):
-        pass
+    # The other events, such as a request that came meanwhile, wait for the loop of `handle`.
+    conn.pending.extend(conn.receive_data(data))
     sock.sendall(conn.data_to_send())
 
 
 def handle(sock):
     config = h2.config.H2Configuration(client_side=False, header_encoding="utf-8")
     conn = h2.connection.H2Connection(config=config)
+    conn.pending = []
     conn.initiate_connection()
     sock.sendall(conn.data_to_send())
     bodies = {}
@@ -123,7 +175,11 @@ def handle(sock):
             data = sock.recv(65536)
             if not data:
                 return
-            for event in conn.receive_data(data):
+            events = list(conn.receive_data(data))
+            while events or conn.pending:
+                events.extend(conn.pending)
+                conn.pending.clear()
+                event = events.pop(0)
                 if isinstance(event, h2.events.RequestReceived):
                     heads[event.stream_id] = dict(event.headers)
                     heads[event.stream_id]["_list"] = event.headers
@@ -267,6 +323,15 @@ def serve(conn, sock, stream, head, body):
         except OSError:
             # securl hung up at its limit, as it should.
             return
+    elif path in RAW:
+        sock.sendall(conn.data_to_send())
+        try:
+            sock.sendall(raw_response(path, stream))
+            time.sleep(1)
+        except OSError:
+            # securl hung up, as it should.
+            pass
+        return
     elif path in BAD_WINDOWS:
         on_stream, increment = BAD_WINDOWS[path]
         sock.sendall(conn.data_to_send())

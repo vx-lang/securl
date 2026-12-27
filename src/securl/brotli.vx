@@ -1239,6 +1239,10 @@ impl Brotli {
     }
     let back = distance as i32;
     let n = self.copy_len as i32;
+    // A copy past the end of the meta-block fails before it grows the output (#62).
+    if self.copy_len > self.left {
+      return BR_BAD;
+    }
     if n > 0 {
       let from = self.hist.len() - back;
       extend_within(&mut self.hist, from, n);
@@ -1732,11 +1736,14 @@ impl Brotli {
             rb.set(dist_idx & 3, distance);
             dist_idx = dist_idx + 1;
           }
+          // A copy past the end of the meta-block fails before it grows the output (#62).
+          if (hist.len() as i64) + copy > end {
+            r = BR_BAD;
+            break;
+          }
           let from = hist.len() - (distance as i32);
           extend_within(&mut hist, from, copy as i32);
         }
-        // A copy past the end of the meta-block stops the loop at its next turn, and fails
-        // below.
       }
       let h = hist.len();
       if r == 0 && (h as i64) > end {

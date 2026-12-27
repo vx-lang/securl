@@ -122,9 +122,16 @@ fn lookup_failure(req : &SocksRequest) -> Failure {
 /// it gives Ok, `c` reaches the server.
 pub fn socks_connect(c : &mut Conn, req : &SocksRequest) -> Result<i32, Failure> {
   if req.kind == PROXY_SOCKS4 || req.kind == PROXY_SOCKS4A {
-    return socks4_connect(c, req);
+    let _r4 = socks4_connect(c, req)?;
+  } else {
+    let _r5 = socks5_connect(c, req)?;
   }
-  return socks5_connect(c, req);
+  // TLS and HTTP wait for the client to speak first, so bytes after the reply came from the
+  // proxy (#56).
+  if c.buffered() > 0 {
+    return Result<i32, Failure>::Err(socks_fail_lit("Proxy sent data after its reply"));
+  }
+  return Result<i32, Failure>::Ok(0);
 }
 
 /// `host:port`, for curl's SOCKS trace.
