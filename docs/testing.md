@@ -46,24 +46,24 @@ build that counts runs each case of the bench once. Make it again when vxc warns
 functions changed after it; `make PROFILE=` builds without one.
 
 Two runs against curl 8.23 built with `-O3` and OpenSSL 3.5.9, on 16 cores of x86-64: 0.7.0
-(8fd4008, 2026-12-06, OpenSSL 3.5.9), and 094ff18 with OpenSSL 4.1.1, Vx 0f2d71c and its profile
-(2026-12-14). Times are the median wall time:
+(8fd4008, 2026-12-06, OpenSSL 3.5.9), and 7e30199 with OpenSSL 4.1.1, Vx cdb3b83 and its profile
+(2026-12-26). Times are the median wall time:
 
 | Case | 0.7.0 | now | curl | now / curl |
 |---|---|---|---|---|
-| 1 request, HTTP | 8.0 ms | 1.5 ms | 2.4 ms | 0.6 |
-| 1 request, HTTPS | 5.9 ms | 4.0 ms | 4.2 ms | 1.0 |
-| 100 MB, HTTP/1.1 | 499 ms | 58 ms | 55 ms | 1.1 |
-| 100 MB, HTTP/2 | 974 ms | 63 ms | 62 ms | 1.0 |
-| 100 MB, HTTP/3 | 884 ms | 197 ms | 195 ms | 1.0 |
-| 100 MB of text, gzip | 3013 ms | 214 ms | 259 ms | 0.8 |
-| 100 MB of text, brotli | 3616 ms | 172 ms | 158 ms | 1.1 |
-| 100 MB of text, zstd | 2373 ms | 123 ms | 93 ms | 1.3 |
-| 1000 requests, HTTP/1.1 | 140 ms | 47 ms | 59 ms | 0.8 |
-| 1000 requests, HTTP/2 | 21003 ms | 51 ms | 64 ms | 0.8 |
-| 1000 requests, HTTP/3 | 198 ms | 61 ms | 76 ms | 0.8 |
+| 1 request, HTTP | 8.0 ms | 1.5 ms | 2.6 ms | 0.6 |
+| 1 request, HTTPS | 5.9 ms | 4.2 ms | 4.2 ms | 1.0 |
+| 100 MB, HTTP/1.1 | 499 ms | 57 ms | 56 ms | 1.0 |
+| 100 MB, HTTP/2 | 974 ms | 62 ms | 59 ms | 1.1 |
+| 100 MB, HTTP/3 | 884 ms | 195 ms | 196 ms | 1.0 |
+| 100 MB of text, gzip | 3013 ms | 211 ms | 258 ms | 0.8 |
+| 100 MB of text, brotli | 3616 ms | 179 ms | 157 ms | 1.1 |
+| 100 MB of text, zstd | 2373 ms | 121 ms | 94 ms | 1.3 |
+| 1000 requests, HTTP/1.1 | 140 ms | 48 ms | 60 ms | 0.8 |
+| 1000 requests, HTTP/2 | 21003 ms | 52 ms | 67 ms | 0.8 |
+| 1000 requests, HTTP/3 | 198 ms | 62 ms | 77 ms | 0.8 |
 | 1000 requests, 50 at a time, HTTP with no TLS | -- | 7.9 ms | 18 ms | 0.4 |
-| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 25 ms | 41 ms | 0.6 |
+| 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 26 ms | 42 ms | 0.6 |
 | 1000 requests, 50 at a time, HTTP/2 | 422 ms | 12 ms | 19 ms | 0.6 |
 
 With 50 at a time, securl takes 1.6 to 1.7 times curl's CPU: 28, 66 and 34 ms over plain
@@ -72,7 +72,10 @@ its 4 workers, which take half of curl's time to 0.6 of it. On one worker
 (`VX_TASK_WORKERS=1`), securl takes about curl's CPU and time: 18, 44 and 22 ms.
 
 An upload of 100 MB takes 0.9 (HTTP/2) to 1.1 (HTTP/3) times curl's time, in 15 MB of memory, as
-curl's (#36).
+curl's (#36). Over HTTP/3, OpenSSL's QUIC sends packets of 1200 bytes, where curl's ngtcp2 sends
+1452 once it has probed the path. With an OpenSSL changed to send 1452 bytes, as a test, the
+upload took 297 ms (curl: 314), so the size of the packets is all of the gap
+([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)).
 
 ## Task blocks
 

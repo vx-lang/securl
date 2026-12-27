@@ -26,7 +26,9 @@ curl builds with OpenSSL too, and OpenSSL has a QUIC client, so one C library gi
 curl uses ngtcp2 and nghttp3 for HTTP/3. securl keeps HTTP/3 and QPACK in Vx on top of
 OpenSSL's QUIC, so it has one C library, not three
 ([#40](https://github.com/vx-lang/securl/issues/40)). The cost: OpenSSL's QUIC sends only
-packets of 1200 bytes, so an upload of 100 MB over HTTP/3 takes 1.13 times curl's time.
+packets of 1200 bytes ([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)),
+so an upload of 100 MB over HTTP/3 takes 1.12 times curl's time. With packets of 1452 bytes, as
+ngtcp2 sends, it took 0.95 times curl's time in a test.
 
 ## OpenSSL 4.1, not 3.5
 

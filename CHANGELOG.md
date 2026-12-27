@@ -24,6 +24,11 @@
 - **Values that Vx could drop too soon:** two places used a method of the value of `f()?`,
   which vxc can free before the method reads it (Vx #5486). They name the value first, and
   `make audit` refuses the form.
+- **zstd:** on processors with AVX-512, LLVM had put two lanes of the checksum into one slow
+  vector multiply (Vx #5201). A check after each lane stops it: the checksum of 100 MB takes 8
+  ms in the place of 14, and 100 MB of text decodes in 121 ms in the place of 125 (curl: 94).
+- **Bench:** a compressor that fails no longer leaves an empty file, which the next
+  `make bench` then timed as 100 MB of brotli.
 
 ## 1.0.0 (2026-12-18)
 

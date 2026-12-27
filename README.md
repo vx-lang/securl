@@ -78,17 +78,19 @@ runs against curl 8.23 (`-O3`) on the same machine and local nginx:
 
 | Transfer | securl | curl |
 |---|---|---|
-| 1 request over HTTP | 1.5 ms | 2.4 ms |
-| 1 request over HTTPS | 4.0 ms | 4.2 ms |
-| 100 MB over HTTP/2 | 63 ms | 62 ms |
-| 100 MB over HTTP/3 | 197 ms | 195 ms |
-| 100 MB of text with gzip | 214 ms | 259 ms |
-| 100 MB of text with zstd | 123 ms | 93 ms |
-| 100 MB upload over HTTP/3 | 336 ms | 298 ms |
-| 1000 requests over HTTP/3, sequential | 61 ms | 76 ms |
+| 1 request over HTTP | 1.5 ms | 2.6 ms |
+| 1 request over HTTPS | 4.2 ms | 4.2 ms |
+| 100 MB over HTTP/2 | 62 ms | 59 ms |
+| 100 MB over HTTP/3 | 195 ms | 196 ms |
+| 100 MB of text with gzip | 211 ms | 258 ms |
+| 100 MB of text with zstd | 121 ms | 94 ms |
+| 100 MB upload over HTTP/3 | 344 ms | 307 ms |
+| 1000 requests over HTTP/3, sequential | 62 ms | 77 ms |
 | 1000 requests over HTTP/2, 50 at a time | 12 ms | 19 ms |
 
-zstd waits on a compiler fix in Vx, and HTTP/3 uploads on OpenSSL's QUIC packet sizing. See
+securl's zstd decoder takes 1.3 times the time of curl's libzstd. HTTP/3 uploads wait on
+OpenSSL's QUIC, which sends packets of 1200 bytes where curl's ngtcp2 sends 1452
+([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)). See
 [Testing and benchmarks](docs/testing.md#benchmarks) for the full table and methodology.
 
 ## Features
