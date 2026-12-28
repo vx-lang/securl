@@ -3178,7 +3178,7 @@ looked_up : &mut Lookups, sessions : &mut TlsSessions) -> Result<Conn, Failure> 
       console, looked_up);
   }
   if (versions_of(cfg, proxy) & ALT_H3) != 0 && secure && !proxy.used && !cfg.has_unix_socket
-     && !tls_max_below_13(cfg) && !binds_locally(cfg) {
+     && !tls_max_below_13(cfg) {
     return h3_or_tcp(network, tls, cfg, u, proxy, address, first_origin, deadline, info,
       console, looked_up, sessions);
   }
@@ -3940,19 +3940,7 @@ fn quic_wanted(cfg : &Config, proxy : &Proxy, secure : bool) -> Result<bool, Fai
     return Result<bool, Failure>::Err(fail_lit(SSL_CONNECT_ERROR,
       "QUIC needs at least TLS version 1.3"));
   }
-  // Through a proxy, QUIC goes in the tunnel of a TCP connection, which binds.
-  if binds_locally(cfg) && !proxy.used {
-    return Result<bool, Failure>::Err(fail_lit(QUIC_CONNECT_ERROR,
-      "HTTP/3 cannot be used with --interface or --local-port yet"));
-  }
   return Result<bool, Failure>::Ok(true);
-}
-
-/// Whether `--interface` or `--local-port` binds the connections. securl's QUIC does not bind
-/// its UDP socket yet, so with them `--http3` goes over TCP, which does, and `--http3-only`
-/// fails: the packets never leave from another interface or port than the user said (#71).
-fn binds_locally(cfg : &Config) -> bool {
-  return cfg.has_bind_interface || cfg.local_port != 0;
 }
 
 /// Whether `--tls-max` is below TLS 1.3, which QUIC needs: curl's QUIC connect then fails, and
@@ -4009,9 +3997,9 @@ fn origin_config(tls : &TlsSettings, first_origin : bool) -> &TlsConfig {
 /// all of them at `deadline`. Each socket gets the type of service `tos` and the priority
 /// `priority` when they are above 0. `news` gets the lines of `-v` and curl's warnings, and
 /// then the end.
-fn quic_race_task(network : &Network, config : &TlsConfig, host : Vec<u8>, host_is_ip : bool,
-peer : QuicPeer, he_ms : i64, handshake_ms : i64, deadline : Instant, tos : i32, priority : i32,
-news : Sender<QuicNews>) -> void {
+fn quic_race_task(network : &Network, config : &TlsConfig, bind : &LocalBind, host : Vec<u8>,
+host_is_ip : bool, peer : QuicPeer, he_ms : i64, handshake_ms : i64, deadline : Instant,
+tos : i32, priority : i32, news : Sender<QuicNews>) -> void {
   let started = Instant::now();
   let (tx, rx) = channel<QuicDone>(peer.candidates.len() as i64);
   let mut race = Eyeballs::new(peer.candidates.len(), he_ms);
@@ -4050,8 +4038,8 @@ news : Sender<QuicNews>) -> void {
         let done = tx.clone();
         let heard = news.clone();
         spawn {
-          quic_dial_task(network, k, target, scope, config, peer_host, host_is_ip, until, tos,
-            priority, heard, done)
+          quic_dial_task(network, k, target, scope, config, bind, peer_host, host_is_ip, until,
+            tos, priority, heard, done)
         };
         continue;
       }
@@ -4200,10 +4188,11 @@ console : &mut Console, looked_up : &mut Lookups) -> Result<Conn, Failure> {
   let handshake_ms = handshake_limit_ms(cfg);
   let tos = cfg.ip_tos as i32;
   let priority = cfg.vlan_priority as i32;
+  let bind = local_bind(network, cfg)?;
   tasks {
     spawn {
-      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tos,
-        priority, tx)
+      quic_race_task(network, config, &bind, host, is_ip, peer, he_ms, handshake_ms, deadline,
+        tos, priority, tx)
     };
     while true {
       match rx.recv() {
@@ -4303,8 +4292,8 @@ console : &mut Console, looked_up : &mut Lookups, sessions : &mut TlsSessions)
   let soft = earliest(deadline, deadline_after(Duration::from_millis((he_ms / 2i64) as u64)));
   tasks {
     spawn {
-      quic_race_task(network, config, host, is_ip, peer, he_ms, handshake_ms, deadline, tos,
-        priority, tx)
+      quic_race_task(network, config, &options.bind, host, is_ip, peer, he_ms, handshake_ms,
+        deadline, tos, priority, tx)
     };
     let mut quic_failure = Option<Failure>::None();
     while quic_failure.is_none() {
@@ -4494,6 +4483,14 @@ names : &ConnNames, looked_up : &mut Lookups, console : &mut Console, deadline :
     // The addresses of a `--resolve` entry for `name`, which curl finds in its DNS cache.
     let entry = resolve_entry(cfg, name, &port);
     if entry.len() == 0 {
+      // `-4` or `-6` and an address of the other family: libcurl has nothing to connect to,
+      // for a server or a proxy (#71).
+      let v6 = find_byte(&host, 58u8, 0) >= 0;
+      if (cfg.ip_version == 4 && v6) || (cfg.ip_version == 6 && !v6) {
+        let mut m = lit_then("Failed to connect to ", &names.label);
+        push_lit(&mut m, " after 0 ms: Could not connect to server");
+        return Result<Vec<Vec<u8>>, Failure>::Err(fail_with(COULDNT_CONNECT, m));
+      }
       // libcurl keeps an address in its DNS cache too, and says so when it finds it there.
       if verbose && looked_up.seen(address) {
         let mut cached = lit_then("Hostname ", &host);

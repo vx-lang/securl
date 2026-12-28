@@ -7,6 +7,7 @@ import core::ptr;
 import os::system;
 import std::net;
 import std::vec;
+import sys::ifaddr;
 
 extern "C" {
   fn setsockopt(fd : i32, level : i32, name : i32, value : *const i32, len : u32) -> i32;
@@ -80,6 +81,55 @@ pub fn set_tos(fd : i32, tos : i32) -> i32 {
     return set_option_errno(fd, IPPROTO_IPV6, IPV6_TCLASS, tos);
   }
   return 0;
+}
+
+/// Bind the socket `fd` to the network device `name`, as libcurl's `bindlocal` does for
+/// `--interface`: SO_BINDTODEVICE on Linux, which may want CAP_NET_RAW, and IP_BOUND_IF or
+/// IPV6_BOUND_IF with the number of the device on macOS. Gives 0, or the error number.
+pub fn bind_to_device(fd : i32, name : &Vec<u8>) -> i32 {
+  if SO_BINDTODEVICE >= 0 {
+    let mut text = clone_name(name);
+    text.push(0u8);
+    // setsockopt takes the name where it takes a number elsewhere: its bytes go in words of 4,
+    // in the order of memory of the little-endian CPUs that Linux builds are for.
+    let mut words = Vec<i32>::new();
+    let mut i = 0;
+    while i < text.len() {
+      let mut w = 0u32;
+      let mut k = 0;
+      while k < 4 && i + k < text.len() {
+        w = w | ((text.get(i + k) as u32) << ((8 * k) as u32));
+        k = k + 1;
+      }
+      words.push(w as i32);
+      i = i + 4;
+    }
+    let set = unsafe {
+      setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, words.as_mut_ptr() as *const i32,
+        text.len() as u32)
+    };
+    if set == 0 {
+      return 0;
+    }
+    return os_errno();
+  }
+  let index = interface_index(name);
+  if index == 0u32 {
+    return ENXIO;
+  }
+  if family_of(fd) == AF_INET6 {
+    return set_option_errno(fd, IPPROTO_IPV6, IPV6_BOUND_IF, index as i32);
+  }
+  return set_option_errno(fd, IPPROTO_IP, IP_BOUND_IF, index as i32);
+}
+
+/// A copy of `name`.
+fn clone_name(name : &Vec<u8>) -> Vec<u8> {
+  let mut out = Vec<u8>::with_capacity(name.len() + 1);
+  for b in name.iter() {
+    out.push(*b);
+  }
+  return out;
 }
 
 /// Set the priority of the packets of the socket `fd` (SO_PRIORITY), as curl's

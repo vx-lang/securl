@@ -53,6 +53,11 @@ pub const TCP_KEEPINTVL : i32 = 257;
 pub const TCP_KEEPCNT : i32 = 258;
 pub const IPPROTO_IPV6 : i32 = 41;
 pub const IPV6_TCLASS : i32 = 36;
+// Binding a socket to a network device: Linux names it, macOS gives its number for each family.
+// -1 where the system has no such option.
+pub const SO_BINDTODEVICE : i32 = -1;
+pub const IP_BOUND_IF : i32 = 25;
+pub const IPV6_BOUND_IF : i32 = 125;
 
 // Error numbers.
 pub const EPERM : i32 = 1;

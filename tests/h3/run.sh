@@ -178,6 +178,16 @@ for path in bad-frame data-first no-status status-101; do
   has "  with curl's message" "ngtcp2_conn_writev_stream returned error: ERR_CALLBACK_FAILURE" \
     "$work/stderr"
 done
+# --local-port and --interface bind the UDP socket of QUIC, as they bind a socket of TCP (#71).
+free=$(python3 -c 'import socket; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+check "--local-port binds the socket of QUIC" 0 "127.0.0.1 $free" -sS $ca $h3 \
+  --local-port "$free" "$ip/peer"
+if [ "$(uname -s)" = Linux ]; then
+  # shellcheck disable=SC2086
+  "$curl" -sS $ca $h3 --interface 127.0.0.2 -o "$work/peer" "$ip/peer" 2> "$work/stderr"
+  has "  and --interface with an address" "127.0.0.2 " "$work/peer"
+fi
 # After the trailers only the end of the stream may come, and the trailers follow the rules of
 # the head (#60).
 for path in trailers-data two-trailers trailer-status; do

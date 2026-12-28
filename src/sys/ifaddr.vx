@@ -100,6 +100,19 @@ fn address_at(sockaddr : u64, name_at : u64, flags : u32) -> IfAddress {
     }
     let scope_at = unsafe { (sockaddr + 24u64) as *const u32 };
     scope_id = unsafe { scope_at[0] };
+    // The KAME stack of macOS and the BSDs may keep the interface of a link-local address in
+    // its bytes 2 and 3, which are 0 on the wire (RFC 4291, 2.5.6), and leave sin6_scope_id 0:
+    // then the scope id comes from them, and they become 0 (#71). The same holds for the
+    // multicast scopes of an interface and of a link. Linux always gives the scope id.
+    let link_local = ip.get(0) == 254u8 && (ip.get(1) & 192u8) == 128u8;
+    let multicast_local = ip.get(0) == 255u8 && ((ip.get(1) & 15u8) == 1u8
+      || (ip.get(1) & 15u8) == 2u8);
+    let embedded = ((ip.get(2) as u32) << 8u32) | (ip.get(3) as u32);
+    if (link_local || multicast_local) && embedded != 0u32 && scope_id == 0u32 {
+      scope_id = embedded;
+      let _a = ip.set(2, 0u8);
+      let _b = ip.set(3, 0u8);
+    }
   }
   return IfAddress {
     name : name,

@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **A review of what a hostile peer can do (#55 to #72).** 18 reports, of which 9 claims were
-  curl's own behaviour and not bugs. Fixed:
+- **A review of what a hostile peer can do (#55 to #72).** 18 reports of about 70 claims;
+  about 25 claims are what curl does too, or need input from the user, and are not bugs. Fixed:
   - **Proxies:** a CONNECT or SOCKS reply with bytes after it in the same read stopped securl on
     an assertion; it now fails with exit 97 (#56). A proxy that answers 407 again and again
     stops after 50 rounds (#65). `-4` and `-6` apply to the address that a SOCKS5 proxy gets
@@ -38,9 +38,14 @@
     (#63). `--no-sessionid` keeps no TLS 1.3 ticket (#66). `-4` and `-6` are part of the key
     of a connection and of a DoH lookup (#66). `--tls-max` below 1.3 turns HTTP/3 off, as in
     curl (#66). A 101, and a Content-Length too large for 63 bits, close the connection
-    (#72). `--form-escape` refuses a name with CR or LF, as curl 8.23 (#70). HTTP/3 does not
-    bind to `--interface` or `--local-port` yet, so with them `--http3` goes over TCP and
-    `--http3-only` fails (#71).
+    (#72). `--form-escape` refuses a name with CR or LF, as curl 8.23 (#70).
+  - **Network (#71):** HTTP/3 binds its UDP socket to `--interface` and `--local-port`, as TCP
+    does; it used the default interface and any port. `-4` and `-6` with an address of the
+    other family fail, as in curl. On macOS, the scope id of a link-local address of an
+    interface comes from the address, where macOS keeps it.
+  - **HTTP/3 errors:** a connection that securl ended for an error of the server closed with no
+    code: OpenSSL waited to send what its streams held, and the drop then reset them. It now
+    closes at once, with the HTTP/3 error, and with H3_NO_ERROR after a transfer.
 - **Vx cdb3b83:** securl builds with a newer Vx main, which fixes the crash of HTTP/3 through a
   proxy on RISC-V (Vx #5508) and builds Vx's solver for any x86-64 CPU with AVX2 (Vx #5587).
   Vx now asks for a level on each struct, const and field (Vx #5349, #5388), so each one has

@@ -1333,15 +1333,14 @@ fn port_number(address : &Vec<u8>) -> i32 {
 /// The task takes no more small values than these: with a `bool` after `until`, its heap block
 /// was too small (Vx #4633).
 pub fn quic_dial_task(network : &Network, index : i32, address : Vec<u8>, scope : u32,
-config : &TlsConfig, host : Vec<u8>, host_is_ip : bool, until : Instant, tos : i32,
-priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
+config : &TlsConfig, bind : &LocalBind, host : Vec<u8>, host_is_ip : bool, until : Instant,
+tos : i32, priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
   let ip = address_bytes(&address);
   let mut result = Result<NetStream, i32>::Err(COULDNT_CONNECT);
   let mut anchors = index == 0;
   if ip.len() > 0 {
-    match udp_connect(network, &ip, port_number(&address), scope, &Vec<u8>::with_capacity(0), 0,
-      tos, priority) {
-      Result<UdpConn, UdpError>::Ok(udp) => {
+    match udp_bound(network, &ip, port_number(&address), scope, bind, tos, priority) {
+      Result<UdpConn, i32>::Ok(udp) => {
         let mut warnings = Vec<Vec<u8>>::with_capacity(0);
         push_tos_warning(&mut warnings, tos, udp.tos_errno());
         push_priority_warning(&mut warnings, priority, udp.priority_errno());
@@ -1362,7 +1361,9 @@ priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
           }
         }
       },
-      Result<UdpConn, UdpError>::Err(_e) => {}
+      Result<UdpConn, i32>::Err(code) => {
+        result = Result<NetStream, i32>::Err(code);
+      }
     }
   }
   if anchors {
@@ -1374,11 +1375,121 @@ priority : i32, news : Sender<QuicNews>, done : Sender<QuicDone>) -> void {
   });
 }
 
+/// A UDP socket to `ip` and `port` for QUIC, bound as `bind` says, as `connect_bound` binds a
+/// socket of TCP and libcurl's `bindlocal` binds both (#71). `--interface NAME` and `if!NAME`
+/// put the socket on the device, with no address and no port; when the system does not, NAME's
+/// address of the family is bound, and `if!NAME` fails. `host!HOST` binds HOST's address, and
+/// `ifhost!IFACE!HOST` both, the device if it can. `--local-port` takes the first free port of
+/// its range. A bind that fails gives curl's error 45.
+fn udp_bound(network : &Network, ip : &Vec<u8>, port : i32, scope : u32, bind : &LocalBind,
+tos : i32, priority : i32) -> Result<UdpConn, i32> {
+  let none = Vec<u8>::with_capacity(0);
+  if !bind.used {
+    match udp_connect(network, ip, port, scope, &none, &none, 0, tos, priority) {
+      Result<UdpConn, UdpError>::Ok(c) => {
+        return Result<UdpConn, i32>::Ok(c);
+      },
+      Result<UdpConn, UdpError>::Err(_e) => {
+        return Result<UdpConn, i32>::Err(COULDNT_CONNECT);
+      }
+    }
+  }
+  let v6 = ip.len() == 16;
+  let mut device = Vec<u8>::with_capacity(0);
+  let mut local_ip = Vec<u8>::with_capacity(0);
+  let mut on_device = false;
+  if bind.interface && bind.device.len() > 0 && !bind.host_given {
+    match udp_connect(network, ip, port, scope, &bind.device, &none, 0, tos, priority) {
+      Result<UdpConn, UdpError>::Ok(c) => {
+        return Result<UdpConn, i32>::Ok(c);
+      },
+      Result<UdpConn, UdpError>::Err(e) => {
+        if !e.at_device() {
+          return Result<UdpConn, i32>::Err(COULDNT_CONNECT);
+        }
+      }
+    }
+    let dev = device_address(&bind.devices, &bind.device, v6, &ip_text(ip), scope);
+    if dev.found == DEVICE_FOUND {
+      local_ip = ip_bytes(&dev.ip);
+      on_device = true;
+    } else if dev.found == DEVICE_OTHER_FAMILY || bind.device_only {
+      return Result<UdpConn, i32>::Err(INTERFACE_FAILED);
+    }
+  } else if bind.interface && bind.device.len() > 0 {
+    device = clone_bytes(&bind.device);
+  }
+  if bind.interface && !on_device {
+    let mut text = clone_bytes(&bind.for_v4);
+    if v6 {
+      text = clone_bytes(&bind.for_v6);
+    }
+    local_ip = ip_bytes(&text);
+    if local_ip.len() != ip.len() {
+      return Result<UdpConn, i32>::Err(INTERFACE_FAILED);
+    }
+  }
+  let mut local_port = bind.port;
+  let mut left = bind.range;
+  loop {
+    match udp_connect(network, ip, port, scope, &device, &local_ip, local_port, tos, priority) {
+      Result<UdpConn, UdpError>::Ok(c) => {
+        return Result<UdpConn, i32>::Ok(c);
+      },
+      Result<UdpConn, UdpError>::Err(e) => {
+        if e.at_device() {
+          // `ifhost!`: libcurl goes on with the host alone.
+          device = Vec<u8>::with_capacity(0);
+          continue;
+        }
+        if !e.at_bind() {
+          return Result<UdpConn, i32>::Err(COULDNT_CONNECT);
+        }
+        left = left - 1;
+        local_port = local_port + 1;
+        if left <= 0 || local_port > 65535 || bind.port == 0 {
+          return Result<UdpConn, i32>::Err(INTERFACE_FAILED);
+        }
+      }
+    }
+  }
+}
+
+/// The bytes of the address `text`, which may end in `%` and a zone, or none.
+fn ip_bytes(text : &Vec<u8>) -> Vec<u8> {
+  let mut plain = clone_bytes(text);
+  let percent = find_byte(&plain, 37u8, 0);
+  if percent >= 0 {
+    plain = range_of(&plain, 0, percent);
+  }
+  match parse_ipv4(&plain) {
+    Option<Vec<u8>>::Some(a) => {
+      return a;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  match parse_ipv6(&plain) {
+    Option<Vec<u8>>::Some(a) => {
+      return a;
+    },
+    Option<Vec<u8>>::None() => {}
+  }
+  return Vec<u8>::with_capacity(0);
+}
+
+/// The address `ip`, of 4 or 16 bytes, as text, for `device_address`.
+fn ip_text(ip : &Vec<u8>) -> Vec<u8> {
+  return address_text(ip);
+}
+
 /// The text of curl's error `code`, as `curl_easy_strerror` gives it, for the codes that a QUIC
 /// connect fails with.
 pub fn code_text(code : i32) -> Vec<u8> {
   if code == COULDNT_CONNECT {
     return lit("Could not connect to server");
+  }
+  if code == INTERFACE_FAILED {
+    return lit("Failed binding local connection end");
   }
   if code == OPERATION_TIMEDOUT {
     return lit("Timeout was reached");

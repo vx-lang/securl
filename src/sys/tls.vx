@@ -380,6 +380,7 @@ const SSL_STREAM_STATE_CONN_CLOSED : i32 = 6;
 const SSL_CONN_CLOSE_FLAG_LOCAL : u64 = 1u64;
 const SSL_CONN_CLOSE_FLAG_TRANSPORT : u64 = 2u64;
 const SSL_SHUTDOWN_FLAG_RAPID : u64 = 1u64;
+const SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH : u64 = 2u64;
 const SSL_CTRL_MODE : i32 = 33;
 // SSL_set_read_ahead, for the record layers that the handshake makes.
 const SSL_CTRL_SET_READ_AHEAD : i32 = 41;
@@ -4171,14 +4172,16 @@ impl NetStream {
     return out;
   }
 
-  /// Close the QUIC connection with the application error `code`, at once.
+  /// Close the QUIC connection with the application error `code`, at once. With no
+  /// NO_STREAM_FLUSH, OpenSSL waits for the streams to flush first and sends no close; the
+  /// drop then reset the streams, and the server saw its control stream reset, not `code`.
   pub fn quic_close(self : &mut NetStream, code : i64) -> void {
     let mut args = Vec<u64>::new();
     args.push(code as u64);
     args.push(0u64);
+    let flags = SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH;
     let _r = unsafe {
-      SSL_shutdown_ex(self.quic_ssl(), SSL_SHUTDOWN_FLAG_RAPID, args.as_mut_ptr() as *const u64,
-        16u64)
+      SSL_shutdown_ex(self.quic_ssl(), flags, args.as_mut_ptr() as *const u64, 16u64)
     };
     // Through a tunnel, the close goes to the proxy, which reads nothing more from it.
     self.handle_events();

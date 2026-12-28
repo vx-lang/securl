@@ -51,6 +51,19 @@ pub struct UdpError {
 const UDP_STEP_SOCKET : i32 = 0;
 const UDP_STEP_BIND : i32 = 1;
 const UDP_STEP_CONNECT : i32 = 2;
+const UDP_STEP_DEVICE : i32 = 3;
+
+impl UdpError {
+  /// Whether the bind of the socket to its network device failed.
+  pub fn at_device(self : &UdpError) -> bool {
+    return self.step == UDP_STEP_DEVICE;
+  }
+
+  /// Whether the bind of the socket to its local address and port failed.
+  pub fn at_bind(self : &UdpError) -> bool {
+    return self.step == UDP_STEP_BIND;
+  }
+}
 
 fn last_errno() -> i32 {
   return os_errno();
@@ -99,12 +112,15 @@ fn sockaddr_of(ip : &Vec<u8>, port : i32, scope : u32) -> Vec<u8> {
 }
 
 /// A UDP socket connected to `ip` and `port`, with the scope id `scope` for an IPv6 address.
-/// When `local_ip` is not empty or `local_port` is not 0, it binds to them first. Before that,
+/// When `device` is not empty, the socket goes on that network device first (`bind_to_device`).
+/// When `local_ip` is not empty or `local_port` is not 0, it binds to them, with `scope` for a
+/// link-local address. Before that,
 /// a `tos` or `priority` above 0 sets the type of service or the priority of the socket, as
 /// curl's `--ip-tos` and `--vlan-priority` do; a failure only gives its error number. Making
 /// the socket needs the right to use the network.
 pub fn udp_connect(_network : &Network, ip : &Vec<u8>, port : i32, scope : u32,
-local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpConn, UdpError> {
+device : &Vec<u8>, local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32)
+-> Result<UdpConn, UdpError> {
   let mut family = AF_INET;
   if ip.len() == 16 {
     family = AF_INET6;
@@ -134,6 +150,15 @@ local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpC
   if priority > 0 {
     conn.priority_errno = set_priority(fd, priority);
   }
+  if device.len() > 0 {
+    let errno = bind_to_device(fd, device);
+    if errno != 0 {
+      return Result<UdpConn, UdpError>::Err(UdpError {
+        step : UDP_STEP_DEVICE,
+        errno : errno
+      });
+    }
+  }
   if local_ip.len() > 0 || local_port != 0 {
     let mut any = Vec<u8>::new();
     let mut size = 4;
@@ -147,7 +172,12 @@ local_ip : &Vec<u8>, local_port : i32, tos : i32, priority : i32) -> Result<UdpC
     }
     let mut local = sockaddr_of(&any, local_port, 0u32);
     if local_ip.len() > 0 {
-      local = sockaddr_of(local_ip, local_port, 0u32);
+      // A link-local address of this end needs its interface, as the peer's does.
+      let mut local_scope = 0u32;
+      if local_ip.len() == 16 && local_ip.get(0) == 254u8 && (local_ip.get(1) & 192u8) == 128u8 {
+        local_scope = scope;
+      }
+      local = sockaddr_of(local_ip, local_port, local_scope);
     }
     let bound = unsafe { bind(fd, local.as_mut_ptr() as *const u8, local.len() as u32) };
     if bound != 0 {

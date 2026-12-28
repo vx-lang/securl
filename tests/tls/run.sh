@@ -404,6 +404,10 @@ first_line "  and -i shows the refusal" "HTTP/1.1 403 Forbidden" -si -x "127.0.0
 check_fails "a byte after the reply to CONNECT, then TLS" -sS -x "127.0.0.1:$proxy" \
   "https://localhost:2/"
 check_fails "  and then HTTP, with -p" -sS -p -x "127.0.0.1:$proxy" "http://localhost:2/"
+# -6 and an IPv4 address, of the server or of the proxy: nothing to connect to (#71).
+check "-6 and an IPv4 address" 7 "" -sS -6 "http://127.0.0.1:$http/"
+check "  and an IPv4 address of the proxy" 7 "" -sS -6 -x "127.0.0.1:$proxy" \
+  "https://localhost:$https/"
 
 # An HTTPS proxy: TLS to the proxy, and for an https:// URL, TLS to the server inside it.
 # --cacert is for the server only. The proxy has --proxy-cacert, or the CAs of the system.

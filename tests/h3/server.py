@@ -23,6 +23,7 @@ The paths of HTTP/3:
   /big            1 MiB in DATA frames of 16 KiB
   /echo           the length and a checksum of the request body
   /early          a 413 before the request body ends
+  /peer           the address and port of the client
   /trailers       a body and then trailers
   /trailers-data  DATA after the trailers; /two-trailers, two blocks of trailers;
                   /trailer-status, a pseudo-header in the trailers
@@ -153,6 +154,10 @@ class H3Server(QuicConnectionProtocol):
         elif path == "/trailer-status":
             self.respond(stream, 200, [], b"body\n", end=False)
             self.http.send_headers(stream, [(b":status", b"500")], end_stream=True)
+        elif path == "/peer":
+            # The address and port that the client's datagrams come from.
+            addr = self._quic._network_paths[0].addr
+            self.respond(stream, 200, [], b"%s %d\n" % (addr[0].encode(), addr[1]))
         elif path == "/reset":
             self._quic.reset_stream(stream, ErrorCode.H3_INTERNAL_ERROR)
         elif path == "/close":
