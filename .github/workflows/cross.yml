@@ -160,14 +160,16 @@ jobs:
         run: tests/h2/run.sh
       # PyPI has no RISC-V wheels of cryptography and cffi, which aioquic needs, so pip builds
       # them, with Rust and the headers of libffi and OpenSSL, in some 40 minutes. The cache
-      # keeps the virtualenv of tests/h3/run.sh with them.
+      # keeps the virtualenv of tests/h3/run.sh with them, under a name of its own: a change of
+      # the tests does not build it again, and a new name does. Only a virtualenv that has
+      # aioquic is kept.
       - name: Restore the virtualenv of the HTTP/3 tests
         id: venv
         if: matrix.arch == 'riscv64'
         uses: actions/cache/restore@v4
         with:
           path: build/h3-venv
-          key: h3-venv-riscv64-${{ hashFiles('tests/h3/run.sh') }}
+          key: h3-venv-riscv64-aioquic-1
       - name: What pip needs to build aioquic
         if: matrix.arch == 'riscv64'
         run: |
@@ -176,17 +178,24 @@ jobs:
           fi
           sudo apt-get update -qq
           sudo apt-get install -y -qq libffi-dev libssl-dev pkg-config
-          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - name: HTTP/3 tests
         timeout-minutes: 90
         run: tests/h3/run.sh
-      - name: Save the virtualenv of the HTTP/3 tests
+      - name: Does the virtualenv have aioquic
+        id: venv_ok
         if: ${{ !cancelled() && matrix.arch == 'riscv64' && steps.venv.outputs.cache-hit != 'true' }}
+        run: |
+          if build/h3-venv/bin/python -c "import aioquic.quic.connection" 2> /dev/null; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save the virtualenv of the HTTP/3 tests
+        if: ${{ !cancelled() && steps.venv_ok.outputs.ok == '1' }}
         uses: actions/cache/save@v4
         with:
           path: build/h3-venv
-          key: h3-venv-riscv64-${{ hashFiles('tests/h3/run.sh') }}
+          key: h3-venv-riscv64-aioquic-1
       # As in the build workflow, for this CPU. The build of OpenSSL needs `patch`
       # (third_party/openssl-patches), which a lean image may lack.
       - name: Build curl's test servers, stunnel and nghttpx
