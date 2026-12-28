@@ -35,7 +35,7 @@ python3 -I "$here/servers.py" "$certs" "$work/ports" "$work/proxy.log" &
 server=$!
 trap 'kill $server 2>/dev/null' EXIT
 tries=0
-while [ ! -s "$work/ports" ] && [ $tries -lt 50 ]; do
+while [ ! -s "$work/ports" ] && [ $tries -lt 300 ]; do
   sleep 0.1
   tries=$((tries + 1))
 done
@@ -735,8 +735,9 @@ fi
 # 1 GB from 261 bytes in three layers of gzip: each layer gives at most about 1 MB before the
 # next takes it, so --max-filesize stops it at once, in little memory, as curl does (#62). Each
 # layer decoded all of a read before, past the limit of 1 GB of address space.
+# macOS has no limit of address space: there the check runs with none.
 (
-  ulimit -v 1000000
+  ulimit -v 1000000 2> /dev/null
   check "1 GB in three layers of gzip, with --max-filesize" 63 "" -sS --compressed \
     --max-filesize 1000 -o /dev/null "http://127.0.0.1:$http/gzip-bomb"
   exit $fail
@@ -2130,7 +2131,7 @@ if command -v openssl > /dev/null 2>&1 \
   tries=0
   while { [ ! -s "$rev/ports" ] || [ -z "$(stapler trylater)" ] || [ -z "$(stapler good)" ] \
           || [ -z "$(stapler revoked)" ] || [ -z "$(stapler unknown)" ] \
-          || [ -z "$(stapler rogue)" ]; } && [ $tries -lt 50 ]; do
+          || [ -z "$(stapler rogue)" ]; } && [ $tries -lt 300 ]; do
     sleep 0.1
     tries=$((tries + 1))
   done
@@ -2924,7 +2925,7 @@ server.serve_forever()
 ' "$work/v6port" &
   v6server=$!
   tries=0
-  while [ ! -s "$work/v6port" ] && [ $tries -lt 50 ]; do
+  while [ ! -s "$work/v6port" ] && [ $tries -lt 300 ]; do
     sleep 0.1
     tries=$((tries + 1))
   done
