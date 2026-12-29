@@ -1541,10 +1541,15 @@ impl Brotli {
       // its part of the map.
       let mut mode = 512 * (self.context_modes.get(self.lit.current) & 3);
       let mut lit_base = LOOKUP_SIZE + 64 * self.lit.current;
-      // A command starts after BROTLI_OUT_CAP bytes no more: `feed` then stops (#62).
-      let stop = hist.len() + BROTLI_OUT_CAP;
+      // A command starts at the end of the meta-block no more, nor after BROTLI_OUT_CAP bytes:
+      // `feed` then stops (#62). One bound is one compare for each command.
+      let stop = (hist.len() as i64) + (BROTLI_OUT_CAP as i64);
+      let mut bound = end;
+      if stop < end {
+        bound = stop;
+      }
       while pos <= limit {
-        if (hist.len() as i64) >= end || hist.len() >= stop {
+        if (hist.len() as i64) >= bound {
           break;
         }
         w = w | (le64_at(&input, pos) << (nb as u64));

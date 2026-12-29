@@ -63,7 +63,14 @@ jobs:
       - name: The option list and the man page match the code
         run: python3 -I tools/gen-options.py --check
       - name: Build
-        run: make
+        run: |
+          set -o pipefail
+          make 2>&1 | tee "$RUNNER_TEMP/make.log"
+          # Functions that changed after pgo/securl.profdata get no counts, so they lose speed.
+          stale=$(grep -o '[0-9]* functions changed after the profile' "$RUNNER_TEMP/make.log" || :)
+          if [ -n "$stale" ]; then
+            echo "::warning::$stale: make a new one with make profile (docs/testing.md)"
+          fi
       - name: Audit
         run: make audit
       - name: Unit tests
