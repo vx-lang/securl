@@ -35,6 +35,8 @@ const BLOCK_MAX : i32 = 131072;
 // The most output of a call of `feed`, as for inflate (#62).
 const ZSTD_OUT_CAP : i32 = 1048576;
 const WINDOW_LIMIT : i64 = 134217729i64;
+// The least that the history grows past the window before `trim_history` moves it: 6 MiB.
+const HISTORY_ROOM : i64 = 6291456i64;
 // The entries of each table of `seq_entries`: 2 to the largest log, ML_MAX_LOG.
 const TABLE_SIZE : i32 = 512;
 // The entries of `HufTable.dec`: those of a code of 11 bits, the longest.
@@ -1723,13 +1725,20 @@ impl Zstd {
     return false;
   }
 
-  /// Keep only the part of the output that a match can still reach.
+  /// Keep only the part of the output that a match can still reach. A trim moves the last window
+  /// to the front, so the history first grows by at least HISTORY_ROOM: with a window of 2 MiB,
+  /// as zstd's usual levels make, a trim then moves one byte for three of output, not one for
+  /// one. A bigger window grows by itself, so that its most memory stays twice the window.
   fn trim_history(self : &mut Zstd) -> void {
     let mut keep = self.window;
     if keep < (BLOCK_MAX as i64) {
       keep = BLOCK_MAX as i64;
     }
-    if (self.hist.len() as i64) > keep * 2i64 + (BLOCK_MAX as i64) {
+    let mut room = keep;
+    if room < HISTORY_ROOM {
+      room = HISTORY_ROOM;
+    }
+    if (self.hist.len() as i64) > keep + room + (BLOCK_MAX as i64) {
       keep_last(&mut self.hist, keep as i32);
     }
   }
