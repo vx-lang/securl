@@ -21,9 +21,12 @@ def text(n):
     return bytes(out[:n])
 
 
-def frame(data, level, checksum=True):
-    return zstd.compress(data, options={zstd.CompressionParameter.compression_level: level,
-                                        zstd.CompressionParameter.checksum_flag: int(checksum)})
+def frame(data, level, checksum=True, window_log=0):
+    options = {zstd.CompressionParameter.compression_level: level,
+               zstd.CompressionParameter.checksum_flag: int(checksum)}
+    if window_log:
+        options[zstd.CompressionParameter.window_log] = window_log
+    return zstd.compress(data, options=options)
 
 
 def streamed(data):
@@ -49,6 +52,9 @@ def with_dict_id(f):
 
 T = text(3000)
 R = random.randbytes(1500)
+# Nine times its window of 1 KB, so that the history goes round its ring, and matches reach back
+# past where it starts again; with a raw block.
+W = text(6000) + random.randbytes(1200) + text(2000)
 SKIP = struct.pack("<II", 0x184D2A53, 3) + b"abc"
 GOOD = [
     ("one byte", b"a", frame(b"a", 3)),
@@ -62,6 +68,7 @@ GOOD = [
     ("two frames and a skippable frame", T[:100] + T[100:900],
      frame(T[:100], 3) + SKIP + frame(T[100:900], 19)),
     ("an empty frame", b"", frame(b"", 3)),
+    ("text and random bytes, a window of 1 KB", W, frame(W, 19, window_log=10)),
 ]
 TEXT_FRAME = frame(T, 19)
 BAD = [
@@ -178,6 +185,47 @@ fn ends_with(frame : *const i8, status : i32) -> bool {
   return true;
 }
 
+/// A frame of 16 RLE blocks of 128 KB, 2 MB from 72 bytes: `feed` gives it in parts of about
+/// 1 MB, and `has_more` says that more waits, which a `feed` of no bytes gives (#62).
+fn check_output_limit() -> void {
+  let mut frame = unhex("28b52ffd0038");
+  let mut i = 0;
+  while i < 16 {
+    let mut h = (131072 * 8) + 2;
+    if i == 15 {
+      h = h + 1;
+    }
+    frame.push((h & 255) as u8);
+    frame.push(((h >> 8) & 255) as u8);
+    frame.push(((h >> 16) & 255) as u8);
+    frame.push(97u8);
+    i = i + 1;
+  }
+  let mut z = new_zstd();
+  let mut total = 0;
+  let mut parts = 0;
+  let mut piece = frame;
+  loop {
+    match z.feed(&piece) {
+      Result<Vec<u8>, i32>::Ok(out) => {
+        assert(out.len() <= 1048576 + 131072, "a part of at most about 1 MB");
+        total = total + out.len();
+      },
+      Result<Vec<u8>, i32>::Err(_e) => {
+        panic("the frame of RLE blocks did not decode");
+      }
+    }
+    parts = parts + 1;
+    piece = Vec<u8>::new();
+    if !z.has_more() {
+      break;
+    }
+  }
+  assert(total == 2097152, "all of the 2 MB");
+  assert(parts >= 2, "in more than one part");
+  assert(z.complete(), "the frame ended");
+}
+
 fn main() -> i32 {''')
 for name, raw, comp in GOOD:
     print(f'  assert(decodes_to("{comp.hex()}",\n    {len(raw)}, {fnv(raw)}u64), "{name}");')
@@ -185,5 +233,6 @@ for name, comp in BAD:
     print(f'  assert(ends_with("{comp.hex()}", 1), "{name} fails");')
 for name, comp in CUT:
     print(f'  assert(ends_with("{comp.hex()}", 2), "{name} is incomplete");')
-print('''  return 0;
+print('''  check_output_limit();
+  return 0;
 }''')

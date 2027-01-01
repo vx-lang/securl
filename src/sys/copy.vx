@@ -80,32 +80,42 @@ fn extend_within_long(v : &mut Vec<u8>, from : i32, n : i32) -> void {
   unsafe { v.set_len(len + n); }
 }
 
-/// Run the first `n` sequences of LZ77 in `seqs`, as zstd decodes them: each is one number, with
-/// the length of its literals in bits 0 to 17, the length of its match in bits 18 to 35, and the
-/// offset of the match in bits 36 to 63. For each, add the next bytes of `lits`, then the bytes
-/// of the match. `total` is the most bytes they may add. Gives how many bytes of `lits` they used,
-/// or -1, with `v` as it was, when a sequence does not fit: its literals are not in `lits`, its
-/// offset reaches before the start of `v`, or the sequences add more than `total`.
+/// Run the first `n` sequences of LZ77 in `seqs`, as zstd decodes them, into the history `v`
+/// at `*at`: each is one number, with the length of its literals in bits 0 to 17, the length of
+/// its match in bits 18 to 35, and the offset of the match in bits 36 to 63. For each, write the
+/// next bytes of `lits`, then the bytes of the match. `total` is the most bytes they may write.
+/// Gives how many bytes of `lits` they used, with `*at` moved past their bytes, or -1 when a
+/// sequence does not fit: its literals are not in `lits`, its offset reaches before the history,
+/// or the sequences write more than `total`. Then `*at` and the length of `v` stay as they were,
+/// but the bytes after `*at` may not.
+///
+/// The history is a ring: the output goes to `v` from 0 up, and the bytes of `v` from `*at` to
+/// its length are the end of the output before. The chunks of a copy write up to 63 bytes past
+/// its end, so a match can reach back as far as the length of `v` less 64 bytes.
 ///
 /// Room for `total` comes first, and the length of `v` is set at the end. In between, the copies
 /// need no check of the room, and call no function, so that the compiler keeps the values of the
 /// loop in registers.
-pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32, total : i32)
--> i32 {
+pub fn run_seqs(v : &mut Vec<u8>, at : &mut i32, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32,
+total : i32) -> i32 {
   let len0 = v.len();
-  if n < 0 || n > seqs.len() || total < 0
-     || (len0 as i64) + (total as i64) > 2147483647i64 - 4i64 * (CHUNK as i64) {
+  let at0 = *at;
+  if n < 0 || n > seqs.len() || total < 0 || at0 < 0 || at0 > len0
+     || (at0 as i64) + (total as i64) > 2147483647i64 - 4i64 * (CHUNK as i64) {
     return -1;
   }
-  make_room(v, total + 4 * CHUNK);
+  let need = at0 + total + 4 * CHUNK;
+  if v.capacity() < need {
+    v.reserve(need - len0);
+  }
   let base = v.as_mut_ptr();
-  // `out` and `lit` count the bytes written and the literals used; `d` and `s` point at them.
-  let mut d = add_mut(base, len0 as usize);
-  let mut s = lits.as_mut_ptr() as *const u8;
-  let mut out = len0 as u64;
-  let mut lit = 0u64;
-  let nl = lits.len() as u64;
+  // `out` counts the bytes written, and `left_lits` the literals left, which end at `lits_end`.
+  let mut out = at0 as u64;
   let limit = out + (total as u64);
+  let nl = lits.len() as u64;
+  let lits_end = add(lits.as_mut_ptr() as *const u8, nl as usize);
+  let mut left_lits = nl;
+  let end0 = len0 as u64;
   let mut q = seqs.as_mut_ptr() as *const u64;
   let mut left = n;
   while left > 0 {
@@ -113,39 +123,101 @@ pub fn run_seqs(v : &mut Vec<u8>, lits : &Vec<u8>, seqs : &Vec<u64>, n : i32, to
     let ll = e & 262143u64;
     let ml = (e >> 18u64) & 262143u64;
     let off = e >> 36u64;
-    // The offset from 1 to the bytes before the match, in one comparison.
-    if ll > nl - lit || ll + ml > limit - out || off - 1u64 >= out + ll {
+    if ll > left_lits || ll + ml > limit - out {
       return -1;
     }
-    if ll + 16u64 <= nl - lit {
+    let s = sub(lits_end, left_lits as usize);
+    if ll + 16u64 <= left_lits {
       // The chunks read at most 15 bytes past the literals, which are still in `lits`.
-      chunks(s, d, ll as usize);
+      chunks(s, add_mut(base, out as usize), ll as usize);
     } else {
-      last_chunks(s, d, ll as usize);
+      last_chunks(s, add_mut(base, out as usize), ll as usize);
     }
-    s = add(s, ll as usize);
-    d = add_mut(d, ll as usize);
-    lit = lit + ll;
+    left_lits = left_lits - ll;
     out = out + ll;
-    let m = add(base as *const u8, (out - off) as usize);
-    if off >= (CHUNK as u64) {
-      // Most matches: four chunks, whatever the length, as most are not longer, so that the
-      // processor need not guess which, and then the rest in chunks. The room of `v` takes the
-      // 63 bytes past the end, and the chunks past the match read bytes of `v` before them.
-      chunks(m, d, 64usize);
-      if ml > 64u64 {
-        chunks(add(m, 64usize), add_mut(d, 64usize), (ml - 64u64) as usize);
+    let d = add_mut(base, out as usize);
+    // The offset from 1 to the bytes before the match, in one comparison.
+    if off - 1u64 < out {
+      let m = add(base as *const u8, (out - off) as usize);
+      if off >= (CHUNK as u64) {
+        // Most matches: four chunks, whatever the length, as most are not longer, so that the
+        // processor need not guess which, and then the rest in chunks. The room of `v` takes
+        // the 63 bytes past the end, and the chunks past the match read bytes of `v` before
+        // them.
+        chunks(m, d, 64usize);
+        if ml > 64u64 {
+          chunks(add(m, 64usize), add_mut(d, 64usize), (ml - 64u64) as usize);
+        }
+      } else {
+        lz_copy(d, m, off as i32, ml as i32);
       }
     } else {
-      lz_copy(d, m, off as i32, ml as i32);
+      // A match from the ring: its first `back` bytes end at the end of `v`, and the rest are
+      // the first of `v`. The ring starts at least 64 bytes past `out`, past all that the chunks
+      // wrote, and the copies go forward, so they read each byte before they write over it.
+      if off == 0u64 || off + 4u64 * (CHUNK as u64) > end0 {
+        return -1;
+      }
+      let back = off - out;
+      let m = add(base as *const u8, (end0 - back) as usize);
+      if back >= 64u64 && back >= ml + 16u64 {
+        chunks(m, d, 64usize);
+        if ml > 64u64 {
+          chunks(add(m, 64usize), add_mut(d, 64usize), (ml - 64u64) as usize);
+        }
+      } else {
+        let mut first = ml;
+        if first > back {
+          first = back;
+        }
+        last_chunks(m, d, first as usize);
+        if ml > first {
+          lz_copy(add_mut(d, first as usize), base as *const u8, off as i32, (ml - first) as i32);
+        }
+      }
     }
-    d = add_mut(d, ml as usize);
     out = out + ml;
     q = add(q, 1usize);
     left = left - 1;
   }
-  unsafe { v.set_len(out as i32); }
-  return lit as i32;
+  if out > end0 {
+    unsafe { v.set_len(out as i32); }
+  }
+  *at = out as i32;
+  return (nl - left_lits) as i32;
+}
+
+/// Write the bytes of `src` from `start` up to `end` into `v` at `*at`, over the bytes there and
+/// then past its end, and move `*at` past them. Stops the program when the range is not inside
+/// `src`, or `*at` is not inside `v`.
+pub fn put_range(v : &mut Vec<u8>, at : &mut i32, src : &Vec<u8>, start : i32, end : i32) -> void {
+  let a = *at;
+  let len = v.len();
+  if start < 0 || end < start || end > src.len() || a < 0 || a > len {
+    panic("put_range: the range is not inside the bytes");
+  }
+  let n = end - start;
+  if a == len {
+    extend_range(v, src, start, end);
+    *at = a + n;
+    return;
+  }
+  if (a as i64) + (n as i64) > 2147483647i64 {
+    panic("put_range: the bytes would be too many");
+  }
+  let to = a + n;
+  if to > len {
+    make_room(v, to - len);
+  }
+  // `v` and `src` are not the same `Vec`, as one is borrowed `&mut` and the other `&`.
+  unsafe {
+    copy_nonoverlapping(add(src.as_mut_ptr() as *const u8, start as usize),
+      add_mut(v.as_mut_ptr(), a as usize), n as usize);
+  }
+  if to > len {
+    unsafe { v.set_len(to); }
+  }
+  *at = to;
 }
 
 /// Copy chunks of 16 bytes from `s` to `d` until `n` bytes are there: at least one chunk, which

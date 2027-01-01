@@ -35,8 +35,8 @@ const BLOCK_MAX : i32 = 131072;
 // The most output of a call of `feed`, as for inflate (#62).
 const ZSTD_OUT_CAP : i32 = 1048576;
 const WINDOW_LIMIT : i64 = 134217729i64;
-// The least that the history grows past the window before `trim_history` moves it: 6 MiB.
-const HISTORY_ROOM : i64 = 6291456i64;
+// The bytes past the end of a block that its copies may write (`run_seqs`).
+const COPY_ROOM : i32 = 64;
 // The entries of each table of `seq_entries`: 2 to the largest log, ML_MAX_LOG.
 const TABLE_SIZE : i32 = 512;
 // The entries of `HufTable.dec`: those of a code of 11 bits, the longest.
@@ -140,9 +140,12 @@ pub struct Zstd {
   block_last : bool,
   block_type : i32,
   block_size : i32,
-  // The output of the frame: how much, and the last part of it, for the matches.
+  // The output of the frame: how much, and the last part of it, for the matches. The history
+  // is a ring of about the window (`hist_room`): the last bytes are before `hist_end`, and
+  // those before them go from the length of `hist` back to `hist_end`.
   frame_out : i64,
   hist : Vec<u8>,
+  hist_end : i32,
   rep0 : i64,
   rep1 : i64,
   rep2 : i64,
@@ -235,6 +238,7 @@ pub fn idle_zstd() -> Zstd {
     block_size : 0,
     frame_out : 0i64,
     hist : Vec<u8>::with_capacity(0),
+    hist_end : 0,
     rep0 : 1i64,
     rep1 : 4i64,
     rep2 : 8i64,
@@ -1238,16 +1242,11 @@ impl Zstd {
     return Result<Vec<u8>, i32>::Err(-2);
   }
 
-  /// Add the byte `b` to the output of the frame.
-  fn emit(self : &mut Zstd, out : &mut Vec<u8>, b : u8) -> void {
-    out.push(b);
-    self.hist.push(b);
-  }
-
   /// Start a frame: no output yet, and the repeat offsets and tables of RFC 8878.
   fn start_frame(self : &mut Zstd) -> void {
     self.frame_out = 0i64;
     self.hist = Vec<u8>::with_capacity(0);
+    self.hist_end = 0;
     self.rep0 = 1i64;
     self.rep1 = 4i64;
     self.rep2 = 8i64;
@@ -1348,7 +1347,7 @@ impl Zstd {
   fn compressed_block(self : &mut Zstd, block : &mut Vec<u8>, from : i32, end : i32,
   out : &mut Vec<u8>) -> bool {
     // The output of the block goes to the history, and to `out` in one copy at its end.
-    let start = self.hist.len();
+    let start = self.hist_end;
     let size = end - from;
     // The literals section.
     if size < 1 {
@@ -1545,11 +1544,12 @@ impl Zstd {
       if !self.decode_seqs(block, p, end, nb_seq) {
         return self.bad_block();
       }
-      lit_pos = run_seqs(&mut self.hist, &lits, &self.seqs, nb_seq, self.block_max);
+      lit_pos = run_seqs(&mut self.hist, &mut self.hist_end, &lits, &self.seqs, nb_seq,
+        self.block_max);
       if lit_pos < 0 {
         return self.bad_block();
       }
-      block_out = self.hist.len() - start;
+      block_out = self.hist_end - start;
       self.frame_out = self.frame_out + (block_out as i64);
     } else {
       if p != end {
@@ -1562,9 +1562,9 @@ impl Zstd {
     if block_out > self.block_max {
       return self.bad_block();
     }
-    append_range(&mut self.hist, &lits, lit_pos, lits.len());
+    put_range(&mut self.hist, &mut self.hist_end, &lits, lit_pos, lits.len());
     self.frame_out = self.frame_out + (rest as i64);
-    append_range(out, &self.hist, start, self.hist.len());
+    append_range(out, &self.hist, start, self.hist_end);
     return true;
   }
 
@@ -1725,21 +1725,32 @@ impl Zstd {
     return false;
   }
 
-  /// Keep only the part of the output that a match can still reach. A trim moves the last window
-  /// to the front, so the history first grows by at least HISTORY_ROOM: with a window of 2 MiB,
-  /// as zstd's usual levels make, a trim then moves one byte for three of output, not one for
-  /// one. A bigger window grows by itself, so that its most memory stays twice the window.
-  fn trim_history(self : &mut Zstd) -> void {
-    let mut keep = self.window;
-    if keep < (BLOCK_MAX as i64) {
-      keep = BLOCK_MAX as i64;
+  /// Make room in the history for the next block. The history is a ring of the window and a
+  /// block, with COPY_ROOM twice: once for the bytes that the copies of the block write past it
+  /// (`run_seqs`), and once so that those bytes never fall in the window. When the next block
+  /// would not fit, its output starts again at 0, and the bytes from `hist_end` to the length of
+  /// `hist` keep the rest of the window for the matches. Until the ring is full, it grows as a
+  /// `Vec` does, so that a short output keeps a small history.
+  fn hist_room(self : &mut Zstd) -> void {
+    let block = (self.block_max as i64) + (COPY_ROOM as i64);
+    let ring = self.window + block + (COPY_ROOM as i64);
+    if (self.hist_end as i64) + block > ring {
+      self.hist.truncate(self.hist_end);
+      self.hist_end = 0;
     }
-    let mut room = keep;
-    if room < HISTORY_ROOM {
-      room = HISTORY_ROOM;
-    }
-    if (self.hist.len() as i64) > keep + room + (BLOCK_MAX as i64) {
-      keep_last(&mut self.hist, keep as i32);
+    let need = (self.hist_end as i64) + block;
+    let cap = self.hist.capacity() as i64;
+    if need > cap {
+      let mut grow = 2i64 * cap;
+      if grow < need {
+        grow = need;
+      }
+      if grow > ring {
+        grow = ring;
+      }
+      let mut bigger = Vec<u8>::with_capacity(grow as i32);
+      append_range(&mut bigger, &self.hist, 0, self.hist.len());
+      self.hist = bigger;
     }
   }
 
@@ -1843,18 +1854,20 @@ impl Zstd {
           return Result<Vec<u8>, i32>::Ok(out);
         }
         let before = out.len();
+        self.hist_room();
         if self.block_type == BLOCK_RAW {
           append_range(&mut out, &self.input, self.pos, self.pos + need);
-          append_range(&mut self.hist, &self.input, self.pos, self.pos + need);
+          put_range(&mut self.hist, &mut self.hist_end, &self.input, self.pos, self.pos + need);
           self.frame_out = self.frame_out + (need as i64);
         }
         if self.block_type == BLOCK_RLE {
           let b = self.input.get(self.pos);
           let mut i = 0;
           while i < self.block_size {
-            self.emit(&mut out, b);
+            out.push(b);
             i = i + 1;
           }
+          put_range(&mut self.hist, &mut self.hist_end, &out, before, out.len());
           self.frame_out = self.frame_out + (self.block_size as i64);
         }
         if self.block_type == BLOCK_COMPRESSED {
@@ -1875,7 +1888,6 @@ impl Zstd {
         if self.has_checksum {
           self.hash.update(&out, before, out.len());
         }
-        self.trim_history();
         if !self.block_last {
           self.state = Z_BLOCK_HEADER;
           continue;
