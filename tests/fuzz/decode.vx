@@ -1,12 +1,15 @@
-// libFuzzer target: the decoders of --compressed: gzip, deflate, brotli and zstd, securl::decoder. The first byte picks the coding, and the rest goes in two pieces. tools/build-fuzzers.sh builds it, and `make fuzz` runs it.
+// libFuzzer target: the decoders of --compressed: gzip, deflate, brotli and zstd, securl::decoder. The first byte picks the coding, and for zstd a helper task when it has the bit 0x04, and the rest goes in two pieces. tools/build-fuzzers.sh builds it, and `make fuzz` runs it.
 // A panic, which stops the program, is a crash for libFuzzer.
 import core::option;
 import core::result;
+import std::sync::channel;
+import std::sync::mutex;
 import std::vec;
 import sys::text;
 import securl::bytes;
 import securl::decoder;
 import securl::failure;
+import securl::zstd;
 
 /// The input of libFuzzer as bytes.
 fn input_of(data : *const u8, len : i64) -> Vec<u8> {
@@ -39,6 +42,10 @@ extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
   let half = (input.len() + 1) / 2;
   let first = range_of(&input, 1, half);
   let second = rest_from(&input, half);
+  if pick == 3u8 && (input.get(0) & 4u8) != 0u8 {
+    helped(&mut d, &first, &second);
+    return 0;
+  }
   match d.feed(&first) {
     Result<Vec<u8>, Failure>::Ok(_a) => {
       match d.feed(&second) {
@@ -51,4 +58,37 @@ extern fn vx_fuzz_one(data : *const u8, len : i64) -> i32 {
     Result<Vec<u8>, Failure>::Err(_e) => {}
   }
   return 0;
+}
+
+/// The two pieces through `d` with a helper task, as a long download of zstd takes them:
+/// `settle` after the first, and `detach_helper` at the end.
+fn helped(d : &mut Decoder, first : &Vec<u8>, second : &Vec<u8>) -> void {
+  let (to, jobs) = channel<ZJob>(2i64);
+  let (done, back) = channel<ZJob>(2i64);
+  let given = Mutex<Option<Receiver<ZJob>>>::new(Option<Receiver<ZJob>>::Some(jobs));
+  tasks {
+    spawn {
+      zstd_helper(&given, done)
+    };
+    d.attach_helper(to, back);
+    if feed_all(d, first) && d.settle(false).is_ok() && feed_all(d, second) {
+      let _f = d.finish();
+    }
+    let _s = d.detach_helper();
+  };
+}
+
+/// `piece` through `d`, and a piece of no bytes while `has_more` says that more output waits.
+fn feed_all(d : &mut Decoder, piece : &Vec<u8>) -> bool {
+  let none = Vec<u8>::with_capacity(0);
+  let mut got = d.feed(piece);
+  loop {
+    if !got.is_ok() {
+      return false;
+    }
+    if !d.has_more() {
+      return true;
+    }
+    got = d.feed(&none);
+  }
 }

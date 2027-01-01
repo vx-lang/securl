@@ -43,6 +43,7 @@ import securl::socks;
 import securl::terminal;
 import securl::tlsinfo;
 import securl::url;
+import securl::zstd;
 
 /// What `-w` can print about a transfer.
 pub struct TransferInfo {
@@ -1561,7 +1562,14 @@ info : &mut TransferInfo) -> Result<i32, Failure> {
   dump_taken(c, console, false);
   trace_write(console, 1, part.len());
   let before = out.raw_in;
-  match out.write(console, part) {
+  let mut written = out.write(console, part);
+  if written.is_ok() && out.helped() {
+    // The last block that the helper has waits for the next part of the body only while that
+    // part is there: else its output goes out now.
+    let ready = c.has_input() || c.socket_readable();
+    written = out.settle(console, !ready);
+  }
+  match written {
     Result<i32, Failure>::Ok(_n) => {
       info.size_download = info.size_download + (part.len() as i64);
       console.progress_download(info.expected_size, info.size_download);
@@ -6501,6 +6509,44 @@ tr_encoding : bool, total : &mut i64, before : i64, informational : bool, http09
 /// `trailers`. `note` says that `-v` may note its first bytes: curl notes no body that it
 /// does not keep.
 fn body_of(link : &mut Link, use_h2 : bool, head : &ResponseHead,
+raw : bool, out : &mut Output, console : &mut Console, info : &mut TransferInfo,
+trailers : &mut Vec<u8>, note : bool) -> Result<i32, Failure> {
+  if out.takes_helper() && head.content_length >= HELPER_BODY {
+    return body_helped(link, use_h2, head, raw, out, console, info, trailers, note);
+  }
+  return body_alone(link, use_h2, head, raw, out, console, info, trailers, note);
+}
+
+// A body of zstd of at least this size decodes with a helper task (`body_helped`).
+const HELPER_BODY : i64 = 1048576i64;
+
+/// `body_alone` with a helper task, which makes the output of each block of zstd while this task
+/// decodes the next one.
+fn body_helped(link : &mut Link, use_h2 : bool, head : &ResponseHead,
+raw : bool, out : &mut Output, console : &mut Console, info : &mut TransferInfo,
+trailers : &mut Vec<u8>, note : bool) -> Result<i32, Failure> {
+  let (to, jobs) = channel<ZJob>(2i64);
+  let (done, back) = channel<ZJob>(2i64);
+  // In a `Mutex`, as a task may not borrow a receiver.
+  let given = Mutex<Option<Receiver<ZJob>>>::new(Option<Receiver<ZJob>>::Some(jobs));
+  let mut result = Result<i32, Failure>::Ok(0);
+  tasks {
+    spawn {
+      zstd_helper(&given, done)
+    };
+    out.attach_helper(to, back);
+    result = body_alone(link, use_h2, head, raw, out, console, info, trailers, note);
+    // The output that the helper still has goes out, also after a failure, which stays.
+    let last = out.detach_helper(console);
+    if result.is_ok() {
+      result = last;
+    }
+  };
+  return result;
+}
+
+/// `body_of` with no helper.
+fn body_alone(link : &mut Link, use_h2 : bool, head : &ResponseHead,
 raw : bool, out : &mut Output, console : &mut Console, info : &mut TransferInfo,
 trailers : &mut Vec<u8>, note : bool) -> Result<i32, Failure> {
   let c = &mut link.conn;

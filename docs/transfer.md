@@ -74,6 +74,11 @@ HTTP/1.1, and from DATA frames for HTTP/2 and HTTP/3. Each piece goes to the `Ou
 (`src/securl/output.vx`), which runs it through the decoders of `--compressed`, gzip, brotli
 or zstd, and writes it to standard output or to the file of `-o`.
 
+A zstd body of 1 MiB or more decodes in two tasks (`body_helped`). This task decodes the
+literals and sequences of each block, and a helper task copies them to the output while this
+one decodes the next block. After each piece of the body, the output waits for the helper
+only when no more of the body is there yet, so no output is held back.
+
 The tool opens that file through `src/disk`, the one package that may open files. With
 `--no-clobber` it makes the file only when none is there. When the transfer is done, the
 connection goes back to the pool.

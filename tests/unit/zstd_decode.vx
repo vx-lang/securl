@@ -1,7 +1,10 @@
 // Checks securl::zstd against frames that libzstd made, fed whole, a byte at a time, and in
-// pieces of 7 bytes. Made by tools/gen-zstd-test.py.
+// pieces of 7 bytes, with and without a helper task. Made by tools/gen-zstd-test.py.
 import core::num;
+import core::option;
 import core::result;
+import std::sync::channel;
+import std::sync::mutex;
 import std::vec;
 import sys::text;
 import securl::bytes;
@@ -41,34 +44,75 @@ struct Decoded {
   out : Vec<u8>,
 }
 
-fn decode(data : &Vec<u8>, piece : i32) -> Decoded {
+/// Decode `data` in pieces of `piece` bytes, with a helper task (`zstd_helper`) when `helped`.
+fn decode(data : &Vec<u8>, piece : i32, helped : bool) -> Decoded {
   let mut z = new_zstd();
+  let mut d = Decoded {
+    status : 0,
+    out : Vec<u8>::new()
+  };
+  if helped {
+    let (to, jobs) = channel<ZJob>(2i64);
+    let (done, back) = channel<ZJob>(2i64);
+    let given = Mutex<Option<Receiver<ZJob>>>::new(Option<Receiver<ZJob>>::Some(jobs));
+    tasks {
+      spawn {
+        zstd_helper(&given, done)
+      };
+      z.attach(to, back);
+      d = feed_all(&mut z, data, piece);
+      // The output that the helper still has.
+      match z.detach() {
+        Result<Vec<u8>, i32>::Ok(bytes) => {
+          append(&mut d.out, &bytes);
+        },
+        Result<Vec<u8>, i32>::Err(_e) => {
+          d.status = 1;
+        }
+      }
+    };
+  } else {
+    d = feed_all(&mut z, data, piece);
+  }
+  if d.status == 0 && !z.complete() {
+    d.status = 2;
+  }
+  return d;
+}
+
+/// Feed `data` to `z` in pieces of `piece` bytes, and a piece of no bytes while `has_more` says
+/// that more output waits. With a helper, the output of the last block may wait with it.
+fn feed_all(z : &mut Zstd, data : &Vec<u8>, piece : i32) -> Decoded {
   let mut out = Vec<u8>::new();
+  let none = Vec<u8>::with_capacity(0);
   let mut at = 0;
   while at < data.len() {
     let mut end = at + piece;
     if end > data.len() {
       end = data.len();
     }
-    match z.feed(&range_of(data, at, end)) {
-      Result<Vec<u8>, i32>::Ok(bytes) => {
-        append(&mut out, &bytes);
-      },
-      Result<Vec<u8>, i32>::Err(_e) => {
-        return Decoded {
-          status : 1,
-          out : out
-        };
+    let mut got = z.feed(&range_of(data, at, end));
+    loop {
+      match got {
+        Result<Vec<u8>, i32>::Ok(bytes) => {
+          append(&mut out, &bytes);
+        },
+        Result<Vec<u8>, i32>::Err(_e) => {
+          return Decoded {
+            status : 1,
+            out : out
+          };
+        }
       }
+      if !z.has_more() {
+        break;
+      }
+      got = z.feed(&none);
     }
     at = end;
   }
-  let mut status = 0;
-  if !z.complete() {
-    status = 2;
-  }
   return Decoded {
-    status : status,
+    status : 0,
     out : out
   };
 }
@@ -77,8 +121,8 @@ fn decodes_to(frame : *const i8, length : i32, hash : u64) -> bool {
   let data = unhex(frame);
   let sizes = [1000000, 1, 7];
   let mut k = 0;
-  while k < 3 {
-    let d = decode(&data, sizes[k]);
+  while k < 6 {
+    let d = decode(&data, sizes[k % 3], k >= 3);
     if d.status != 0 || d.out.len() != length || fnv(&d.out) != hash {
       return false;
     }
@@ -91,8 +135,8 @@ fn ends_with(frame : *const i8, status : i32) -> bool {
   let data = unhex(frame);
   let sizes = [1000000, 1, 7];
   let mut k = 0;
-  while k < 3 {
-    if decode(&data, sizes[k]).status != status {
+  while k < 6 {
+    if decode(&data, sizes[k % 3], k >= 3).status != status {
       return false;
     }
     k = k + 1;

@@ -49,7 +49,8 @@ Vx's compiler and standard library. Most of them are fixed.
   are raw pointers, so `tools/check-no-pointers.sh` keeps pointers in `src/sys` and `src/os`.
 - **Integer overflow wraps.** It cannot write outside a buffer, but it can give a wrong length,
   so securl checks the sizes that a server sends.
-- **A few cases are slower.** zstd decoding takes 1.3 times curl's time, and an HTTP/3 upload
-  about 1.1 times ([Testing and benchmarks](testing.md)).
+- **A few cases are slower.** zstd decoding takes 1.3 times curl's CPU time, though a large
+  body ends sooner as it decodes in two tasks, and an HTTP/3 upload takes about 1.1 times
+  curl's time ([Testing and benchmarks](testing.md)).
 - **Linux and macOS only.** securl is tested on Linux on x86-64, ARM64 and RISC-V, and on
   macOS on Apple Silicon. Intel Macs and Windows have no Vx.

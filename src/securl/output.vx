@@ -17,9 +17,11 @@ import securl::decoder;
 import securl::progress;
 import securl::screen;
 import securl::tlsinfo;
+import securl::zstd;
 import sys::console;
 import sys::tls;
 import std::sync::arc;
+import std::sync::channel;
 import std::sync::mutex;
 import std::time;
 
@@ -951,6 +953,8 @@ pub struct Output {
   // Content-Encoding named an encoding that securl does not know. The first byte of the body
   // fails, as in libcurl.
   unknown_encoding : bool,
+  // A helper task shares the work of the decoder (`attach_helper`).
+  helped : bool,
   // A body is being written: its bytes count in `raw_in` as they come and in `delivered` after
   // any decoding.
   in_body : bool,
@@ -987,6 +991,7 @@ pub fn stdout_output() -> Output {
     written : 0i64,
     decoders : Vec<Decoder>::with_capacity(0),
     unknown_encoding : false,
+    helped : false,
     in_body : false,
     raw_in : 0i64,
     delivered : 0i64,
@@ -1024,6 +1029,7 @@ pub fn file_output(file : File) -> Output {
     written : 0i64,
     decoders : Vec<Decoder>::with_capacity(0),
     unknown_encoding : false,
+    helped : false,
     in_body : false,
     raw_in : 0i64,
     delivered : 0i64,
@@ -1047,6 +1053,7 @@ pub fn null_output() -> Output {
     written : 0i64,
     decoders : Vec<Decoder>::with_capacity(0),
     unknown_encoding : false,
+    helped : false,
     in_body : false,
     raw_in : 0i64,
     delivered : 0i64,
@@ -1140,6 +1147,72 @@ impl Output {
     }
     self.decoders = Vec<Decoder>::with_capacity(0);
     self.unknown_encoding = false;
+    return result;
+  }
+
+  /// Whether the body goes through one decoder, which can share its work with a helper task
+  /// (`attach_helper`), as zstd can.
+  pub fn takes_helper(self : &Output) -> bool {
+    return self.decoders.len() == 1 && self.decoders.get_ref(0).takes_helper();
+  }
+
+  /// Share the work of the decoder with the helper at the other ends of `to` and `back`
+  /// (`zstd_helper`), until `detach_helper`.
+  pub fn attach_helper(self : &mut Output, to : Sender<ZJob>, back : Receiver<ZJob>) -> void {
+    match self.decoders.pop() {
+      Option<Decoder>::Some(d0) => {
+        let mut d = d0;
+        d.attach_helper(to, back);
+        self.decoders.push(d);
+        self.helped = true;
+      },
+      Option<Decoder>::None() => {}
+    }
+  }
+
+  /// Whether a helper shares the work of the decoder.
+  pub fn helped(self : &Output) -> bool {
+    return self.helped;
+  }
+
+  /// Write the output that the helper has, if it is done, or with `wait`, once it is. A write of
+  /// the body may leave its last block with the helper, which makes the output while the next
+  /// part of the body comes: it waits for it when no next part is there.
+  pub fn settle(self : &mut Output, console : &mut Console, wait : bool) -> Result<i32, Failure> {
+    return self.helper_output(console, wait, false);
+  }
+
+  /// Stop the helper, and write the output that it had.
+  pub fn detach_helper(self : &mut Output, console : &mut Console) -> Result<i32, Failure> {
+    let result = self.helper_output(console, true, true);
+    self.helped = false;
+    return result;
+  }
+
+  fn helper_output(self : &mut Output, console : &mut Console, wait : bool, stop : bool)
+  -> Result<i32, Failure> {
+    if !self.helped || self.decoders.len() != 1 {
+      return Result<i32, Failure>::Ok(0);
+    }
+    // The decoder out of `self` while its output goes out, as `put` needs `self`.
+    let mut d = self.decoders.pop().unwrap();
+    let mut got = Result<Vec<u8>, Failure>::Ok(Vec<u8>::with_capacity(0));
+    if stop {
+      got = d.detach_helper();
+    } else {
+      got = d.settle(wait);
+    }
+    let mut result = Result<i32, Failure>::Ok(0);
+    match got {
+      Result<Vec<u8>, Failure>::Ok(out) => {
+        result = self.put(console, &out);
+        d.give_back(out);
+      },
+      Result<Vec<u8>, Failure>::Err(f) => {
+        result = Result<i32, Failure>::Err(f);
+      }
+    }
+    self.decoders.push(d);
     return result;
   }
 

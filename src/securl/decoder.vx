@@ -2,6 +2,7 @@
 // deflate (`inflate.vx`), br (`brotli.vx`) and zstd (`zstd.vx`). It gives the failures with
 // libcurl's codes and texts.
 import core::result;
+import std::sync::channel;
 import std::vec;
 import sys::text;
 import securl::brotli;
@@ -71,6 +72,20 @@ pub fn new_decoder(coding : i32) -> Decoder {
   };
 }
 
+/// An output of the zstd decoder, or its failure: libcurl gives no text of its own for a zstd
+/// error, so curl shows the one of the code.
+fn zstd_result(r : Result<Vec<u8>, i32>) -> Result<Vec<u8>, Failure> {
+  match r {
+    Result<Vec<u8>, i32>::Ok(out) => {
+      return Result<Vec<u8>, Failure>::Ok(out);
+    },
+    Result<Vec<u8>, i32>::Err(_e) => {
+      return Result<Vec<u8>, Failure>::Err(quiet_failure(BAD_CONTENT_ENCODING,
+        "Unrecognized or bad HTTP Content or Transfer-Encoding"));
+    }
+  }
+}
+
 /// A failure that libcurl gives with no message of its own: curl prints the text of the code,
 /// unless a later message of libcurl comes first.
 fn quiet_failure(code : i32, text : *const i8) -> Failure {
@@ -107,16 +122,7 @@ impl Decoder {
 
   pub fn feed(self : &mut Decoder, piece : &Vec<u8>) -> Result<Vec<u8>, Failure> {
     if self.coding == CODING_ZSTD {
-      match self.zstd.feed(piece) {
-        Result<Vec<u8>, i32>::Ok(out) => {
-          return Result<Vec<u8>, Failure>::Ok(out);
-        },
-        Result<Vec<u8>, i32>::Err(_e) => {
-          // libcurl gives no text of its own for a zstd error, so curl shows the one of the code.
-          return Result<Vec<u8>, Failure>::Err(quiet_failure(BAD_CONTENT_ENCODING,
-            "Unrecognized or bad HTTP Content or Transfer-Encoding"));
-        }
-      }
+      return zstd_result(self.zstd.feed(piece));
     }
     if self.coding == CODING_BR {
       match self.brotli.feed(piece) {
@@ -149,6 +155,28 @@ impl Decoder {
         return Result<Vec<u8>, Failure>::Err(fail_with(BAD_CONTENT_ENCODING, m));
       }
     }
+  }
+
+  /// Whether the decoder can share its work with a helper task (`attach_helper`): zstd can.
+  pub fn takes_helper(self : &Decoder) -> bool {
+    return self.coding == CODING_ZSTD;
+  }
+
+  /// Share the work with the helper at the other ends of `to` and `back` (`zstd_helper`), until
+  /// `detach_helper`. A `feed` may then give output that an earlier one took, and `settle`
+  /// gives the output that the helper still has.
+  pub fn attach_helper(self : &mut Decoder, to : Sender<ZJob>, back : Receiver<ZJob>) -> void {
+    self.zstd.attach(to, back);
+  }
+
+  /// With a helper, the output that it has: if it is done, or with `wait`, once it is.
+  pub fn settle(self : &mut Decoder, wait : bool) -> Result<Vec<u8>, Failure> {
+    return zstd_result(self.zstd.settle(wait));
+  }
+
+  /// Stop the helper, once it gave back its output, which this gives.
+  pub fn detach_helper(self : &mut Decoder) -> Result<Vec<u8>, Failure> {
+    return zstd_result(self.zstd.detach());
   }
 
   /// Whether the last `feed` stopped with more output to give, which a `feed` of no bytes

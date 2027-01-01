@@ -87,12 +87,13 @@ runs against curl 8.23 (`-O3`) on the same machine and local nginx:
 | 100 MB over HTTP/2 | 62 ms | 59 ms |
 | 100 MB over HTTP/3 | 195 ms | 196 ms |
 | 100 MB of text with gzip | 211 ms | 258 ms |
-| 100 MB of text with zstd | 121 ms | 94 ms |
+| 100 MB of text with zstd | 78 ms | 96 ms |
 | 100 MB upload over HTTP/3 | 297 ms | 306 ms |
 | 1000 requests over HTTP/3, sequential | 62 ms | 77 ms |
 | 1000 requests over HTTP/2, 50 at a time | 12 ms | 19 ms |
 
-securl's zstd decoder takes 1.3 times the time of curl's libzstd. HTTP/3 uploads take curl's
+securl decodes a large zstd body in two tasks, so it ends sooner than curl, with 1.3 times its
+CPU time. HTTP/3 uploads take curl's
 time with a patch to OpenSSL's QUIC, which securl carries until OpenSSL has it
 ([openssl/openssl#33398](https://github.com/openssl/openssl/issues/33398)). See
 [Testing and benchmarks](docs/testing.md#benchmarks) for the full table and methodology.

@@ -7,10 +7,16 @@
 //
 // As in libzstd, a frame may not need a window of more than 128 MiB, a frame that names a
 // dictionary fails, and frames may follow each other, with skippable frames between them.
+//
+// Each block is decoded in two steps: its literals and sequences (`Zstd`), and then its output
+// from them (`ZSink`). With a helper task (`zstd_helper`), the second step of a block runs there
+// while this one decodes the next block, as a long download from `fetch` does.
 import core::mem;
 import core::num;
 import core::option;
 import core::result;
+import std::sync::channel;
+import std::sync::mutex;
 import std::vec;
 import sys::copy;
 import sys::text;
@@ -123,6 +129,47 @@ struct Xxh64 {
   total : u64,
 }
 
+/// The second step of the blocks of a frame: from the literals and the sequences of each block,
+/// its output, which goes to the history for the matches of the next blocks, is counted and is
+/// hashed.
+pub struct ZSink {
+  // The last part of the output, for the matches. The history is a ring of about the window
+  // (`room`): the last bytes are before `hist_end`, and those before them go from the length of
+  // `hist` back to `hist_end`.
+  hist : Vec<u8>,
+  hist_end : i32,
+  // The frame, as its header gives it.
+  window : i64,
+  block_max : i32,
+  content_size : i64,
+  has_checksum : bool,
+  // The output of the frame so far, and its hash.
+  frame_out : i64,
+  hash : Xxh64,
+}
+
+/// A block for the sink, which goes to the helper and back: its literals and sequences, and the
+/// buffer of its output. The sink goes with it, so only one task has it at a time.
+pub struct ZJob {
+  sink : ZSink,
+  lits : Vec<u8>,
+  seqs : Vec<u64>,
+  nb_seq : i32,
+  // The last block of the frame.
+  last : bool,
+  out : Vec<u8>,
+  // False when the block was bad.
+  ok : bool,
+  // A job that stops the helper.
+  stop : bool,
+}
+
+/// The ends of the channels to the helper: a job goes on `to` and comes back on `back`.
+struct ZPipe {
+  to : Sender<ZJob>,
+  back : Receiver<ZJob>,
+}
+
 /// A decoder of `zstd`.
 pub struct Zstd {
   // The input that the decoder has not used yet, from byte `pos`.
@@ -140,12 +187,15 @@ pub struct Zstd {
   block_last : bool,
   block_type : i32,
   block_size : i32,
-  // The output of the frame: how much, and the last part of it, for the matches. The history
-  // is a ring of about the window (`hist_room`): the last bytes are before `hist_end`, and
-  // those before them go from the length of `hist` back to `hist_end`.
-  frame_out : i64,
-  hist : Vec<u8>,
-  hist_end : i32,
+  // The sink of the frame, in a job. While the helper has it (`in_flight`), this is a job with
+  // nothing in it.
+  job : ZJob,
+  // The literals of the block that this task decodes, and its number of sequences.
+  lits : Vec<u8>,
+  block_seqs : i32,
+  // The helper, from `attach` to `detach`, and whether it has the job.
+  pipe : Option<ZPipe>,
+  in_flight : bool,
   rep0 : i64,
   rep1 : i64,
   rep2 : i64,
@@ -162,7 +212,6 @@ pub struct Zstd {
   seqs : Vec<u64>,
   // The entries of the three tables of the sequences in one vector, for `decode_seqs`.
   seq_tab : Vec<u64>,
-  hash : Xxh64,
   // Some input came, so the end of the body must also be the end of a frame.
   started : bool,
   // The last `feed` stopped at ZSTD_OUT_CAP bytes of output, with more to give.
@@ -221,6 +270,30 @@ fn new_xxh() -> Xxh64 {
   };
 }
 
+/// A job with an empty sink, which allocates nothing: the one that stays while the helper has
+/// the job, and the one that stops the helper.
+fn empty_job() -> ZJob {
+  return ZJob {
+    sink : ZSink {
+      hist : Vec<u8>::with_capacity(0),
+      hist_end : 0,
+      window : 0i64,
+      block_max : 0,
+      content_size : -1i64,
+      has_checksum : false,
+      frame_out : 0i64,
+      hash : new_xxh()
+    },
+    lits : Vec<u8>::with_capacity(0),
+    seqs : Vec<u64>::with_capacity(0),
+    nb_seq : 0,
+    last : false,
+    out : Vec<u8>::with_capacity(0),
+    ok : true,
+    stop : false
+  };
+}
+
 /// A decoder that holds nothing, for a coding that is not zstd. `new_zstd` makes one that
 /// decodes.
 pub fn idle_zstd() -> Zstd {
@@ -236,9 +309,11 @@ pub fn idle_zstd() -> Zstd {
     block_last : false,
     block_type : 0,
     block_size : 0,
-    frame_out : 0i64,
-    hist : Vec<u8>::with_capacity(0),
-    hist_end : 0,
+    job : empty_job(),
+    lits : Vec<u8>::with_capacity(0),
+    block_seqs : 0,
+    pipe : Option<ZPipe>::None(),
+    in_flight : false,
     rep0 : 1i64,
     rep1 : 4i64,
     rep2 : 8i64,
@@ -251,7 +326,6 @@ pub fn idle_zstd() -> Zstd {
     ml_default : empty_fse(),
     seqs : Vec<u64>::with_capacity(0),
     seq_tab : Vec<u64>::with_capacity(0),
-    hash : new_xxh(),
     started : false,
     capped : false,
     error : Vec<u8>::with_capacity(0),
@@ -1236,6 +1310,105 @@ fn le64(src : &Vec<u8>, at : i32) -> u64 {
   return le64_at(src, at);
 }
 
+impl ZSink {
+  /// Make room in the history for the next block. The history is a ring of the window and a
+  /// block, with COPY_ROOM twice: once for the bytes that the copies of the block write past it
+  /// (`run_seqs`), and once so that those bytes never fall in the window. When the next block
+  /// would not fit, its output starts again at 0, and the bytes from `hist_end` to the length of
+  /// `hist` keep the rest of the window for the matches. Until the ring is full, it grows as a
+  /// `Vec` does, so that a short output keeps a small history.
+  fn room(self : &mut ZSink) -> void {
+    let block = (self.block_max as i64) + (COPY_ROOM as i64);
+    let ring = self.window + block + (COPY_ROOM as i64);
+    if (self.hist_end as i64) + block > ring {
+      self.hist.truncate(self.hist_end);
+      self.hist_end = 0;
+    }
+    let need = (self.hist_end as i64) + block;
+    let cap = self.hist.capacity() as i64;
+    if need > cap {
+      let mut grow = 2i64 * cap;
+      if grow < need {
+        grow = need;
+      }
+      if grow > ring {
+        grow = ring;
+      }
+      let mut bigger = Vec<u8>::with_capacity(grow as i32);
+      append_range(&mut bigger, &self.hist, 0, self.hist.len());
+      self.hist = bigger;
+    }
+  }
+}
+
+/// The output of a block, from its literals `lits` and its `nb_seq` sequences `seqs`: to the
+/// history, and from there to the end of `out`. A raw block is its own literals, with no
+/// sequences. False when the block is bad: a sequence needs literals or a match that are not
+/// there, the block makes more than a block, or the frame more than its header says.
+fn sink_block(s : &mut ZSink, lits : &Vec<u8>, seqs : &Vec<u64>, nb_seq : i32, last : bool,
+out : &mut Vec<u8>) -> bool {
+  s.room();
+  let start = s.hist_end;
+  let mut lit_pos = 0;
+  if nb_seq > 0 {
+    lit_pos = run_seqs(&mut s.hist, &mut s.hist_end, lits, seqs, nb_seq, s.block_max);
+    if lit_pos < 0 {
+      return false;
+    }
+  }
+  // With the literals after the last sequence.
+  let block_out = s.hist_end - start + (lits.len() - lit_pos);
+  if block_out > s.block_max {
+    return false;
+  }
+  put_range(&mut s.hist, &mut s.hist_end, lits, lit_pos, lits.len());
+  s.frame_out = s.frame_out + (block_out as i64);
+  if s.content_size >= 0i64 && (s.frame_out > s.content_size
+     || (last && s.frame_out != s.content_size)) {
+    return false;
+  }
+  let before = out.len();
+  append_range(out, &s.hist, start, s.hist_end);
+  if s.has_checksum {
+    s.hash.update(out, before, out.len());
+  }
+  return true;
+}
+
+/// The helper of a decoder (`Zstd::attach`): the sink of each job that comes on the receiver in
+/// `given` makes the output of its block, and the job goes back on `done`, until a job that
+/// stops it. The receiver comes in a `Mutex`, as a task may not borrow it.
+pub fn zstd_helper(given : &Mutex<Option<Receiver<ZJob>>>, done : Sender<ZJob>) -> void {
+  let mut taken = take_jobs(given);
+  match taken.take() {
+    Option<Receiver<ZJob>>::Some(jobs) => {
+      loop {
+        match jobs.recv() {
+          Result<ZJob, RecvError>::Ok(got) => {
+            let mut j = got;
+            if j.stop {
+              return;
+            }
+            j.ok = sink_block(&mut j.sink, &j.lits, &j.seqs, j.nb_seq, j.last, &mut j.out);
+            if !done.send(j).is_ok() {
+              return;
+            }
+          },
+          Result<ZJob, RecvError>::Err(_e) => {
+            return;
+          }
+        }
+      }
+    },
+    Option<Receiver<ZJob>>::None() => {}
+  }
+}
+
+fn take_jobs(given : &Mutex<Option<Receiver<ZJob>>>) -> Option<Receiver<ZJob>> {
+  let mut g = given.lock();
+  return g.get().take();
+}
+
 impl Zstd {
   fn fail(self : &mut Zstd, message : *const i8) -> Result<Vec<u8>, i32> {
     self.error = lit(message);
@@ -1244,9 +1417,16 @@ impl Zstd {
 
   /// Start a frame: no output yet, and the repeat offsets and tables of RFC 8878.
   fn start_frame(self : &mut Zstd) -> void {
-    self.frame_out = 0i64;
-    self.hist = Vec<u8>::with_capacity(0);
-    self.hist_end = 0;
+    self.job.sink = ZSink {
+      hist : Vec<u8>::with_capacity(0),
+      hist_end : 0,
+      window : self.window,
+      block_max : self.block_max,
+      content_size : self.content_size,
+      has_checksum : self.has_checksum,
+      frame_out : 0i64,
+      hash : new_xxh()
+    };
     self.rep0 = 1i64;
     self.rep1 = 4i64;
     self.rep2 = 8i64;
@@ -1254,7 +1434,6 @@ impl Zstd {
     self.ll.ready = false;
     self.of.ready = false;
     self.ml.ready = false;
-    self.hash = new_xxh();
   }
 
   /// Read the frame header at `pos`. Gives its size, 0 when more input is needed, or -1 when it
@@ -1342,12 +1521,10 @@ impl Zstd {
     return size;
   }
 
-  /// Decode the compressed block `block[from..end)` into `out`. False when it is bad, with the
-  /// reason in `error`. The block is read where it is, in the input.
-  fn compressed_block(self : &mut Zstd, block : &mut Vec<u8>, from : i32, end : i32,
-  out : &mut Vec<u8>) -> bool {
-    // The output of the block goes to the history, and to `out` in one copy at its end.
-    let start = self.hist_end;
+  /// Decode the literals and the sequences of the compressed block `block[from..end)`, into
+  /// `lits`, and `seqs` and `block_seqs`. False when it is bad, with the reason in `error`. The
+  /// block is read where it is, in the input.
+  fn compressed_block(self : &mut Zstd, block : &mut Vec<u8>, from : i32, end : i32) -> bool {
     let size = end - from;
     // The literals section.
     if size < 1 {
@@ -1356,7 +1533,8 @@ impl Zstd {
     let b0 = block.get(from) as i32;
     let lit_type = b0 & 3;
     let size_format = (b0 >> 2) & 3;
-    let mut lits = Vec<u8>::with_capacity(0);
+    let mut lits = replace(&mut self.lits, Vec<u8>::with_capacity(0));
+    lits.clear();
     let mut p = 0;
     if lit_type == 0 || lit_type == 1 {
       let mut regen = 0;
@@ -1510,8 +1688,6 @@ impl Zstd {
         p = p + 3;
       }
     }
-    let mut lit_pos = 0;
-    let mut block_out = 0;
     if nb_seq > 0 {
       if p >= end {
         return self.bad_block();
@@ -1540,31 +1716,17 @@ impl Zstd {
       }
       p = p + ml_size;
       // The sequences make their output in two steps: `decode_seqs` reads and checks them, and
-      // `run_seqs` copies their literals and matches.
+      // the sink copies their literals and matches (`sink_block`).
       if !self.decode_seqs(block, p, end, nb_seq) {
         return self.bad_block();
       }
-      lit_pos = run_seqs(&mut self.hist, &mut self.hist_end, &lits, &self.seqs, nb_seq,
-        self.block_max);
-      if lit_pos < 0 {
-        return self.bad_block();
-      }
-      block_out = self.hist_end - start;
-      self.frame_out = self.frame_out + (block_out as i64);
     } else {
       if p != end {
         return self.bad_block();
       }
     }
-    // The literals after the last sequence.
-    let rest = lits.len() - lit_pos;
-    block_out = block_out + rest;
-    if block_out > self.block_max {
-      return self.bad_block();
-    }
-    put_range(&mut self.hist, &mut self.hist_end, &lits, lit_pos, lits.len());
-    self.frame_out = self.frame_out + (rest as i64);
-    append_range(out, &self.hist, start, self.hist_end);
+    self.lits = lits;
+    self.block_seqs = nb_seq;
     return true;
   }
 
@@ -1725,33 +1887,130 @@ impl Zstd {
     return false;
   }
 
-  /// Make room in the history for the next block. The history is a ring of the window and a
-  /// block, with COPY_ROOM twice: once for the bytes that the copies of the block write past it
-  /// (`run_seqs`), and once so that those bytes never fall in the window. When the next block
-  /// would not fit, its output starts again at 0, and the bytes from `hist_end` to the length of
-  /// `hist` keep the rest of the window for the matches. Until the ring is full, it grows as a
-  /// `Vec` does, so that a short output keeps a small history.
-  fn hist_room(self : &mut Zstd) -> void {
-    let block = (self.block_max as i64) + (COPY_ROOM as i64);
-    let ring = self.window + block + (COPY_ROOM as i64);
-    if (self.hist_end as i64) + block > ring {
-      self.hist.truncate(self.hist_end);
-      self.hist_end = 0;
-    }
-    let need = (self.hist_end as i64) + block;
-    let cap = self.hist.capacity() as i64;
-    if need > cap {
-      let mut grow = 2i64 * cap;
-      if grow < need {
-        grow = need;
+  /// Give the block in `lits`, with the `nb_seq` sequences in `seqs`, to the sink: here, or to
+  /// the helper, once the block before comes back to `out`. The last block of a frame comes back
+  /// at once, with its hash. False when a block is bad, with the reason in `error`.
+  fn give_block(self : &mut Zstd, nb_seq : i32, last : bool, out : &mut Vec<u8>) -> bool {
+    if self.pipe.is_none() {
+      if !sink_block(&mut self.job.sink, &self.lits, &self.seqs, nb_seq, last, out) {
+        return self.bad_block();
       }
-      if grow > ring {
-        grow = ring;
-      }
-      let mut bigger = Vec<u8>::with_capacity(grow as i32);
-      append_range(&mut bigger, &self.hist, 0, self.hist.len());
-      self.hist = bigger;
+      return true;
     }
+    if self.in_flight && self.take_back(out, true) < 0 {
+      return false;
+    }
+    swap(&mut self.job.lits, &mut self.lits);
+    swap(&mut self.job.seqs, &mut self.seqs);
+    self.job.nb_seq = nb_seq;
+    self.job.last = last;
+    self.job.out.clear();
+    let j = replace(&mut self.job, empty_job());
+    if !self.send_job(j) {
+      return self.bad_block();
+    }
+    self.in_flight = true;
+    return !last || self.take_back(out, true) > 0;
+  }
+
+  /// Take back the job from the helper. The output of its block goes to the end of `out`; when
+  /// `out` is empty, the two trade buffers, so that the output needs no copy. Gives 1, or 0 when
+  /// the block is not done and not `wait`, or -1 when it was bad or the helper is gone.
+  fn take_back(self : &mut Zstd, out : &mut Vec<u8>, wait : bool) -> i32 {
+    match self.recv_job(wait) {
+      Option<ZJob>::Some(j) => {
+        self.in_flight = false;
+        self.job = j;
+        if out.len() == 0 {
+          swap(out, &mut self.job.out);
+        } else {
+          append(out, &self.job.out);
+        }
+        if !self.job.ok {
+          let _b = self.bad_block();
+          return -1;
+        }
+        return 1;
+      },
+      Option<ZJob>::None() => {
+        if wait {
+          let _b = self.bad_block();
+          return -1;
+        }
+        return 0;
+      }
+    }
+  }
+
+  /// Send `j` to the helper. False when it is gone.
+  fn send_job(self : &mut Zstd, j : ZJob) -> bool {
+    let mut sent = false;
+    match self.pipe.take() {
+      Option<ZPipe>::Some(p) => {
+        sent = p.to.send(j).is_ok();
+        self.pipe = Option<ZPipe>::Some(p);
+      },
+      Option<ZPipe>::None() => {}
+    }
+    return sent;
+  }
+
+  /// The job from the helper: with `wait`, once it is done, else only if it is done.
+  fn recv_job(self : &mut Zstd, wait : bool) -> Option<ZJob> {
+    let mut got = Option<ZJob>::None();
+    match self.pipe.take() {
+      Option<ZPipe>::Some(p) => {
+        if wait {
+          match p.back.recv() {
+            Result<ZJob, RecvError>::Ok(j) => {
+              got = Option<ZJob>::Some(j);
+            },
+            Result<ZJob, RecvError>::Err(_e) => {}
+          }
+        } else {
+          match p.back.try_recv() {
+            Result<ZJob, TryRecvError>::Ok(j) => {
+              got = Option<ZJob>::Some(j);
+            },
+            Result<ZJob, TryRecvError>::Err(_e) => {}
+          }
+        }
+        self.pipe = Option<ZPipe>::Some(p);
+      },
+      Option<ZPipe>::None() => {}
+    }
+    return got;
+  }
+
+  /// Make the output of the blocks with the helper at the other ends of `to` and `back`
+  /// (`zstd_helper`), until `detach`. The helper makes the output of a block while this task
+  /// decodes the next one, so a `feed` may give the output of a block that an earlier one took;
+  /// `settle` gives the output that the helper still has.
+  pub fn attach(self : &mut Zstd, to : Sender<ZJob>, back : Receiver<ZJob>) -> void {
+    self.pipe = Option<ZPipe>::Some(ZPipe {
+      to : to,
+      back : back
+    });
+  }
+
+  /// The output of the block that the helper has, if it is done, or with `wait`, once it is.
+  pub fn settle(self : &mut Zstd, wait : bool) -> Result<Vec<u8>, i32> {
+    let mut out = replace(&mut self.spare, Vec<u8>::with_capacity(0));
+    out.clear();
+    if self.in_flight && self.take_back(&mut out, wait) < 0 {
+      return Result<Vec<u8>, i32>::Err(-2);
+    }
+    return Result<Vec<u8>, i32>::Ok(out);
+  }
+
+  /// Stop the helper: `settle` with `wait`, and then the job that stops it.
+  pub fn detach(self : &mut Zstd) -> Result<Vec<u8>, i32> {
+    let result = self.settle(true);
+    let mut stop = empty_job();
+    stop.stop = true;
+    let _s = self.send_job(stop);
+    self.pipe = Option<ZPipe>::None();
+    return result;
   }
 
   /// Decode `piece`, the next part of the body. Gives the bytes that it could decode, or
@@ -1853,47 +2112,45 @@ impl Zstd {
         if avail < need {
           return Result<Vec<u8>, i32>::Ok(out);
         }
-        let before = out.len();
-        self.hist_room();
-        if self.block_type == BLOCK_RAW {
-          append_range(&mut out, &self.input, self.pos, self.pos + need);
-          put_range(&mut self.hist, &mut self.hist_end, &self.input, self.pos, self.pos + need);
-          self.frame_out = self.frame_out + (need as i64);
+        // With the helper, a feed gives the output of one block, so that it needs no copy: the
+        // block that the helper has comes back to an empty `out` (`take_back`).
+        if self.in_flight && out.len() > 0 {
+          self.capped = true;
+          return Result<Vec<u8>, i32>::Ok(out);
         }
-        if self.block_type == BLOCK_RLE {
-          let b = self.input.get(self.pos);
-          let mut i = 0;
-          while i < self.block_size {
-            out.push(b);
-            i = i + 1;
-          }
-          put_range(&mut self.hist, &mut self.hist_end, &out, before, out.len());
-          self.frame_out = self.frame_out + (self.block_size as i64);
-        }
+        let mut nb_seq = 0;
         if self.block_type == BLOCK_COMPRESSED {
           // The input in a local variable while the block decodes from it, as `compressed_block`
           // changes `self`.
           let mut input = Vec<u8>::with_capacity(0);
           swap(&mut input, &mut self.input);
-          let ok = self.compressed_block(&mut input, self.pos, self.pos + need, &mut out);
+          let ok = self.compressed_block(&mut input, self.pos, self.pos + need);
           swap(&mut input, &mut self.input);
           if !ok {
             return Result<Vec<u8>, i32>::Err(-2);
           }
+          nb_seq = self.block_seqs;
+        } else {
+          // A raw block is its literals, and an RLE block its byte that many times.
+          self.lits.clear();
+          if self.block_type == BLOCK_RAW {
+            append_range(&mut self.lits, &self.input, self.pos, self.pos + need);
+          } else {
+            let b = self.input.get(self.pos);
+            let mut i = 0;
+            while i < self.block_size {
+              self.lits.push(b);
+              i = i + 1;
+            }
+          }
         }
         self.pos = self.pos + need;
-        if self.content_size >= 0i64 && self.frame_out > self.content_size {
-          return self.fail("Data corruption detected");
-        }
-        if self.has_checksum {
-          self.hash.update(&out, before, out.len());
+        if !self.give_block(nb_seq, self.block_last, &mut out) {
+          return Result<Vec<u8>, i32>::Err(-2);
         }
         if !self.block_last {
           self.state = Z_BLOCK_HEADER;
           continue;
-        }
-        if self.content_size >= 0i64 && self.frame_out != self.content_size {
-          return self.fail("Data corruption detected");
         }
         if self.has_checksum {
           self.state = Z_CHECKSUM;
@@ -1908,7 +2165,7 @@ impl Zstd {
       }
       let want = le32(&self.input, self.pos) as u64;
       self.pos = self.pos + 4;
-      if (self.hash.digest() & 4294967295u64) != want {
+      if (self.job.sink.hash.digest() & 4294967295u64) != want {
         return self.fail("Restored data doesn't match checksum");
       }
       self.state = Z_MAGIC;
