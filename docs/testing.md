@@ -66,8 +66,9 @@ and its profile (2026-12-30). Times are the median wall time:
 | 1000 requests, 50 at a time, HTTP/1.1 | 353 ms | 24 ms | 42 ms | 0.6 |
 | 1000 requests, 50 at a time, HTTP/2 | 422 ms | 13 ms | 20 ms | 0.7 |
 
-Since 2027-01-01, a zstd body of 1 MiB or more decodes in two tasks: the zstd case takes 78 ms,
-against 96 for curl, with 129 ms of CPU.
+Since 2027-01-01, a zstd body of 1 MiB or more decodes in two tasks. Since 2027-01-02, the
+second task also decodes the Huffman-coded literals: the zstd case takes 65 ms, against 96 for
+curl, with 122 ms of CPU.
 
 With 50 at a time, securl takes 1.5 to 1.9 times curl's CPU: 27, 65 and 36 ms over plain
 HTTP, HTTP/1.1 and HTTP/2, the median of 11 runs (curl: 18, 42 and 19). That is the price of

@@ -87,7 +87,7 @@ runs against curl 8.23 (`-O3`) on the same machine and local nginx:
 | 100 MB over HTTP/2 | 62 ms | 59 ms |
 | 100 MB over HTTP/3 | 195 ms | 196 ms |
 | 100 MB of text with gzip | 211 ms | 258 ms |
-| 100 MB of text with zstd | 78 ms | 96 ms |
+| 100 MB of text with zstd | 65 ms | 96 ms |
 | 100 MB upload over HTTP/3 | 297 ms | 306 ms |
 | 1000 requests over HTTP/3, sequential | 62 ms | 77 ms |
 | 1000 requests over HTTP/2, 50 at a time | 12 ms | 19 ms |
