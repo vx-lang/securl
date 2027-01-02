@@ -6525,8 +6525,8 @@ const HELPER_BODY : i64 = 1048576i64;
 fn body_helped(link : &mut Link, use_h2 : bool, head : &ResponseHead,
 raw : bool, out : &mut Output, console : &mut Console, info : &mut TransferInfo,
 trailers : &mut Vec<u8>, note : bool) -> Result<i32, Failure> {
-  let (to, jobs) = channel<ZJob>(2i64);
-  let (done, back) = channel<ZJob>(2i64);
+  let (to, jobs) = channel<ZJob>(ZSTD_JOBS);
+  let (done, back) = channel<ZJob>(ZSTD_JOBS);
   // In a `Mutex`, as a task may not borrow a receiver.
   let given = Mutex<Option<Receiver<ZJob>>>::new(Option<Receiver<ZJob>>::Some(jobs));
   let mut result = Result<i32, Failure>::Ok(0);

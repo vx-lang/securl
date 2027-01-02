@@ -52,8 +52,8 @@ fn decode(data : &Vec<u8>, piece : i32, helped : bool) -> Decoded {
     out : Vec<u8>::new()
   };
   if helped {
-    let (to, jobs) = channel<ZJob>(2i64);
-    let (done, back) = channel<ZJob>(2i64);
+    let (to, jobs) = channel<ZJob>(ZSTD_JOBS);
+    let (done, back) = channel<ZJob>(ZSTD_JOBS);
     let given = Mutex<Option<Receiver<ZJob>>>::new(Option<Receiver<ZJob>>::Some(jobs));
     tasks {
       spawn {
